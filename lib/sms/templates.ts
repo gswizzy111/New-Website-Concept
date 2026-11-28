@@ -1,10 +1,12 @@
 /**
  * The exact texts. Pure, GSM-7 characters only (no curly quotes, no emoji,
  * no em dashes): one GSM-7 segment is 160 characters, anything else drops
- * a segment to 70. Every marketing-adjacent text ends with the opt-out line.
+ * a segment to 70. Each one fits one segment with a real order number
+ * (CD-12345) and a USPS tracking link (75 characters); tests/intake/
+ * sms-core.test.ts checks it. Every text says how to opt out.
  */
 
-export type OrderSmsKind = "received" | "completed" | "shipped";
+export type OrderSmsKind = "confirmed" | "received" | "completed" | "shipped";
 
 /** Where questions go (the same fallback as lib/resend.ts's reply-to). */
 export function smsContactEmail(): string {
@@ -17,6 +19,9 @@ export function orderSmsText(
 ): string {
   const order = gsm(String(v.orderNumber ?? "").trim());
   switch (kind) {
+    // Right after the customer opts in and the order is paid (CTIA: confirm the opt-in)
+    case "confirmed":
+      return `The Card Doc: Thanks for order ${order}! We'll text when your cards arrive, are done and ship. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`;
     case "received":
       return `The Card Doc: We received your cards for order ${order}. We'll text you when they're done. Reply STOP to opt out.`;
     case "completed":
@@ -24,13 +29,16 @@ export function orderSmsText(
     case "shipped": {
       const url = (v.trackingUrl ?? "").trim();
       return url && /^https?:\/\/\S+$/.test(url)
-        ? `The Card Doc: Order ${order} is on its way back to you. Track it: ${url} Reply STOP to opt out.`
-        : `The Card Doc: Order ${order} is on its way back to you. Reply STOP to opt out.`;
+        ? `The Card Doc: Order ${order} shipped! Track it: ${url} Reply STOP to opt out.`
+        : `The Card Doc: Order ${order} shipped and is on its way back to you. Reply STOP to opt out.`;
     }
   }
 }
 
 export const SMS_HELP_TEXT = `The Card Doc: order updates by text. Questions? Email ${smsContactEmail()}. Msg & data rates may apply. Reply STOP to opt out.`;
+
+/** Right after someone joins the restoration waitlist with the text box ticked. */
+export const SMS_WAITLIST_CONFIRM_TEXT = "The Card Doc: You're on the restoration waitlist. We'll text you when spots open. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";
 
 export const SMS_STOP_TEXT = "The Card Doc: You're unsubscribed and won't get more texts. Reply START to opt back in.";
 

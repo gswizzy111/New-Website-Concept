@@ -1,7 +1,8 @@
 -- Text messages through Telnyx (lib/sms/*, docs/sms.md): order update texts
--- for customers who ticked the box at checkout (cards received, finished,
--- shipped back), the restoration waitlist "we're open" text, STOP / START /
--- HELP, delivery status and customer replies.
+-- for customers who ticked the box at checkout (order confirmed, cards
+-- received, finished, shipped back), the restoration waitlist texts (signup
+-- confirmation, "we're open"), STOP / START / HELP, delivery status and
+-- customer replies.
 --
 -- 1. sms_consents     append-only: who agreed to texts, the exact wording
 --                     they saw (consent_text + consent_version), for which
@@ -13,22 +14,25 @@
 -- 3. sms_messages     outbox and log of every text: queued by the orders
 --                     trigger below (order texts) or written by the site
 --                     (replies, waitlist). Unique (order_id, kind) for the
---                     three order texts, so an order text is never queued or
+--                     four order texts, so an order text is never queued or
 --                     sent twice.
 -- 4. sms_inbound      texts customers send us (Telnyx webhook).
--- 5. orders trigger   status changes into received / completed /
---                     shipped_back queue that order's text when the order
---                     has a consent. Never for cancelled or refunded orders.
---                     It can never make an order update fail (the old site,
---                     thecarddoc1.com, shares this table): any error only
---                     raises a warning.
---    sms_consents trigger: a consent saved for an order that is already
---                     'received' (admin drop-off orders are created at that
---                     status, the consent just after) queues its received
---                     text the same way.
+-- 5. orders trigger   the order turning paid queues the 'confirmed' text;
+--                     status changes into received / completed /
+--                     shipped_back queue that order's text; only when the
+--                     order has a consent. Never for cancelled or refunded
+--                     orders. It can never make an order update fail (the
+--                     old site, thecarddoc1.com, shares this table): any
+--                     error only raises a warning.
+--    sms_consents trigger: a consent saved after that moment queues the
+--                     same text (an order already 'received', as admin
+--                     drop-off orders are created, gets its received text;
+--                     one already paid gets 'confirmed'); a waitlist consent
+--                     queues the waitlist confirmation (one per phone per
+--                     24 hours).
 -- 6. claim_sms_messages(p_limit): the send job (/api/cron/sms-send) takes
---    due texts atomically (FOR UPDATE SKIP LOCKED): order texts, and
---    waitlist texts that were held for texting hours.
+--    due texts atomically (FOR UPDATE SKIP LOCKED): order texts, waitlist
+--    confirmations, and waitlist texts that were held for texting hours.
 --
 -- Additive and rerunnable: "if not exists", "create or replace" and
 -- "drop trigger if exists" throughout. RLS on with no policies: server-side
@@ -122,7 +126,7 @@ grant execute on function public.sms_opted_out(text) to service_role;
 create table if not exists sms_messages (
   id uuid primary key default gen_random_uuid(),
   order_id uuid references orders(id) on delete set null,
-  kind text not null check (kind in ('received', 'completed', 'shipped', 'waitlist_open', 'reply')),
+  kind text not null,            -- check below: sms_messages_kind_check
   to_phone text not null,
   body text,                     -- the exact text, filled when it is sent
   status text not null default 'queued' check (status in
@@ -139,9 +143,15 @@ create table if not exists sms_messages (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+-- Kinds and the one-per-order rule are (re)made on every run, so a rerun
+-- after a new kind updates them
+alter table sms_messages drop constraint if exists sms_messages_kind_check;
+alter table sms_messages add constraint sms_messages_kind_check check (kind in
+  ('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'));
 -- One of each order text per order, ever
+drop index if exists sms_messages_order_kind_key;
 create unique index if not exists sms_messages_order_kind_key on sms_messages (order_id, kind)
-  where order_id is not null and kind in ('received', 'completed', 'shipped');
+  where order_id is not null and kind in ('confirmed', 'received', 'completed', 'shipped');
 create index if not exists sms_messages_due_idx on sms_messages (send_after) where status = 'queued';
 create index if not exists sms_messages_sending_idx on sms_messages (claimed_at) where status = 'sending';
 create index if not exists sms_messages_created_idx on sms_messages (created_at desc);
@@ -181,14 +191,16 @@ create index if not exists sms_inbound_from_idx on sms_inbound (from_phone, crea
 alter table sms_inbound enable row level security;
 revoke all on table sms_inbound from anon, authenticated;
 
--- ── 5. Queue an order's text when its status changes ────────────────────────
--- received -> 'received', completed -> 'completed', shipped_back -> 'shipped'
--- (lib/order-status.ts, orders_status_check). Only for orders with a
--- consent; the phone is the latest consent's. The shipped text waits two
--- minutes so a tracking number saved just after the status is in it. The
--- send job re-checks consent, opt-out, cancellation and refunds before
--- anything goes out. Security definer so the insert works whoever updates
--- the order (the old site too); any error only warns.
+-- ── 5. Queue texts when an order or a consent changes ──────────────────────
+-- The order turning paid -> 'confirmed' (only while its cards haven't
+-- arrived: awaiting payment / cards); status into received -> 'received',
+-- completed -> 'completed', shipped_back -> 'shipped' (lib/order-status.ts,
+-- orders_status_check). Only for orders with a consent; the phone is the
+-- latest consent's. The shipped text waits two minutes so a tracking number
+-- saved just after the status is in it. The send job re-checks consent,
+-- opt-out, cancellation, refunds, the status and quiet hours before anything
+-- goes out. Security definer so the insert works whoever updates the order
+-- (the old site too); any error only warns.
 create or replace function public.queue_order_sms()
 returns trigger
 language plpgsql
@@ -196,17 +208,30 @@ security definer
 set search_path to 'public'
 as $function$
 declare
+  v_kinds text[] := '{}';
   v_kind text;
   v_phone text;
 begin
   begin
-    v_kind := case new.status
-      when 'received' then 'received'
-      when 'completed' then 'completed'
-      when 'shipped_back' then 'shipped'
-      else null
-    end;
-    if v_kind is null or coalesce(new.payment_status, '') = 'refunded' then
+    if coalesce(new.payment_status, '') = 'refunded' or new.status = 'cancelled' then
+      return null;
+    end if;
+    if new.payment_status = 'paid' and old.payment_status is distinct from 'paid'
+       and new.status in ('awaiting_payment', 'awaiting_cards') then
+      v_kinds := v_kinds || 'confirmed'::text;
+    end if;
+    if new.status is distinct from old.status then
+      v_kind := case new.status
+        when 'received' then 'received'
+        when 'completed' then 'completed'
+        when 'shipped_back' then 'shipped'
+        else null
+      end;
+      if v_kind is not null then
+        v_kinds := v_kinds || v_kind;
+      end if;
+    end if;
+    if cardinality(v_kinds) = 0 then
       return null;
     end if;
 
@@ -219,11 +244,13 @@ begin
       return null;
     end if;
 
-    insert into sms_messages (order_id, kind, to_phone, send_after, created_by)
-    values (new.id, v_kind, v_phone,
-            now() + case when v_kind = 'shipped' then interval '2 minutes' else interval '0' end,
-            'status_change')
-    on conflict do nothing;
+    foreach v_kind in array v_kinds loop
+      insert into sms_messages (order_id, kind, to_phone, send_after, created_by)
+      values (new.id, v_kind, v_phone,
+              now() + case when v_kind = 'shipped' then interval '2 minutes' else interval '0' end,
+              'status_change')
+      on conflict do nothing;
+    end loop;
   exception when others then
     raise warning 'queue_order_sms: order % text not queued: %', new.id, sqlerrm;
   end;
@@ -233,17 +260,23 @@ revoke execute on function public.queue_order_sms() from public, anon, authentic
 
 drop trigger if exists orders_queue_sms on public.orders;
 create trigger orders_queue_sms
-  after update of status on public.orders
+  after update of status, payment_status on public.orders
   for each row
-  when (new.status in ('received', 'completed', 'shipped_back') and new.status is distinct from old.status)
+  when ((new.status in ('received', 'completed', 'shipped_back') and new.status is distinct from old.status)
+     or (new.payment_status = 'paid' and new.payment_status is distinct from old.payment_status))
   execute function public.queue_order_sms();
 
--- An order created already 'received' (admin manual / drop-off orders) gets
--- its consent just after the insert, so the status trigger above never saw a
--- change: the consent itself queues the received text. Only while the order
--- is exactly 'received' (not later, not cancelled, not refunded). The send
--- job's own checks (and its 24-hour expiry) still apply. Any error only
--- warns: a consent is always saved.
+-- A consent saved after the order's moment (checkout routes save it right
+-- after the order row; admin manual / drop-off orders are created already
+-- 'received') queues the text that moment would have:
+--   order exactly 'received'                        -> 'received' only (a
+--     walk-in never gets two texts at once)
+--   order paid, cards not here yet                  -> 'confirmed'
+--   a waitlist consent                              -> 'waitlist_confirm'
+--     to that phone, unless one was queued for it in the last 24 hours.
+-- Never for cancelled or refunded orders. The send job's own checks (and
+-- its 24-hour expiry) still apply. Any error only warns: a consent is always
+-- saved.
 create or replace function public.queue_order_sms_on_consent()
 returns trigger
 language plpgsql
@@ -255,38 +288,57 @@ declare
   v_payment text;
 begin
   begin
-    if new.order_id is null then
-      return null;
+    if new.order_id is not null then
+      select o.status, o.payment_status into v_status, v_payment
+        from orders o
+       where o.id = new.order_id;
+      if v_status is null or v_status = 'cancelled' or coalesce(v_payment, '') = 'refunded' then
+        return null;
+      end if;
+      if v_status = 'received' then
+        insert into sms_messages (order_id, kind, to_phone, created_by)
+        values (new.order_id, 'received', new.phone_e164, 'consent')
+        on conflict do nothing;
+      elsif v_payment = 'paid' and v_status in ('awaiting_payment', 'awaiting_cards') then
+        insert into sms_messages (order_id, kind, to_phone, created_by)
+        values (new.order_id, 'confirmed', new.phone_e164, 'consent')
+        on conflict do nothing;
+      end if;
+    elsif new.source = 'waitlist' then
+      -- One at a time per phone, so two signups at once queue one text
+      perform pg_advisory_xact_lock(hashtext('sms_waitlist_confirm:' || new.phone_e164));
+      if not exists (
+        select 1 from sms_messages m
+         where m.kind = 'waitlist_confirm'
+           and m.to_phone = new.phone_e164
+           and m.created_at > now() - interval '24 hours'
+      ) then
+        insert into sms_messages (kind, to_phone, created_by)
+        values ('waitlist_confirm', new.phone_e164, 'consent');
+      end if;
     end if;
-    select o.status, o.payment_status into v_status, v_payment
-      from orders o
-     where o.id = new.order_id;
-    if v_status is distinct from 'received' or coalesce(v_payment, '') = 'refunded' then
-      return null;
-    end if;
-    insert into sms_messages (order_id, kind, to_phone, created_by)
-    values (new.order_id, 'received', new.phone_e164, 'consent')
-    on conflict do nothing;
   exception when others then
-    raise warning 'queue_order_sms_on_consent: order % text not queued: %', new.order_id, sqlerrm;
+    raise warning 'queue_order_sms_on_consent: consent % text not queued: %', new.id, sqlerrm;
   end;
   return null;
 end $function$;
 revoke execute on function public.queue_order_sms_on_consent() from public, anon, authenticated;
 
 drop trigger if exists sms_consents_queue_received on sms_consents;
-create trigger sms_consents_queue_received
+drop trigger if exists sms_consents_queue_text on sms_consents;
+create trigger sms_consents_queue_text
   after insert on sms_consents
   for each row
-  when (new.order_id is not null)
+  when (new.order_id is not null or new.source = 'waitlist')
   execute function public.queue_order_sms_on_consent();
 
 -- ── 6. The send job's claim ─────────────────────────────────────────────────
 -- Takes up to p_limit due texts (queued, send_after passed), oldest first,
 -- marks them 'sending' (claimed_at now, attempts + 1) and returns them. Two
--- jobs at once never take the same row. Order texts, and waitlist texts sent
--- outside texting hours (queued with their text for the next opening).
--- Replies are sent at once by the site and never queued.
+-- jobs at once never take the same row. Order texts, waitlist
+-- confirmations, and waitlist texts sent outside texting hours (queued with
+-- their text for the next opening). Replies are sent at once by the site and
+-- never queued.
 create or replace function public.claim_sms_messages(p_limit int)
 returns setof sms_messages
 language plpgsql
@@ -303,7 +355,7 @@ begin
        from sms_messages q
       where q.status = 'queued'
         and q.send_after <= now()
-        and q.kind in ('received', 'completed', 'shipped', 'waitlist_open')
+        and q.kind in ('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open')
       order by q.send_after, q.created_at
       limit greatest(1, least(coalesce(p_limit, 20), 100))
       for update skip locked

@@ -5,22 +5,26 @@ import { isMissingTable } from "@/lib/sms/db";
 import { toE164, maskPhone } from "@/lib/sms/phone";
 import { nextSendTime, sendWindowForState, type SendWindow } from "@/lib/sms/quiet-hours";
 import { sendSms, TELNYX_OPTED_OUT_CODE, type SendSmsResult } from "@/lib/sms/telnyx";
-import { gsm, orderSmsText, type OrderSmsKind } from "@/lib/sms/templates";
+import { gsm, orderSmsText, SMS_WAITLIST_CONFIRM_TEXT, type OrderSmsKind } from "@/lib/sms/templates";
 import { trackingLink } from "@/lib/tracking-carrier";
 import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
 
 /**
  * The send side of texts (docs/sms.md).
  *
- * Order texts are queued in sms_messages by the orders trigger (migration
- * 20261128_sms_texts.sql) and sent by processSmsOutbox(), which the
- * scheduled job /api/cron/sms-send runs every 5 minutes. Before each text
- * goes out it checks, at that moment: the order still exists and isn't
- * cancelled or refunded, its status hasn't gone back, the order has a
- * consent (the phone is the latest consent's), the phone is a US/Canada
- * number and hasn't opted out, no later text for the order makes this one
- * pointless, the text is under 24 hours old, and it's 9:00-20:00 for the
- * customer (else it waits for the next opening).
+ * Order texts (confirmed, received, completed, shipped) and waitlist
+ * confirmations are queued in sms_messages by the database triggers
+ * (migration 20261128_sms_texts.sql) and sent by processSmsOutbox(), which
+ * the scheduled job /api/cron/sms-send runs every 5 minutes. Before each
+ * order text goes out it checks, at that moment: the order still exists and
+ * isn't cancelled or refunded (a confirmation also needs it paid), its
+ * status still fits the text, the order has a consent (the phone is the
+ * latest consent's), the phone is a US/Canada number and hasn't opted out,
+ * no later text for the order makes this one pointless, the text is under
+ * 24 hours old, and it's 9:00-20:00 for the customer (else it waits for the
+ * next opening). A waitlist confirmation needs a waitlist consent, no
+ * opt-out and none sent to that phone in the last 24 hours; with no state
+ * to go by it goes 10:00-20:00 Eastern.
  *
  * Telnyx's answer decides the rest: taken -> 'sent' (the delivery webhook
  * later makes it 'delivered' or 'failed'); a clear refusal -> 'failed' (and
@@ -68,7 +72,8 @@ export type SkipReason =
   | "opted_out"
   | "superseded"
   | "already_sent"
-  | "no_text";
+  | "no_text"
+  | "not_paid";
 
 export type OutboxRow = {
   id: string;
@@ -93,14 +98,21 @@ export type OutboxOrder = {
   ship_from_address: unknown;
 };
 
-const ORDER_KINDS: ReadonlySet<string> = new Set(["received", "completed", "shipped"]);
+const ORDER_KINDS: ReadonlySet<string> = new Set(["confirmed", "received", "completed", "shipped"]);
+/** Texts that aren't about an order: sent on the phone's waitlist consent. */
+export const WAITLIST_KINDS: ReadonlySet<string> = new Set(["waitlist_confirm", "waitlist_open"]);
 const STATUS_RANK: Record<string, number> = {
   awaiting_payment: 0, awaiting_cards: 1, received: 2, in_progress: 3, completed: 4, shipped_back: 5, delivered: 6,
 };
 /** The order statuses each text fits: below, the status went back; above, the text is out of date. */
-const KIND_RANKS: Record<OrderSmsKind, [number, number]> = { received: [2, 3], completed: [4, 4], shipped: [5, 5] };
+const KIND_RANKS: Record<OrderSmsKind, [number, number]> = { confirmed: [0, 1], received: [2, 3], completed: [4, 4], shipped: [5, 5] };
 /** Texts that make an earlier one pointless when both are waiting. */
-const LATER_KINDS: Record<OrderSmsKind, OrderSmsKind[]> = { received: ["completed", "shipped"], completed: ["shipped"], shipped: [] };
+const LATER_KINDS: Record<OrderSmsKind, OrderSmsKind[]> = {
+  confirmed: ["received", "completed", "shipped"],
+  received: ["completed", "shipped"],
+  completed: ["shipped"],
+  shipped: [],
+};
 
 /** The state on the order's address (where the customer is). */
 export function orderState(order: Pick<OutboxOrder, "ship_from_address">): string | null {
@@ -142,6 +154,7 @@ export function decideOrderText(i: {
   if (!ORDER_KINDS.has(kind) || !order) return { action: "skip", reason: "order_missing" };
   if (order.status === "cancelled") return { action: "skip", reason: "order_cancelled" };
   if (order.payment_status === "refunded") return { action: "skip", reason: "order_refunded" };
+  if (kind === "confirmed" && order.payment_status !== "paid") return { action: "skip", reason: "not_paid" };
   const rank = STATUS_RANK[order.status ?? ""];
   if (rank === undefined || rank < KIND_RANKS[kind][0]) return { action: "skip", reason: "status_changed" };
   if (rank > KIND_RANKS[kind][1]) return { action: "skip", reason: "superseded" };
@@ -161,7 +174,18 @@ export function decideOrderText(i: {
   return { action: "send", to, text };
 }
 
-/** What to do with a claimed waitlist text (queued outside texting hours). Pure. */
+/** A waitlist row's text: the "we're open" text it was saved with, or the signup confirmation. */
+export function waitlistRowText(row: Pick<OutboxRow, "kind" | "body">): string {
+  const body = (row.body ?? "").trim();
+  if (row.kind === "waitlist_confirm") return body || SMS_WAITLIST_CONFIRM_TEXT;
+  return body;
+}
+
+/**
+ * What to do with a claimed waitlist text: the signup confirmation (sent
+ * 10:00-20:00 Eastern, no state to go by) or a "we're open" text queued
+ * outside texting hours (12:00-20:00 Eastern). Pure.
+ */
 export function decideWaitlistText(i: {
   row: OutboxRow;
   optedOut: boolean;
@@ -171,16 +195,17 @@ export function decideWaitlistText(i: {
   now: Date;
 }): OrderTextDecision {
   const { row, now } = i;
+  if (!WAITLIST_KINDS.has(row.kind)) return { action: "skip", reason: "no_text" };
   const to = toE164(row.to_phone);
   if (!to) return { action: "skip", reason: "not_us_number" };
-  const text = (row.body ?? "").trim();
+  const text = waitlistRowText(row);
   if (!text) return { action: "skip", reason: "no_text" };
   if (i.optedOut) return { action: "skip", reason: "opted_out" };
   if (!i.hasConsent) return { action: "skip", reason: "no_consent" };
   if (i.duplicate) return { action: "skip", reason: "already_sent" };
   const created = Date.parse(row.created_at);
   if (!Number.isFinite(created) || now.getTime() - created > ORDER_TEXT_MAX_AGE_MS) return { action: "expire" };
-  const next = nextSendTime(now, WAITLIST_WINDOW);
+  const next = nextSendTime(now, row.kind === "waitlist_confirm" ? sendWindowForState(null) : WAITLIST_WINDOW);
   if (next) return { action: "hold", sendAfter: next };
   return { action: "send", to, text };
 }
@@ -275,9 +300,9 @@ export async function runOutbox(deps: {
       try {
         let d: OrderTextDecision;
         let order: OutboxOrder | null = null;
-        if (row.kind === "waitlist_open") {
+        if (WAITLIST_KINDS.has(row.kind)) {
           const phone = toE164(row.to_phone);
-          const body = (row.body ?? "").trim();
+          const body = waitlistRowText(row);
           const optedOut = phone ? await store.optedOut(phone) : false;
           const hasConsent = phone ? await store.waitlistConsent(phone) : false;
           const duplicate = phone && body ? await store.sentRecently(phone, row.kind, body, row.id) : false;

@@ -7,9 +7,11 @@ import { gsm, smsSegments } from "@/lib/sms/templates";
 import type { SmsMessageKind, SmsMessageStatus } from "@/lib/sms/messages";
 
 export const SMS_KIND_LABELS: Record<SmsMessageKind, string> = {
+  confirmed: "Order confirmed",
   received: "Cards received",
   completed: "Cards finished",
   shipped: "Shipped back",
+  waitlist_confirm: "Waitlist: signed up",
   waitlist_open: "Waitlist: we're open",
   reply: "Reply from the shop",
 };

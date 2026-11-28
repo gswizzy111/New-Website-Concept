@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { formatPhone, maskPhone, toE164 } from "@/lib/sms/phone";
 import { smsConfigured, smsSetupStatus } from "@/lib/sms/config";
-import { gsm, isGsm7, orderSmsText, smsSegments, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT, withStopLine } from "@/lib/sms/templates";
+import { gsm, isGsm7, orderSmsText, smsSegments, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT, SMS_WAITLIST_CONFIRM_TEXT, withStopLine } from "@/lib/sms/templates";
 import { parseKeyword } from "@/lib/sms/opt-outs";
 import { insideWindow, nextSendTime, sendWindowForState } from "@/lib/sms/quiet-hours";
 import { parseTelnyxSendResponse, telnyxErrorText, type SendSmsResult } from "@/lib/sms/telnyx";
@@ -83,38 +83,47 @@ test("smsConfigured needs the key and a valid from number, and never in preview"
 // ─── Texts ───────────────────────────────────────────────────────────────────
 
 test("order texts word for word", () => {
+  assert.equal(orderSmsText("confirmed", { orderNumber: "TCD-1042" }),
+    "The Card Doc: Thanks for order TCD-1042! We'll text when your cards arrive, are done and ship. Msg & data rates may apply. Reply HELP for help, STOP to cancel.");
   assert.equal(orderSmsText("received", { orderNumber: "TCD-1042" }),
     "The Card Doc: We received your cards for order TCD-1042. We'll text you when they're done. Reply STOP to opt out.");
   assert.equal(orderSmsText("completed", { orderNumber: "TCD-1042" }),
     "The Card Doc: Your cards for order TCD-1042 are done! We'll text you tracking when they ship. Reply STOP to opt out.");
   assert.equal(orderSmsText("shipped", { orderNumber: "TCD-1042", trackingUrl: "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490" }),
-    "The Card Doc: Order TCD-1042 is on its way back to you. Track it: https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490 Reply STOP to opt out.");
+    "The Card Doc: Order TCD-1042 shipped! Track it: https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490 Reply STOP to opt out.");
   assert.equal(orderSmsText("shipped", { orderNumber: "TCD-1042" }),
-    "The Card Doc: Order TCD-1042 is on its way back to you. Reply STOP to opt out.");
+    "The Card Doc: Order TCD-1042 shipped and is on its way back to you. Reply STOP to opt out.");
   // Not a link: left out
   assert.equal(orderSmsText("shipped", { orderNumber: "TCD-1042", trackingUrl: "javascript:alert(1)" }),
-    "The Card Doc: Order TCD-1042 is on its way back to you. Reply STOP to opt out.");
+    "The Card Doc: Order TCD-1042 shipped and is on its way back to you. Reply STOP to opt out.");
 });
 
-test("HELP and STOP texts", () => {
+test("HELP, STOP and waitlist confirmation texts", () => {
+  assert.equal(SMS_WAITLIST_CONFIRM_TEXT, "The Card Doc: You're on the restoration waitlist. We'll text you when spots open. Msg & data rates may apply. Reply HELP for help, STOP to cancel.");
   assert.equal(SMS_HELP_TEXT, "The Card Doc: order updates by text. Questions? Email thecarddoc1@gmail.com. Msg & data rates may apply. Reply STOP to opt out.");
   assert.equal(SMS_STOP_TEXT, "The Card Doc: You're unsubscribed and won't get more texts. Reply START to opt back in.");
 });
 
-test("every text is plain GSM-7, and the short ones are one segment", () => {
+test("every text is plain GSM-7 and one segment with real values", () => {
+  // Order numbers look like CD-1043 today; a 22-digit USPS number makes a 75-character link
+  const order = "CD-12345";
+  const usps = "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490";
+  assert.equal(usps.length, 75);
   const texts = [
-    orderSmsText("received", { orderNumber: "TCD-99999" }),
-    orderSmsText("completed", { orderNumber: "TCD-99999" }),
-    orderSmsText("shipped", { orderNumber: "TCD-99999" }),
-    SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT,
+    orderSmsText("confirmed", { orderNumber: order }),
+    orderSmsText("received", { orderNumber: order }),
+    orderSmsText("completed", { orderNumber: order }),
+    orderSmsText("shipped", { orderNumber: order, trackingUrl: usps }),
+    orderSmsText("shipped", { orderNumber: order }),
+    SMS_WAITLIST_CONFIRM_TEXT, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT,
   ];
   for (const t of texts) {
     assert.ok(isGsm7(t), t);
+    assert.ok(t.length <= 160, `${t.length}: ${t}`);
     assert.equal(smsSegments(t), 1, t);
+    // Everything but the STOP confirmation itself says how to stop
+    if (t !== SMS_STOP_TEXT) assert.match(t, /STOP/, t);
   }
-  const shipped = orderSmsText("shipped", { orderNumber: "TCD-99999", trackingUrl: "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490" });
-  assert.ok(isGsm7(shipped));
-  assert.equal(smsSegments(shipped), 2);
   assert.equal(isGsm7("Don’t"), false);
   assert.equal(smsSegments("Don’t"), 1);
   assert.equal(smsSegments("x".repeat(161)), 2);
@@ -288,6 +297,19 @@ test("decideOrderText skips", () => {
   assert.deepEqual(decide({ row: row({ kind: "waitlist_open" }) }), { action: "skip", reason: "order_missing" });
 });
 
+test("decideOrderText: the order confirmation", () => {
+  const confirmed = (o: Partial<OutboxOrder>, otherKinds: string[] = []) =>
+    decide({ row: row({ kind: "confirmed" }), order: order({ status: "awaiting_cards", payment_status: "paid", ...o }), otherKinds });
+  assert.deepEqual(confirmed({}), { action: "send", to: "+12015551234", text: orderSmsText("confirmed", { orderNumber: "TCD-1042" }) });
+  assert.equal(confirmed({ status: "awaiting_payment" }).action, "send");
+  assert.deepEqual(confirmed({ payment_status: "pending" }), { action: "skip", reason: "not_paid" });
+  assert.deepEqual(confirmed({ payment_status: "refunded" }), { action: "skip", reason: "order_refunded" });
+  // The cards already arrived: the received text says it all
+  assert.deepEqual(confirmed({ status: "received" }), { action: "skip", reason: "superseded" });
+  assert.deepEqual(confirmed({}, ["received"]), { action: "skip", reason: "superseded" });
+  assert.equal(confirmed({}, ["reply"]).action, "send");
+});
+
 test("decideOrderText: older than 24 hours expires; quiet hours hold", () => {
   assert.deepEqual(decide({ row: row({ created_at: "2026-11-27T16:59:00Z" }) }), { action: "expire" });
   assert.equal(decide({ row: row({ created_at: "2026-11-27T17:01:00Z" }) }).action, "send");
@@ -307,7 +329,7 @@ test("the shipped text carries the return tracking link the order pages show", (
   assert.equal(orderTrackingUrl({ ...shipped, tracking_number: "9400111899223197428490" }), "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490");
   assert.equal(orderTrackingUrl({ ...shipped, tracking_number: null }), null);
   const d = decide({ row: row({ kind: "shipped" }), order: shipped });
-  assert.equal(d.action === "send" && d.text, "The Card Doc: Order TCD-1042 is on its way back to you. Track it: https://www.ups.com/track?tracknum=1Z999AA10123456784 Reply STOP to opt out.");
+  assert.equal(d.action === "send" && d.text, "The Card Doc: Order TCD-1042 shipped! Track it: https://www.ups.com/track?tracknum=1Z999AA10123456784 Reply STOP to opt out.");
 });
 
 test("decideWaitlistText", () => {
@@ -323,6 +345,20 @@ test("decideWaitlistText", () => {
   assert.deepEqual(w({ now: new Date("2026-11-29T03:01:00Z") }), { action: "expire" });
   // 11:00 ET: waits for noon ET
   assert.deepEqual(w({ now: new Date("2026-11-28T16:00:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
+
+  // The signup confirmation: its own text, 10:00-20:00 Eastern
+  const c = (o: Partial<Parameters<typeof decideWaitlistText>[0]> = {}) => decideWaitlistText({
+    row: row({ kind: "waitlist_confirm", order_id: null, body: null, created_at: "2026-11-28T03:00:00Z" }),
+    optedOut: false, hasConsent: true, duplicate: false, now: new Date("2026-11-28T15:00:00Z"), ...o,
+  });
+  assert.deepEqual(c(), { action: "send", to: "+12015551234", text: SMS_WAITLIST_CONFIRM_TEXT });
+  assert.deepEqual(c({ now: new Date("2026-11-28T03:05:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T15:00:00Z") });
+  assert.deepEqual(c({ optedOut: true }), { action: "skip", reason: "opted_out" });
+  assert.deepEqual(c({ duplicate: true }), { action: "skip", reason: "already_sent" });
+  assert.deepEqual(c({ hasConsent: false }), { action: "skip", reason: "no_consent" });
+  assert.deepEqual(c({ now: new Date("2026-11-29T03:01:00Z") }), { action: "expire" });
+  // Order kinds never go through here
+  assert.deepEqual(w({ row: row({ kind: "received", body: "x" }) }), { action: "skip", reason: "no_text" });
 });
 
 // ─── The send job on an in-memory store ──────────────────────────────────────
@@ -524,6 +560,33 @@ test("runOutbox: queued waitlist texts go at noon ET after the checks", async ()
   assert.deepEqual(store.rows.map((r) => r.skip_reason ?? r.status), ["sent", "no_consent", "opted_out"]);
 });
 
+test("runOutbox: the waitlist signup confirmation, once per phone", async () => {
+  const store = new MemStore();
+  store.waitlistPhones.add("+12015551234");
+  store.add({ id: "c1", kind: "waitlist_confirm", to_phone: "+12015551234", body: null });
+  store.add({ id: "c2", kind: "waitlist_confirm", to_phone: "+12015551234", body: null });
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 1, held: 0, skipped: 1, failed: 0, expired: 0 });
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: SMS_WAITLIST_CONFIRM_TEXT, key: "c1" }]);
+  assert.equal(store.rows[0].body, SMS_WAITLIST_CONFIRM_TEXT);
+  assert.equal(store.rows[1].skip_reason, "already_sent");
+});
+
+test("runOutbox: paid order confirmation, then received", async () => {
+  const store = new MemStore();
+  store.orders.set("o1", order({ id: "o1", status: "awaiting_cards", payment_status: "paid" }));
+  store.consents.set("o1", "+12015551234");
+  store.add({ id: "k1", order_id: "o1", kind: "confirmed" });
+  const t = fakeTelnyx();
+  assert.equal((await runOutbox({ store, send: t.send, now: () => NOW })).sent, 1);
+  assert.equal(t.calls[0].text, orderSmsText("confirmed", { orderNumber: "TCD-1042" }));
+  store.orders.set("o1", order({ id: "o1", status: "received", payment_status: "paid" }));
+  store.add({ id: "k2", order_id: "o1", kind: "received" });
+  assert.equal((await runOutbox({ store, send: t.send, now: () => NOW })).sent, 1);
+  assert.equal(t.calls[1].text, orderSmsText("received", { orderNumber: "TCD-1042" }));
+});
+
 // ─── One-off texts ───────────────────────────────────────────────────────────
 
 class MemOneOff implements OneOffStore {
@@ -675,9 +738,17 @@ test("migration: RLS on every table, search_path on every function, triggers tha
     assert.match(f, /exception when others then\s+raise warning/, name);
     assert.match(f, /on conflict do nothing/, name);
     assert.match(f, /'refunded'/, name);
+    assert.match(f, /'cancelled'/, name);
+    assert.match(f, /security definer/, name);
   }
-  // The orders trigger: exactly the received / completed / shipped back statuses
-  assert.match(sql, /when \(new\.status in \('received', 'completed', 'shipped_back'\) and new\.status is distinct from old\.status\)/);
+  // The orders trigger: paid, and exactly the received / completed / shipped back statuses
+  assert.match(sql, /after update of status, payment_status on public\.orders/);
+  assert.match(sql, /\(new\.status in \('received', 'completed', 'shipped_back'\) and new\.status is distinct from old\.status\)/);
+  assert.match(sql, /\(new\.payment_status = 'paid' and new\.payment_status is distinct from old\.payment_status\)/);
+  // Every kind the code sends is allowed, claimed, and the order ones are one per order
+  assert.match(sql, /check \(kind in\s+\('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'\)\)/);
+  assert.match(sql, /where order_id is not null and kind in \('confirmed', 'received', 'completed', 'shipped'\)/);
+  assert.match(sql, /and q\.kind in \('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open'\)/);
   assert.match(sql, /for update skip locked/);
   assert.doesNotMatch(sql, /create table (?!if not exists)/);
   assert.doesNotMatch(sql, /create (unique )?index (?!if not exists)/);
