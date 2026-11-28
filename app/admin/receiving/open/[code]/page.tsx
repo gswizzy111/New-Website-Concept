@@ -6,6 +6,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { nyToday } from "@/lib/intake/business-days";
 import { removedBagNote } from "@/lib/intake/codes";
+import { movedAwayBagCodes } from "@/lib/intake/retier";
 import { TierBadge } from "../../bags/_components/bag-bits";
 import { missingTracking } from "../../shelf/_lib/places";
 import { OpenBoard } from "./_components/open-board";
@@ -161,8 +162,9 @@ export default async function OpenCodePage({
   // The desk only once the code is known: an unknown code makes nothing
   const desks = await loadDeskChoice(admin, await staffName());
   const view = buildOpenView(loaded.input, nyToday());
-  const goneNote = loaded.input.kind === "order"
-    ? removedBagNote(Array.isArray(gone) ? gone[0] : gone, loaded.input.order.orderNumber, loaded.input.bags.map((b) => b.code))
+  const goneCode = loaded.input.kind === "order" ? (Array.isArray(gone) ? gone[0] : gone) : undefined;
+  const goneNote = goneCode
+    ? removedBagNote(goneCode, loaded.input.order.orderNumber, loaded.input.bags.map((b) => b.code), await movedAwayBagCodes(admin, loaded.input.order.id))
     : null;
   return (
     <Shell>

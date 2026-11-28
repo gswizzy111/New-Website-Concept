@@ -117,6 +117,9 @@ and the view models:
 | `orderPhotosPath(orderId, bagId?): string` | `/admin/receiving/<orderId>/photos`, with `bagId` `...?bag=<bagId>` (ids URL-encoded) |
 | `openCodePath(code): string` | the scan landing: `/admin/receiving/open/CD-2549-P` (normalized code) |
 | `codeTargetPath(kind, id, orderId?, code?): string` | where `/q` sends a resolved code: order and bag -> `openCodePath(code)` (the scan landing); without `code` (or a code of another kind) as before: order -> `orderPhotosPath(orderId \|\| id)`, bag -> `orderPhotosPath(orderId, id)` (`/admin/receiving/bag/<id>` without an orderId); card -> `/admin/receiving/card/<id>`; location -> `scanPathForLocation(code \|\| id)` |
+| `bagOrderCode(code): string \| null` | the order code in a Bag ID: `CD-2549-G2` -> `CD-2549` (null for any other kind) |
+| `removedBagPath(orderCode, bagCode)` | where `/q` sends a Bag ID whose bag is gone but whose order exists: `/admin/receiving/open/CD-2549?gone=CD-2549-P` |
+| `removedBagNote(gone, orderNumber, bagCodes, movedCodes?)` | the landing's note: "Bag CD-2549-P no longer exists: its cards moved." (in `movedCodes`, a tier change removed it), else "There's no bag CD-2549-Z on this order now."; null for another order's code or a bag it has |
 | `qrPath(code): string` | `/q/CD-2549-03` |
 | `qrUrl(code): string` | QR content, ALL upper case: `HTTPS://THECARDDOC1.COM/Q/CD-2549-P` (uses `siteUrl()`); the tier bag label's one QR is `qrUrl(bagCode)` |
 | `compareCardsForSeq(a, b)` | (created_at, id) order with microseconds |
@@ -263,8 +266,8 @@ and the order page's Done toggle (`toggleCardCompletion` in
 | `POST /api/admin/orders/[id]/stage` | `{ stage, card_id }` | `{ ok, emailed }` (`setCardStage`: emails only a step past the furthest this round; for bulk use `advanceCards`) |
 | `POST /api/admin/cards/[id]/complete` | none | `{ completed, orderCompletion?, bagPlaces?, unbinned? }` (toggles; refreshes the bag; a card marked done goes back in its bag like every Done (`bagPlaces`, "Put it back in REYES's bag: …"); the last card done completes the order, above; un-doing a card of a bag in the Ready to ship bin files the bag back in the Open bags box (`unbinned`); 500 "Marked done, but not put back in the bag: …" when the move or its history row can't be saved) |
 | `POST /api/admin/cards/[id]/round` | none | `{ ok, round }` (now also reopens the bag) |
-| `PATCH /api/admin/cards/[id]/tier` | `{ tier }` | set a card's tier (use for `needsTier`); 409 `{ error, receivingUrl }` when the card is already in a bag (`lib/intake/tier-lock.ts`) |
-| `PATCH /api/admin/orders/[id]/tier` | `{ tier }` | set the order's tier; 409 likewise when it would move bagged cards to another tier |
+| `PATCH /api/admin/cards/[id]/tier` | `{ tier, confirmMove? }` | set a card's tier (use for `needsTier`); a card in a bag of another tier answers 409 `{ moveNeeded: true, plan, error }` until `confirmMove: true` moves it into the order's bag for the new tier (below, "Changing a tier after receiving") |
+| `PATCH /api/admin/orders/[id]/tier` | `{ tier, confirmMove? }` | set the order's tier; likewise for the bagged cards that follow it |
 | `POST /api/admin/orders/[id]/cards` | see route | add a card to an order (inserted with awaiting_arrival false) |
 
 The new `/api/admin/intake/*` routes, `/q/[code]` and the label routes are
@@ -281,7 +284,10 @@ Signed in, `resolveCode` then `codeTargetPath`: an order code or a Bag ID to
 the scan landing (`/admin/receiving/open/<CODE>`, below), a Card ID to its card
 page, a place code (`LOC-…`) to the Scan page at that place
 (`/admin/scan?loc=LOC-CLAMP-07`); an unknown code (or a failed read, which is
-logged) is 404. Every
+logged) is 404, except a Bag ID whose bag no longer exists while its order
+does (a tier change emptied and removed it): that order's scan landing with
+`?gone=<Bag ID>`, which shows a note (`removedBagNote`), so an old label never
+dead-ends. Every
 response is `no-store`. A signed-out GET of any other `/admin/...` page redirects to
 `/admin/login?next=<path+query>`.
 
@@ -942,6 +948,110 @@ the tiers above, Card IDs, bags and card links (`applyOrderSetup`), the
 dates for dateless bags (`fillMissingDueDates`, logged). The Awaiting Cards
 path writes what the Receive button writes, nothing more. Idempotent: a repeat
 bags nothing new, sends nothing, and answers the same bags.
+
+## Changing a tier after receiving (lib/intake/retier.ts, retier-plan.ts)
+
+Owner, Nov 28 2026: "I want to be able to change tiers after recieiving the
+cards even if its already in the system." Until then a bagged card kept its
+tier (`tier-lock.ts`, whose helpers stay). Now a tier change **moves the card
+into the order's bag for its new tier**. Only its bag changes: Card ID,
+place (holder, desk), steps, photos, notes, done state, price and payment
+stay; no customer email, no order status change, no tier slot counting.
+
+- **Routes** (full admins; the bodies of `changeCardTier` /
+  `changeOrderTier`, answered by `tierChangeResponse`):
+  `PATCH /api/admin/cards/[id]/tier` and `PATCH /api/admin/orders/[id]/tier`,
+  body `{ tier, confirmMove?: boolean }` (`TIER_CHANGE_TIERS`: prep and the
+  restoration tiers).
+  - Nothing bagged changes tier: as before, `{ ok: true }` (the order route
+    still writes `orders.restoration_tier` and the cards carrying the old
+    tier or a prep tier; one `tier_changed` line as before).
+  - Bagged cards would change tier, no `confirmMove`: 409 `{ moveNeeded:
+    true, plan: MovePlan, error }` and NOTHING is written. `error` is one
+    sentence: "Charizard is in bag CD-2549-P: changing its tier to Gold moves
+    it to bag CD-2549-G (new bag, due Mon Dec 7)." (`moveNeededText`; an
+    order: "3 cards are in bag …: changing the order to Gold moves them …").
+  - `confirmMove: true`: the move, then the tier: 200 `{ ok: true, moves:
+    MoveResult[] }` (one entry: every moved card goes into one bag); a repeat
+    (a double tap) finds nothing left to move: `{ ok: true, moves: [] }`,
+    nothing written.
+  - Refused, 409 `{ error }` (no `moveNeeded`), nothing written: the order
+    is cancelled, shipped back, delivered (status) or refunded (payment)
+    ("This order was shipped back already, so its cards can't move to
+    another tier's bag."); one card: it is done ("Charizard is marked done,
+    so its tier can't change.") or refunded; an order: a card that would
+    move is done ("… is marked done, so the order's tier can't change: it
+    would have to leave bag CD-2549-P. Change the other cards' tiers one at
+    a time instead."). Unbagged cards are never refused (as before).
+- **Types** (`retier-plan.ts`, pure; `retier.ts` re-exports them):
+  `MovePlan { cards: { id, name, cardCode }[] (refunded ones left out),
+  from: { bagId, bagCode, tier, willBeRemoved }[] (one per old bag, fastest
+  tier first), to: { bagCode, tier, tierName, isNew, dueDate } }`;
+  `MoveResult { to: { bagId, bagCode, isNew, dueDate, place? }, from: {
+  bagId, bagCode, removed }[], reprint: bagId[] }`. `reprint` = the target
+  bag, then the old bags that still exist (their labels list the wrong
+  cards now). `to.place` (extra): where that bag is or goes, `bagPlacePhrase`
+  words ("Open bags box, under R"; a new bag with every card in it "on shelf
+  DUE MON DEC 7", its shelf slot made as a receipt does; null when unknown).
+- **Which cards** (`orderScope`): the card itself; for an order, the cards
+  whose tier is the new one after the change (no tier of their own; when it
+  changes, the old order tier or a prep tier; or their own tier is it). Of
+  those, a card moves when it is in a bag whose tier (normalized) is not the
+  new tier: so a card left in a bag of another tier (a paid upgrade moves
+  `cards.tier`, never the bags) is offered the move even when its tier is
+  already right ("moved … to match its Gold tier"). For an order, refunded
+  cards go along with the live cards of their bag (so no bag is left holding
+  only them) and never move alone.
+- **Target bag** (`planRetier`): the order's bags of the new tier that can
+  take cards: not in the Ready to ship bin, not a historical bag kept
+  complete for a finished order (`keepsHistoricalCompletion`); unfinished
+  first, then one received the same day as the cards, then the lowest batch.
+  A finished bag still takes them (the not-done card reopens it:
+  `refreshBagCompletion`). None: a NEW bag, the next batch for the tier's
+  letter (CD-2549-G, or CD-2549-G2 when a G exists that can't take cards;
+  codes in use skipped), received on the earliest day the moving cards
+  arrived (their bag's `received_on`, else the NY day of `received_at`), due
+  date `computeDueDate` with today's turnaround for the tier and the
+  holidays (no turnaround: no date, `needs_review`), `source` 'migration'
+  (date for review) only when every old bag is a Historical Order Setup bag,
+  else 'receiving'; `created_by` the admin.
+- **Bag homes**: a moving card out of its bag (a holder, a desk, any place
+  that isn't `isWithBag`) files the target bag in the Open bags box
+  (`ensureOpenBags`; a new bag is made there). Otherwise a new bag has no
+  place yet (as after a receipt) and a reused bag keeps its own.
+- **Order of writes** (`executeMove`): (1) the target bag (made, or reused);
+  (2) the cards, `bag_id` only where still the bag they were read in (a
+  card another request moved is left alone); nothing moved: a bag made here
+  is removed again; (3) each old bag: removed when no card is left in it
+  (the database refuses deleting a bag with cards, so a card received into
+  it meanwhile keeps it), else kept; (4) `refreshBagCompletion` on the
+  target and the kept bags (an old bag may now be finished; a reopened bag
+  leaves the Ready to ship bin); (5) `label_printed_at` cleared on the
+  reused target and the kept old bags (the Receiving "needs labels" queue
+  lists them); then the tier (`cards.tier`, or the order's tier and the
+  cards that follow, each update guarded so a repeat changes nothing), then
+  ONE staff-only `order_events` `tier_changed` line. A failure before (2)
+  changes nothing; a failure saving the tier after the move says so ("…
+  is in bag CD-2549-G now, but its new tier couldn't be saved …: change the
+  tier again to finish"), and the repeat finishes it. Two confirms at once:
+  the second bag insert hits the unique Bag ID and the change is planned
+  again once (it then reuses that bag and finds the card moved).
+- **History line** (`retierEventText`): "Charizard: tier changed from
+  Platinum to Gold by gavin; moved from bag CD-2549-P to CD-2549-G (new, due
+  Mon Dec 7)", "; bag CD-2549-P was left empty and removed" when it was;
+  the order's: "Tier changed from Platinum to Gold by gavin; 3 cards moved
+  from bag … to …". Metadata: `{ card_id?, from, to, by, moved_card_ids,
+  to_bag: { id, code, created, due_date }, from_bags: [{ id, code, removed
+  }], tier_after }`. `movedAwayBagCodes(admin, orderId)` reads the removed
+  Bag IDs back for the scan landing's note.
+- **Old labels**: a removed bag's QR (`/q/CD-2549-P`) opens its order's
+  scan landing with "Bag CD-2549-P no longer exists: its cards moved."
+  (above, QR links; the page reads `?gone=`).
+- **Tests**: `tests/intake/retier.test.ts` (the planner, the words, the
+  `/q` helpers, the service against the mock: ask first, move, double tap,
+  new bag, removed bag, Open bags box, refusals, an order, two at once, a
+  card left in the wrong bag); e2e `retier-card`, `retier-new-bag`,
+  `retier-order`.
 
 ## Tests
 

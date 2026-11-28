@@ -204,14 +204,23 @@ export function removedBagPath(orderCode: string, bagCode: string): string {
 
 /**
  * The note on an order's scan landing opened from a removed bag's QR
- * (`?gone=`): "Bag CD-2549-P no longer exists: its cards moved." Only for a
- * Bag ID of that order that the order no longer has; null otherwise.
+ * (`?gone=`): "Bag CD-2549-P no longer exists: its cards moved." when the
+ * order's history says a tier change emptied and removed it (`movedCodes`),
+ * else "There's no bag CD-2549-P on this order now." Only for a Bag ID of
+ * that order that the order doesn't have; null otherwise.
  */
-export function removedBagNote(gone: string | null | undefined, orderNumber: string, bagCodes: readonly string[]): string | null {
+export function removedBagNote(
+  gone: string | null | undefined,
+  orderNumber: string,
+  bagCodes: readonly string[],
+  movedCodes: readonly string[] = [],
+): string | null {
   const code = normalizeCode(gone);
   if (!code || bagOrderCode(code) !== normalizeCode(orderNumber)) return null;
   if (bagCodes.some((b) => normalizeCode(b) === code)) return null;
-  return `Bag ${code} no longer exists: its cards moved.`;
+  return movedCodes.some((b) => normalizeCode(b) === code)
+    ? `Bag ${code} no longer exists: its cards moved.`
+    : `There's no bag ${code} on this order now.`;
 }
 
 /** The Scan page ready to move things to a place: /admin/scan?loc=LOC-HUMIDOR. */

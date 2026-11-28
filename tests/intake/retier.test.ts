@@ -17,7 +17,7 @@ import {
   dueWords, moveNeededText, orderClosedText, orderScope, planRetier, retierEventText,
   type RetierBag, type RetierCard, type RetierOrder, type RetierPlace,
 } from "@/lib/intake/retier-plan";
-import { changeCardTier, changeOrderTier, tierChangeResponse, type TierChangeResult } from "@/lib/intake/retier";
+import { changeCardTier, changeOrderTier, movedAwayBagCodes, tierChangeResponse, type TierChangeResult } from "@/lib/intake/retier";
 
 const HOLIDAYS = new Set(["2026-11-26", "2026-12-25"]);
 const TURNAROUNDS = { regular: 60, expedited: 45, premium: 20, ultra_premium: 15, elite: 10, fast_pass: 7, prep: null };
@@ -224,8 +224,9 @@ test("a removed bag's QR: its order's scan landing with a note", () => {
   assert.equal(bagOrderCode("CD-2549"), null, "an order code");
   assert.equal(bagOrderCode("LOC-CLAMP-P"), null, "a place");
   assert.equal(removedBagPath("CD-2549", "cd-2549-p"), "/admin/receiving/open/CD-2549?gone=CD-2549-P");
-  assert.equal(removedBagNote("CD-2549-P", "CD-2549", ["CD-2549-G"]), "Bag CD-2549-P no longer exists: its cards moved.");
-  assert.equal(removedBagNote("cd-2549-p", "CD-2549", []), "Bag CD-2549-P no longer exists: its cards moved.");
+  assert.equal(removedBagNote("CD-2549-P", "CD-2549", ["CD-2549-G"], ["CD-2549-P"]), "Bag CD-2549-P no longer exists: its cards moved.");
+  assert.equal(removedBagNote("cd-2549-p", "CD-2549", [], ["CD-2549-P"]), "Bag CD-2549-P no longer exists: its cards moved.");
+  assert.equal(removedBagNote("CD-2549-Z", "CD-2549", ["CD-2549-G"], ["CD-2549-P"]), "There's no bag CD-2549-Z on this order now.", "never one of its bags (or removed otherwise)");
   assert.equal(removedBagNote("CD-2549-G", "CD-2549", ["CD-2549-G"]), null, "the bag is there");
   assert.equal(removedBagNote("CD-2550-P", "CD-2549", []), null, "another order's bag");
   assert.equal(removedBagNote("<script>", "CD-2549", []), null);
@@ -377,6 +378,8 @@ test("service: the last card of a bag to a tier with no bag: a new bag (next Bag
     reprint: [d.id],
   }], "the second card joins the Diamond bag the first made; Platinum is left empty and removed");
   assert.equal(bagByCode("CD-9100-P"), undefined);
+  assert.deepEqual(await movedAwayBagCodes(admin, O1), ["CD-9100-P"], "the scan landing's note reads it from the history");
+  assert.deepEqual(await movedAwayBagCodes(admin, O2), []);
   const due = addBusinessDays("2026-11-16", 10, HOLIDAYS);
   assert.deepEqual(
     [d.tier, d.batch, d.received_on, d.due_date, d.due_status, d.turnaround_days, d.source, d.created_by, d.label_printed_at ?? null],

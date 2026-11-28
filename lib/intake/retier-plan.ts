@@ -213,7 +213,7 @@ export function planRetier(input: {
   }));
 
   // The day they arrived (the earliest, when they come from bags received on different days)
-  const days = (live.length ? live : moving).map((c) => arrivedOn(c, bagById.get(c.bag_id!))).filter((d): d is string => !!d).sort();
+  const days = live.map((c) => arrivedOn(c, bagById.get(c.bag_id!))).filter((d): d is string => !!d).sort();
   const receivedOn = days[0] ?? null;
 
   // A card at a holder or desk is out of its bag: the bag it goes into is then filed in the Open bags box

@@ -486,3 +486,21 @@ export async function changeOrderTier(
   if (moved?.done.result) return { ok: true, moves: [moved.done.result] };
   return confirm ? { ok: true, moves: [] } : { ok: true };
 }
+
+/**
+ * The Bag IDs a tier change emptied and removed on this order (from its
+ * tier_changed lines' metadata), for the scan landing's note when an old
+ * label of one is scanned. Never throws: [] when they can't be read.
+ */
+export async function movedAwayBagCodes(admin: SupabaseClient, orderId: string): Promise<string[]> {
+  try {
+    const rows = await fetchAll<{ id: string; metadata: { from_bags?: { code?: unknown; removed?: unknown }[] } | null }>((from, to) =>
+      admin.from("order_events").select("id, metadata").eq("order_id", orderId).eq("event_type", "tier_changed").order("id").range(from, to));
+    const codes = rows.flatMap((r) => (Array.isArray(r.metadata?.from_bags) ? r.metadata!.from_bags! : []))
+      .filter((b) => b?.removed === true && typeof b.code === "string").map((b) => b.code as string);
+    return [...new Set(codes)];
+  } catch (e) {
+    console.warn("[retier] removed bags not read:", errText(e));
+    return [];
+  }
+}
