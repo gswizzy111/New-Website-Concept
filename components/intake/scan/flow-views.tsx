@@ -2,20 +2,21 @@
 
 import { forwardRef, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, Clock, ImageOff, Info, LayoutGrid, LoaderCircle, LogOut,
-  PackageCheck, ScanLine, StickyNote, TriangleAlert, X,
+  ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, Clock, ImageOff, Info, LayoutGrid, ListChecks, LoaderCircle, LogOut,
+  MapPin, PackageCheck, ScanLine, StickyNote, TriangleAlert, X,
 } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
+import { DONE_TARGET, pickerChips } from "@/lib/intake/step-picker";
 import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
 import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/types";
 import { CardPhotos, cardPhotoLabel } from "./card-photos";
 import { placeSubtitle } from "./format";
 import {
-  ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CLOSE_MATCHES_TITLE, DONE_LABEL, DONE_QUESTION, DONE_YES_LABEL, HAS_NOTES_LABEL,
-  HIDE_MESSAGE_LABEL, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, PACK_AND_SHIP_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL,
-  TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine, cardDetails, cardNoteList, customerTierLine, doneInBagLine, dueLine,
-  closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listKicker, noExactMatchText, orderLine, outLine,
-  searchHeading, whereText, type CardNote,
+  ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CHANGE_STEP_LABEL, CLOSE_MATCHES_TITLE, CLOSE_STEPS_LABEL, DONE_LABEL, DONE_QUESTION,
+  DONE_YES_LABEL, HAS_NOTES_LABEL, HIDE_MESSAGE_LABEL, HINTS_TITLE, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, PACK_AND_SHIP_LABEL,
+  RECEIVE_LINK_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL, TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine,
+  cardDetails, cardNoteList, customerTierLine, dueLine, closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listCountText,
+  listKicker, moveHints, noExactMatchText, orderLine, placeLine, rowStepLine, searchHeading, seeAllLabel, stepGroupLabel, whereText, type CardNote,
 } from "./flow-text";
 import { cardActions, spotRole, type CardList, type Message, type Panel } from "./scan-flow";
 
@@ -263,15 +264,20 @@ export function NoteBox({ note }: { note: CardNote }) {
 /**
  * The picked card. On a phone the first screen holds the photos with the
  * notes beside them (a narrow photo column; a note past it takes the width),
- * then the name, details and Card ID, then whose it is, due, step and where.
- * On a computer the photos on the left, the name and then the notes on the
- * right. Done (asks first) and Take out in a bar stuck to the bottom.
+ * then the name, details and Card ID, then whose it is, due, step (with
+ * "Change step": the 8 steps) and where, then "What to do next" (the "Move
+ * to …" lines). On a computer the photos on the left, the name and then the
+ * notes on the right. Done (asks first) and Take out in a bar stuck to the
+ * bottom. Picked without its bag's list showing (a Card ID, the one card to
+ * work on): the bag and "See all N cards".
  */
 export function PickedCard({
-  card, from, now, asking, disabled, onBack, onAskDone, onCancelDone, onDone, onTakeOut,
+  card, from, direct, now, asking, disabled, onBack, onAskDone, onCancelDone, onDone, onTakeOut, onStep,
 }: {
   card: TrackCardSummary;
   from: CardList | null;
+  /** The list wasn't shown: "See all N cards" instead of "Back to …". */
+  direct: boolean;
   now: number;
   asking: boolean;
   disabled: boolean;
@@ -280,8 +286,11 @@ export function PickedCard({
   onCancelDone: () => void;
   onDone: () => void;
   onTakeOut: () => void;
+  /** A step tapped (a stored stage name). */
+  onStep: (target: string) => void;
 }) {
   const questionRef = useRef<HTMLDivElement | null>(null);
+  const [steps, setSteps] = useState(false);
   // The question takes focus, never "Mark done": a broken scan's Enter can't answer it
   useEffect(() => {
     if (asking) questionRef.current?.focus({ preventScroll: true });
@@ -290,26 +299,32 @@ export function PickedCard({
   const details = cardDetails(card);
   const notes = cardNoteList(card);
   const actions = cardActions(card);
-  const picked = !!from && from.cards.length > 1;
-  const auto = !!from && !picked && (from.source === "bag" || from.source === "order");
-  const out = auto ? outLine(from.out, from.cards.length, from.total) : null;
-  const done = auto ? doneInBagLine(from.doneInBag) : null;
+  const hints = moveHints(card);
+  const bagList = !!from && (from.source === "bag" || from.source === "order");
+  const several = !!from && from.cards.length > 1;
   const label = cardPhotoLabel(card);
   return (
     <section data-screen="card" data-picked-card={card.id} aria-label={label} className="flex flex-col gap-3">
-      {picked && from && (
+      {several && from && !direct && (
         <button type="button" onClick={onBack} className={`inline-flex min-h-11 items-center gap-1.5 self-start rounded-full px-2 text-base font-bold text-primary hover:bg-primary/10 ${focusRing}`}>
           <ArrowLeft className="size-4" strokeWidth={1.75} aria-hidden="true" />
           {backLabel(from.source, from.title)}
         </button>
       )}
-      {auto && from && (
-        <div className="px-1">
-          <p className="text-sm font-bold text-muted-foreground">
-            {listKicker(from.source)} <span className="font-mono">{from.title}</span>{from.customer ? ` · ${from.customer}` : ""}
-          </p>
-          {out && <p className="text-sm font-semibold text-foreground">{out}</p>}
-          {done && <p className="text-sm text-muted-foreground">{done}</p>}
+      {direct && bagList && from && (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-muted-foreground">
+              {listKicker(from.source)} <span className="font-mono">{from.title}</span>{from.customer ? ` · ${from.customer}` : ""}
+            </p>
+            <p className="text-sm text-muted-foreground">{listCountText(from.done, from.total)}</p>
+          </div>
+          {several && (from.source === "bag" || from.source === "order") && (
+            <button type="button" onClick={onBack} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-3 text-sm font-bold text-primary hover:border-primary/40 ${focusRing}`}>
+              <ListChecks className="size-4" strokeWidth={1.75} aria-hidden="true" />
+              {seeAllLabel(from.source, from.title, from.cards.length)}
+            </button>
+          )}
         </div>
       )}
       <article className="rounded-2xl border border-border bg-white p-3 sm:p-4">
@@ -339,14 +354,44 @@ export function PickedCard({
             {due.late && <TriangleAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />}
             {due.text}
           </li>
-          <li>
-            Step: <span className={`font-bold ${card.done ? "text-green-700" : ""}`}>{card.stageLabel}</span>
+          <li className="flex min-h-11 flex-wrap items-center justify-between gap-x-3">
+            <span>
+              Step: <span data-card-step className={`font-bold ${card.done ? "text-green-700" : ""}`}>{card.stageLabel}</span>
+            </span>
+            {actions.step && (
+              <button
+                type="button"
+                onClick={() => setSteps((o) => !o)}
+                aria-expanded={steps}
+                className={`inline-flex min-h-11 items-center rounded-full border border-border bg-white px-3 text-sm font-bold text-primary hover:border-primary/40 ${focusRing}`}
+              >
+                {steps ? CLOSE_STEPS_LABEL : CHANGE_STEP_LABEL}
+              </button>
+            )}
           </li>
+          {actions.step && steps && (
+            <li>
+              <StepChips card={card} disabled={disabled} onStep={(target) => { setSteps(false); onStep(target); }} />
+            </li>
+          )}
           <li className="flex items-center gap-1.5 font-semibold">
             <Clock className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden="true" />
             {whereText(card, now)}
           </li>
         </ul>
+        {hints.length > 0 && (
+          <div data-move-hints className="mt-3 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5">
+            <p className="text-xs font-black uppercase tracking-wider text-primary">{HINTS_TITLE}</p>
+            <ul className="mt-1 flex flex-col gap-1 text-base text-foreground">
+              {hints.map((h) => (
+                <li key={h} className="flex items-start gap-2">
+                  <ArrowRight className="mt-1 size-4 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="min-w-0 break-words">{h}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {card.refunded && <p className="mt-2 text-sm font-semibold text-muted-foreground">{REFUNDED_TEXT}</p>}
         <AdminLink href={card.cardUrl} className={`mt-2 inline-flex min-h-11 items-center gap-1 rounded-lg text-sm font-bold text-primary underline-offset-2 hover:underline ${focusRing}`}>
           {CARD_PAGE_LABEL}
@@ -400,6 +445,34 @@ export function PickedCard({
   );
 }
 
+/**
+ * The 8 steps for the picked card (the website's step buttons; Done is the
+ * bar's button): its step pressed, one tap sets another (the card stays where
+ * it is). Big targets, two across on a phone.
+ */
+function StepChips({ card, disabled, onStep }: { card: TrackCardSummary; disabled: boolean; onStep: (target: string) => void }) {
+  const chips = pickerChips([{ id: card.id, current: card.stage, completed: card.done }]).filter((c) => c.target !== DONE_TARGET);
+  return (
+    <div role="group" aria-label={stepGroupLabel(card)} className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-4">
+      {chips.map((c) => (
+        <button
+          key={c.target}
+          type="button"
+          onClick={() => onStep(c.target)}
+          aria-pressed={c.current}
+          disabled={disabled || c.current}
+          className={`flex min-h-12 items-center gap-2 rounded-xl border-2 px-3 text-left text-sm font-bold leading-tight transition-colors disabled:cursor-default ${
+            c.current ? "border-primary bg-primary text-primary-foreground" : "border-border bg-white text-foreground hover:border-primary/50"
+          } ${!c.current && disabled ? "opacity-50" : ""} ${focusRing}`}
+        >
+          <span aria-hidden="true" className={`w-4 shrink-0 text-center text-xs font-black tabular-nums ${c.current ? "text-primary-foreground/85" : "text-muted-foreground"}`}>{c.number}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{c.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Badges({ card }: { card: TrackCardSummary }) {
   return (
     <>
@@ -417,10 +490,18 @@ function Badges({ card }: { card: TrackCardSummary }) {
 
 // ─── A list to pick from ────────────────────────────────────────────────
 
-/** One card of a list: a big button that picks it, its photos under it. */
-function CardPickItem({ card, search, now, onPick }: { card: TrackCardSummary; search: boolean; now: number; onPick: (card: TrackCardSummary) => void }) {
+/**
+ * One card of a list: a big button that picks it, its photos under it. In a
+ * bag's or order's list (`kind` "bag") it says where the card is and its
+ * step ("In HUMIDITY PRESS 03 · Step: Humidity Press"); refunded and
+ * not-arrived cards are greyed (still a tap: the card says why nothing
+ * moves); a search says whose it is and where; a desk's whose it is.
+ */
+function CardPickItem({ card, kind, now, onPick }: { card: TrackCardSummary; kind: "bag" | "search" | "place"; now: number; onPick: (card: TrackCardSummary) => void }) {
+  const grey = kind === "bag" && (card.refunded || !card.received || card.awaiting);
+  const step = kind === "bag" ? rowStepLine(card) : null;
   return (
-    <li className="overflow-hidden rounded-2xl border border-border bg-white">
+    <li data-card-row={card.code ?? card.id} className={`overflow-hidden rounded-2xl border ${grey ? "border-dashed border-border bg-secondary/40 opacity-70" : card.done && kind === "bag" ? "border-green-200 bg-white" : "border-border bg-white"}`}>
       <button
         type="button"
         data-pick-card={card.id}
@@ -440,8 +521,16 @@ function CardPickItem({ card, search, now, onPick }: { card: TrackCardSummary; s
             <Badges card={card} />
           </span>
           <span className="block text-base font-bold text-foreground break-words">{card.name?.trim() || "No card name"}</span>
-          <span className="block text-sm text-muted-foreground">{customerTierLine(card)} · {dueLine(card.dueDate).text}</span>
-          {search && <span className="block text-sm font-semibold text-foreground">{card.received || card.refunded ? whereText(card, now) : NOT_CHECKED_IN_TEXT}</span>}
+          {kind === "bag" ? (
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm">
+              <MapPin className={`size-3.5 shrink-0 ${card.done && !grey ? "text-green-700" : "text-muted-foreground"}`} strokeWidth={1.75} aria-hidden="true" />
+              <span data-card-place className={`font-bold ${card.done && !grey ? "text-green-800" : "text-foreground"}`}>{placeLine(card)}</span>
+              {step && <span className="text-muted-foreground">· {step}</span>}
+            </span>
+          ) : (
+            <span className="block text-sm text-muted-foreground">{customerTierLine(card)} · {dueLine(card.dueDate).text}</span>
+          )}
+          {kind === "search" && <span className="block text-sm font-semibold text-foreground">{card.received || card.refunded ? whereText(card, now) : NOT_CHECKED_IN_TEXT}</span>}
         </span>
         <ChevronRight className="size-6 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
       </button>
@@ -452,13 +541,17 @@ function CardPickItem({ card, search, now, onPick }: { card: TrackCardSummary; s
   );
 }
 
-/** A bag's or order's cards still in the bag, a desk's cards, a holder's (2+), a search: one big button per card. */
+/**
+ * Every card of a bag or order (an order's by bag, its cards not received yet
+ * last), a desk's cards, a holder's (2+), a search: one big button per card.
+ */
 export function CardListView({ list, now, onPick }: { list: CardList; now: number; onPick: (card: TrackCardSummary) => void }) {
-  const out = outLine(list.out, list.cards.length, list.total);
-  const done = doneInBagLine(list.doneInBag);
   const role = list.source;
+  const bagList = role === "bag" || role === "order";
+  const kind = bagList ? "bag" : role === "search" ? "search" : "place";
   const close = role === "search" ? list.close ?? [] : [];
   const bigTitle = role !== "search" ? list.title : list.cards.length ? searchHeading(list.title, list.cards.length, !!list.truncated) : `“${list.title}”`;
+  const bagDue = role === "bag" && list.dueDate ? dueLine(list.dueDate) : null;
   return (
     <section data-screen="list" aria-labelledby="scan-list-title" className="flex flex-col gap-3">
       <div className="rounded-2xl border border-border bg-white px-4 py-3">
@@ -467,6 +560,19 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
           {bigTitle}
         </h2>
         {list.customer && <p className="text-lg font-black text-foreground">{list.customer}</p>}
+        {bagList && (
+          <p className="text-sm font-semibold text-muted-foreground">
+            {listCountText(list.done, list.total)}
+            {bagDue && <span className={bagDue.late ? "text-red-700" : undefined}> · {bagDue.text}</span>}
+          </p>
+        )}
+        {list.awaiting && (
+          <AdminLink href={list.awaiting.href} data-receive-link className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary px-4 text-sm font-bold text-primary-foreground hover:bg-primary/90 ${focusRing}`}>
+            <PackageCheck className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            {RECEIVE_LINK_LABEL}
+            <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
+          </AdminLink>
+        )}
         {role === "desk" && (
           <AdminLink href={deskPagePath(list.code)} className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-4 text-sm font-bold hover:border-primary/40 ${focusRing}`}>
             <LayoutGrid className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -483,22 +589,37 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
       {list.cards.length > 0 ? (
         <>
           <p className="px-1 text-base font-bold text-foreground">{TAP_TO_PICK}</p>
-          <ul className="flex flex-col gap-3">
-            {list.cards.map((card) => <CardPickItem key={card.id} card={card} search={role === "search"} now={now} onPick={onPick} />)}
-          </ul>
+          {list.groups ? (
+            list.groups.map((g) => {
+              const due = g.dueDate ? dueLine(g.dueDate) : null;
+              const live = g.cards.filter((c) => !c.refunded);
+              return (
+                <section key={g.key} data-card-group={g.key} aria-labelledby={`scan-group-${g.key}`} className="flex flex-col gap-2">
+                  <div className="px-1 pt-1">
+                    <h3 id={`scan-group-${g.key}`} className="text-lg font-black leading-tight text-foreground break-words">{g.title}</h3>
+                    <p className="text-sm text-muted-foreground">
+                      {listCountText(live.filter((c) => c.done).length, live.length)}
+                      {due && <span className={due.late ? "text-red-700" : undefined}> · {due.text}</span>}
+                    </p>
+                  </div>
+                  <ul className="flex flex-col gap-3">
+                    {g.cards.map((card) => <CardPickItem key={card.id} card={card} kind={kind} now={now} onPick={onPick} />)}
+                  </ul>
+                </section>
+              );
+            })
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {list.cards.map((card) => <CardPickItem key={card.id} card={card} kind={kind} now={now} onPick={onPick} />)}
+            </ul>
+          )}
         </>
       ) : (
         <p className="rounded-2xl border-2 border-dashed border-border bg-white px-4 py-4 text-lg font-bold text-foreground">
           {close.length ? noExactMatchText(list.title) : emptyListText(role, list.title)}
         </p>
       )}
-      {(out || done || list.truncated) && (
-        <div className="px-1 text-base">
-          {out && <p className="font-semibold text-foreground">{out}</p>}
-          {done && <p className="text-muted-foreground">{done}</p>}
-          {list.truncated && <p className="text-sm text-muted-foreground">{SEARCH_TRUNCATED_TEXT}</p>}
-        </div>
-      )}
+      {list.truncated && <p className="px-1 text-sm text-muted-foreground">{SEARCH_TRUNCATED_TEXT}</p>}
       {close.length > 0 && (
         <section aria-labelledby="scan-close-title" data-close-matches className="mt-2 flex flex-col gap-3">
           <div className="px-1">
@@ -506,7 +627,7 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
             <p className="text-sm text-muted-foreground">{closeMatchesText(list.title)}</p>
           </div>
           <ul className="flex flex-col gap-3">
-            {close.map((card) => <CardPickItem key={card.id} card={card} search now={now} onPick={onPick} />)}
+            {close.map((card) => <CardPickItem key={card.id} card={card} kind="search" now={now} onPick={onPick} />)}
           </ul>
         </section>
       )}

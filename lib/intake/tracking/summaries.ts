@@ -17,7 +17,7 @@ import { productImage } from "@/lib/thumbnail";
 /** The cards columns tracking reads. */
 export const TRACK_CARD_COLUMNS =
   "id, order_id, card_name, card_set, card_year, card_number, tier, status, completed, completed_at, current_round, card_seq, card_code, bag_id, received_at, awaiting_arrival, photo_urls, receiving_photo_urls, catalog_image_url, location_id, located_at";
-export const TRACK_ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, restoration_tier";
+export const TRACK_ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, payment_status, restoration_tier";
 export const TRACK_BAG_COLUMNS = "id, order_id, bag_code, tier, batch, due_date, completed_at, source, location_id, located_at";
 /**
  * What the Scan page also reads to show a card's notes (owner, Nov 26 2026:
@@ -64,6 +64,8 @@ export type TrackOrderRow = {
   customer_name: string | null;
   customer_email: string | null;
   status: string;
+  /** Optional: rows built by hand (tests) may leave it out. */
+  payment_status?: string | null;
   restoration_tier: string | null;
   /** Read only with TRACK_ORDER_NOTE_COLUMNS (the Scan page). */
   customer_notes?: string | null;

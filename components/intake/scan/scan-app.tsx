@@ -13,7 +13,7 @@ import { createScanGate, parseScan, scanReadLabel, typedSlotGuess } from "./pars
 import { ScanInput, useKeyboardWedge } from "./scan-input";
 import {
   afterLookup, afterSave, afterScanProblem, backToList, cancelPending, clearShownMessage, expirePending, hideMessage, panelOf,
-  pickCard, planScan, quickRepeat, refreshCard, saveCall, startFlow, startSave, tapSave, type FlowSound, type FlowState, type Found, type Panel,
+  pickCard, planScan, quickRepeat, refreshCard, saveCall, startFlow, startSave, tapSave, tapStep, type FlowSound, type FlowState, type Found, type Panel,
   type Save, type SaveOutcome, type Step, PENDING_MS,
 } from "./scan-flow";
 import { addLogItem, logStore, scanSessionId, soundStore, useScanLog, useSound } from "./session-store";
@@ -25,16 +25,18 @@ import { Flash, SessionLog, useNow, type FlashState } from "./views";
  * corresponds with an order then there card comes up"). "Ready to scan" and
  * nothing else until a scan; every scan replaces what's on screen:
  *
- *   a bag or order      -> its cards still in the bag (one: picked at once)
+ *   a bag or order      -> every card of it, wherever it is (one to work on: picked at once)
+ *   a Card ID           -> that card, picked ("See all N cards" of its bag)
  *   a spot with a card  -> that card, picked (photos, notes, whose, due, step)
  *   an empty spot twice -> the picked card moves there (a desk too: never full)
  *   DONE twice          -> the picked card is done, back in its bag
  *   a desk              -> its cards, tap one (with a card picked: it waits to go there)
  *
- * Done (asks first) and Take out are taps on the picked card. What each scan
- * or tap does is decided in scan-flow.ts (pure, tested); this file looks
- * things up and saves through the tracking API (api.ts: resolve, search,
- * assign, move, done, release), one step at a time in a queue, so a fast
+ * Done (asks first), Take out and the step ("Change step") are taps on the
+ * picked card. What each scan or tap does is decided in scan-flow.ts (pure,
+ * tested); this file looks things up and saves through the tracking API
+ * (api.ts: resolve, search, assign, move, done, release; a step through the
+ * stages route), one step at a time in a queue, so a fast
  * scanner never trips over itself and a scan during a save is read after it.
  *
  * Input: the handheld scanner (the Eyoyo paired with the phone as a
@@ -271,14 +273,20 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
       setFlow(startSave(flowRef.current, save));
       const call = saveCall(save);
       const sessionId = scanSessionId();
-      let res: api.ApiResult<TrackActionResponse>;
-      if (call.route === "assign") res = await api.assign({ ...call.body, sessionId });
-      else if (call.route === "move") res = await api.move({ ...call.body, sessionId });
-      else if (call.route === "done") res = await api.done({ ...call.body, sessionId });
-      else res = await api.release({ ...call.body, sessionId });
-      const outcome: SaveOutcome = res.ok
-        ? { ok: true, res: res.data }
-        : { ok: false, error: res.error, status: res.status, ...(res.conflict ? { conflict: res.conflict } : {}), ...(res.full ? { full: res.full } : {}) };
+      let outcome: SaveOutcome;
+      if (call.route === "stages") {
+        const res = await api.stages(call.body);
+        outcome = res.ok ? { ok: true, stages: res.data } : { ok: false, error: res.error, status: res.status };
+      } else {
+        let res: api.ApiResult<TrackActionResponse>;
+        if (call.route === "assign") res = await api.assign({ ...call.body, sessionId });
+        else if (call.route === "move") res = await api.move({ ...call.body, sessionId });
+        else if (call.route === "done") res = await api.done({ ...call.body, sessionId });
+        else res = await api.release({ ...call.body, sessionId });
+        outcome = res.ok
+          ? { ok: true, res: res.data }
+          : { ok: false, error: res.error, status: res.status, ...(res.conflict ? { conflict: res.conflict } : {}), ...(res.full ? { full: res.full } : {}) };
+      }
       const step = afterSave(flowRef.current, outcome, Date.now());
       apply(step);
       setBusyNote("");
@@ -291,7 +299,8 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
       }
       // No button keeps focus (a pressed one may be gone): the panel takes it, so the scanner's next scan is caught
       requestAnimationFrame(() => panelRef.current?.focus({ preventScroll: true }));
-      if (m?.tone === "error" && save.card.code) {
+      // A refusal, or a step (the card stays picked): the card read again, as it is now
+      if ((m?.tone === "error" || save.kind === "step") && save.card.code) {
         const again = await api.resolve(save.card.code);
         if (again.ok && again.data.kind === "card") setFlow(refreshCard(flowRef.current, again.data.card));
       }
@@ -359,7 +368,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
       }
       if (data.kind === "bag") found({ kind: "bag", bag: data.bag });
       else if (data.kind === "order") found({ kind: "order", order: data.order });
-      else found({ kind: "card", card: data.card });
+      else found({ kind: "card", card: data.card, order: data.order ?? null });
     },
     [doneReading, found, placeRead, router, runSave, scanProblem, setFlow],
   );
@@ -440,6 +449,20 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
   /** A tap that saves: nothing starts while a scan or save runs (the panel keeps its message; only a flash says so). */
   function tap(kind: "done" | "takeout" | "retry") {
     const t = tapSave(flowRef.current, kind, pendingTasks.current > 0);
+    if (!t.ok) {
+      beep("error", soundStore.get());
+      showFlash("error", t.text);
+      addLogItem("error", t.text);
+      setBusyNote(t.text);
+      return;
+    }
+    const save = t.save;
+    enqueue(() => runSave(save));
+  }
+
+  /** A step tapped on the picked card ("Change step"): as a tap that saves. */
+  function tapToStep(target: string) {
+    const t = tapStep(flowRef.current, target, pendingTasks.current > 0);
     if (!t.ok) {
       beep("error", soundStore.get());
       showFlash("error", t.text);
@@ -543,6 +566,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
           key={screen.card.id}
           card={screen.card}
           from={screen.from}
+          direct={!!screen.direct}
           now={now}
           asking={asking}
           disabled={working}
@@ -551,6 +575,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
           onCancelDone={() => setAsking(false)}
           onDone={() => tap("done")}
           onTakeOut={() => tap("takeout")}
+          onStep={tapToStep}
         />
       )}
       {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} />}
