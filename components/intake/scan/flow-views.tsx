@@ -11,11 +11,11 @@ import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/t
 import { CardPhotos, cardPhotoLabel } from "./card-photos";
 import { placeSubtitle } from "./format";
 import {
-  ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, DONE_LABEL, DONE_QUESTION, DONE_YES_LABEL, HAS_NOTES_LABEL,
-  HIDE_MESSAGE_LABEL, NO_BAGS_TEXT, OPEN_DESK_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL,
+  ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CLOSE_MATCHES_TITLE, DONE_LABEL, DONE_QUESTION, DONE_YES_LABEL, HAS_NOTES_LABEL,
+  HIDE_MESSAGE_LABEL, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL,
   TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine, cardDetails, cardNoteList, customerTierLine, doneInBagLine, dueLine,
-  emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listKicker, orderLine, outLine, searchHeading, whereText,
-  type CardNote,
+  closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listKicker, noExactMatchText, orderLine, outLine,
+  searchHeading, whereText, type CardNote,
 } from "./flow-text";
 import { cardActions, spotRole, type CardList, type Message, type Panel } from "./scan-flow";
 
@@ -417,11 +417,47 @@ function Badges({ card }: { card: TrackCardSummary }) {
 
 // ─── A list to pick from ────────────────────────────────────────────────
 
+/** One card of a list: a big button that picks it, its photos under it. */
+function CardPickItem({ card, search, now, onPick }: { card: TrackCardSummary; search: boolean; now: number; onPick: (card: TrackCardSummary) => void }) {
+  return (
+    <li className="overflow-hidden rounded-2xl border border-border bg-white">
+      <button
+        type="button"
+        data-pick-card={card.id}
+        onClick={() => onPick(card)}
+        className={`flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-primary/5 active:bg-primary/10 ${focusRing}`}
+      >
+        <span className="min-w-0 flex-1">
+          <span className="sr-only">Pick </span>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="font-mono text-lg font-black text-foreground">{card.code ?? "No Card ID"}</span>
+            {hasCardNotes(card) && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
+                <StickyNote className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                {HAS_NOTES_LABEL}
+              </span>
+            )}
+            <Badges card={card} />
+          </span>
+          <span className="block text-base font-bold text-foreground break-words">{card.name?.trim() || "No card name"}</span>
+          <span className="block text-sm text-muted-foreground">{customerTierLine(card)} · {dueLine(card.dueDate).text}</span>
+          {search && <span className="block text-sm font-semibold text-foreground">{card.received || card.refunded ? whereText(card, now) : NOT_CHECKED_IN_TEXT}</span>}
+        </span>
+        <ChevronRight className="size-6 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
+      </button>
+      <div className="px-4 pb-3">
+        <CardPhotos photos={card.photos} label={cardPhotoLabel(card)} />
+      </div>
+    </li>
+  );
+}
+
 /** A bag's or order's cards still in the bag, a desk's cards, a holder's (2+), a search: one big button per card. */
 export function CardListView({ list, now, onPick }: { list: CardList; now: number; onPick: (card: TrackCardSummary) => void }) {
   const out = outLine(list.out, list.cards.length, list.total);
   const done = doneInBagLine(list.doneInBag);
   const role = list.source;
+  const close = role === "search" ? list.close ?? [] : [];
   const bigTitle = role !== "search" ? list.title : list.cards.length ? searchHeading(list.title, list.cards.length, !!list.truncated) : `“${list.title}”`;
   return (
     <section data-screen="list" aria-labelledby="scan-list-title" className="flex flex-col gap-3">
@@ -442,41 +478,13 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
         <>
           <p className="px-1 text-base font-bold text-foreground">{TAP_TO_PICK}</p>
           <ul className="flex flex-col gap-3">
-            {list.cards.map((card) => (
-              <li key={card.id} className="overflow-hidden rounded-2xl border border-border bg-white">
-                <button
-                  type="button"
-                  data-pick-card={card.id}
-                  onClick={() => onPick(card)}
-                  className={`flex min-h-16 w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-primary/5 active:bg-primary/10 ${focusRing}`}
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="sr-only">Pick </span>
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="font-mono text-lg font-black text-foreground">{card.code ?? "No Card ID"}</span>
-                      {hasCardNotes(card) && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-900">
-                          <StickyNote className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-                          {HAS_NOTES_LABEL}
-                        </span>
-                      )}
-                      <Badges card={card} />
-                    </span>
-                    <span className="block text-base font-bold text-foreground break-words">{card.name?.trim() || "No card name"}</span>
-                    <span className="block text-sm text-muted-foreground">{customerTierLine(card)} · {dueLine(card.dueDate).text}</span>
-                    {role === "search" && <span className="block text-sm font-semibold text-foreground">{whereText(card, now)}</span>}
-                  </span>
-                  <ChevronRight className="size-6 shrink-0 text-primary" strokeWidth={1.75} aria-hidden="true" />
-                </button>
-                <div className="px-4 pb-3">
-                  <CardPhotos photos={card.photos} label={cardPhotoLabel(card)} />
-                </div>
-              </li>
-            ))}
+            {list.cards.map((card) => <CardPickItem key={card.id} card={card} search={role === "search"} now={now} onPick={onPick} />)}
           </ul>
         </>
       ) : (
-        <p className="rounded-2xl border-2 border-dashed border-border bg-white px-4 py-4 text-lg font-bold text-foreground">{emptyListText(role, list.title)}</p>
+        <p className="rounded-2xl border-2 border-dashed border-border bg-white px-4 py-4 text-lg font-bold text-foreground">
+          {close.length ? noExactMatchText(list.title) : emptyListText(role, list.title)}
+        </p>
       )}
       {(out || done || list.truncated) && (
         <div className="px-1 text-base">
@@ -484,6 +492,17 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
           {done && <p className="text-muted-foreground">{done}</p>}
           {list.truncated && <p className="text-sm text-muted-foreground">{SEARCH_TRUNCATED_TEXT}</p>}
         </div>
+      )}
+      {close.length > 0 && (
+        <section aria-labelledby="scan-close-title" data-close-matches className="mt-2 flex flex-col gap-3">
+          <div className="px-1">
+            <h3 id="scan-close-title" className="text-xl font-black text-foreground">{CLOSE_MATCHES_TITLE}</h3>
+            <p className="text-sm text-muted-foreground">{closeMatchesText(list.title)}</p>
+          </div>
+          <ul className="flex flex-col gap-3">
+            {close.map((card) => <CardPickItem key={card.id} card={card} search now={now} onPick={onPick} />)}
+          </ul>
+        </section>
       )}
     </section>
   );

@@ -313,7 +313,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
         scanProblem(res.error);
         return;
       }
-      found({ kind: "search", query, cards: res.data.cards, truncated: res.data.truncated });
+      found({ kind: "search", query, cards: res.data.cards, truncated: res.data.truncated, close: res.data.close ?? [] });
     },
     [found, scanProblem],
   );

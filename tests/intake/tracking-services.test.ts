@@ -436,6 +436,48 @@ test("search: by customer, order number, Card ID, card name; only cards with a C
   assert.ok(!wild.ok && wild.status === 400);
 });
 
+test("search: a show drop-off order like any other (drop-off number, phone, words in any order, not checked in yet, close matches)", async () => {
+  // Drop-off #1005 entered as order CD-4005 (received, never checked in: no Card ID), and CD-4006 whose card has a typo
+  const DROP = "00000000-0000-4000-8000-0000000d0005", TYPO = "00000000-0000-4000-8000-0000000d0006";
+  const added = {
+    orders: [
+      { ...order(DROP, "CD-4005", "Steven Lalchand", "steven@example.com"), status: "received", inbound_method: "dropoff", customer_phone: "7324702546" },
+      { ...order(TYPO, "CD-4006", "Jo Typo", "jo@example.com"), status: "received", inbound_method: "dropoff" },
+    ],
+    cards: [
+      card(1, DROP, { id: "00000000-0000-4000-8000-0000000f5001", card_name: "Shining Mew BGS 9", card_code: null, card_seq: null, bag_id: null, received_at: null }),
+      card(2, DROP, { id: "00000000-0000-4000-8000-0000000f5002", card_name: "Mew on its way", card_code: null, card_seq: null, bag_id: null, received_at: null, awaiting_arrival: true }),
+      card(1, TYPO, { id: "00000000-0000-4000-8000-0000000f6001", card_name: "Vaperon Gold Star", card_code: "CD-4006-01", bag_id: null }),
+    ],
+    show_dropoffs: [{ id: "00000000-0000-4000-8000-0000000f7001", dropoff_number: 1005, order_id: DROP, status: "entered", customer_name: "Steven Lalchand" }],
+  };
+  for (const [t, rows] of Object.entries(added)) mock.store.table(t).push(...rows);
+  try {
+    const names = async (q: string) => {
+      const r = await svc.resolve.searchCards(admin, q);
+      assert.ok(r.ok, r.ok ? "" : r.error);
+      return r.ok ? { cards: r.response.cards.map((c) => c.name), close: (r.response.close ?? []).map((c) => c.name) } : null;
+    };
+    // Not checked in yet (no Card ID) but in the shop: found; its card still on the way is not
+    for (const q of ["#1005", "1005", "drop-off 1005", "(732) 470-2546", "+1 732 470 2546", "lalchand steven", "CD-4005", "mew shining"]) {
+      assert.deepEqual((await names(q))?.cards, ["Shining Mew BGS 9"], q);
+    }
+    const r = await svc.resolve.searchCards(admin, "#1005");
+    assert.ok(r.ok && r.response.cards[0].code === null && r.response.cards[0].received === false, "shown without a Card ID, not received");
+    // A typo the customer made: a close match (before the migration: the loose pattern)
+    assert.deepEqual(await names("vaporeon"), { cards: [], close: ["Vaperon Gold Star"] });
+    assert.deepEqual(await names("gold star vaporeon"), { cards: [], close: ["Vaperon Gold Star"] });
+    assert.deepEqual(await names("gold star vaperon"), { cards: ["Vaperon Gold Star"], close: [] }, "every word, any order");
+    // Older orders' cards without a Card ID stay out, as before
+    assert.deepEqual((await names("pat coll"))?.cards.length, 5);
+  } finally {
+    for (const [t, rows] of Object.entries(added)) {
+      const table = mock.store.table(t);
+      for (const row of rows) table.splice(table.indexOf(row), 1);
+    }
+  }
+});
+
 test("ship check: done and out of the slots = ok; a done card back in a slot is flagged", async () => {
   const ok = await svc.ship.loadShipCheck(admin, "CD-4001-G");
   assert.ok(ok.ok, ok.ok ? "" : ok.error);

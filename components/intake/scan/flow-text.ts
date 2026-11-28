@@ -382,6 +382,18 @@ export function doneInBagLine(n: number): string | null {
   return `${n} ${n === 1 ? "card is" : "cards are"} done.`;
 }
 
+/** Where a search's card is when it hasn't gone through Receiving yet (a drop-off entered as received). */
+export const NOT_CHECKED_IN_TEXT = "Not checked in yet. Receive it first.";
+/** A search with no exact match but close ones (listed under CLOSE_MATCHES_TITLE). */
+export function noExactMatchText(query: string): string {
+  return `No exact match for “${query}”.`;
+}
+/** Cards spelled a little differently from the search ("vaporeon" finds "Vaperon Gold Star"). */
+export const CLOSE_MATCHES_TITLE = "Close matches";
+export function closeMatchesText(query: string): string {
+  return `Spelled a little differently from “${query}”.`;
+}
+
 /** A search's heading: "3 cards for “smith”" ("30+" when cut short). */
 export function searchHeading(query: string, n: number, truncated: boolean): string {
   return `${n}${truncated ? "+" : ""} card${n === 1 && !truncated ? "" : "s"} for “${query}”`;

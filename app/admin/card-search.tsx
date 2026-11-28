@@ -28,7 +28,10 @@ export function CardSearch() {
           type="text"
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder="Search by card name…"
+          placeholder="Name, phone, order or drop-off #, card…"
+          aria-label="Search orders by name, email, phone, order number, drop-off number, card, Card ID or Bag ID"
+          enterKeyHint="search"
+          autoComplete="off"
           className="w-full h-9 pl-9 pr-8 rounded-lg border border-border bg-white text-sm outline-none focus:border-primary transition-colors"
         />
         {value && (

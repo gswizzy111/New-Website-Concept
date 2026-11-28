@@ -25,6 +25,11 @@ import { trackingCarrier } from "@/lib/tracking-carrier";
 import { thumbnail } from "@/lib/thumbnail";
 import { pregradeCounts, pregradeLabel } from "@/lib/pregrade";
 import { DashboardFreshness } from "./dashboard-freshness";
+import { redirect } from "next/navigation";
+import { parseAdminSearch } from "@/lib/admin-search/parse";
+import {
+  MATCH_REASON_LABELS, closeMatches, codeOrderId, dropoffNumbers, isExactReason, loadOrderRows, searchOrders,
+} from "@/lib/admin-search/search";
 
 // Whole days since a customer asked for an update (the page renders per request)
 function daysWaiting(askedAt: string) {
@@ -114,19 +119,11 @@ function businessDaysUntil(target: string, today: string): number {
   return target > today ? businessDaysBetween(today, target) : -businessDaysBetween(target, today);
 }
 
-/**
- * A case-insensitive regex (PostgREST imatch, Postgres ~*) that finds `text`
- * anywhere, every character taken literally: the ***= prefix makes Postgres
- * read the rest as plain text. Not ilike: PostgREST turns every * in a like
- * pattern into %, and that can't be escaped.
- */
-function literalPattern(text: string): string {
-  return `***=${text}`;
-}
-
 // Paid orders in these statuses make up the Fulfillment Queue
 const FULFILLMENT_STATUSES = ["received", "in_progress", "awaiting_restoration"];
 
+// Close matches are looked for when the exact search finds at most this many orders
+const CLOSE_MATCHES_WHEN_AT_MOST = 25;
 // Columns the search results list shows
 const SEARCH_COLUMNS = "id, order_number, customer_name, customer_email, customer_phone, total_cents, status, created_at, restoration_tier";
 type SearchRow = {
@@ -293,62 +290,110 @@ export default async function AdminPage({
   // New York's date: the Shipped Out periods, due dates and dashboard all use New York days
   const today = etToday();
 
-  // ── Card/name search mode ─────────────────────────────────────────────────
+  // ── Search mode ───────────────────────────────────────────────────────────
+  // Name, email, phone, order number, show drop-off number, card name (words
+  // in any order), card set or number (lib/admin-search). A show drop-off
+  // order is found like any other order. A Card ID or Bag ID opens its order.
   if (query) {
-    // One plain filter per column (no .or() string, so commas, dots and
-    // parentheses in the search are just text), every match read in pages, and
-    // card matches joined through the cards table instead of a long list of IDs
-    const pattern = literalPattern(query);
-    const settle = <T,>(what: string, rows: Promise<T[]>) => rows.then(
-      (r) => ({ rows: r, ok: true }),
-      (e: unknown) => { console.error(`[admin] search ${what}:`, e); return { rows: [] as T[], ok: false }; },
-    );
-    const [names, emails, cardHits] = await Promise.all([
-      settle("names", fetchAll<SearchRow>((from, to) => admin
-        .from("orders")
-        .select(SEARCH_COLUMNS)
-        .regexIMatch("customer_name", pattern)
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(from, to))),
-      settle("emails", fetchAll<SearchRow>((from, to) => admin
-        .from("orders")
-        .select(SEARCH_COLUMNS)
-        .regexIMatch("customer_email", pattern)
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(from, to))),
-      settle("cards", fetchAll<SearchRow & { cards: { card_name: string }[] | null }>((from, to) => admin
-        .from("orders")
-        .select(`${SEARCH_COLUMNS}, cards!inner(card_name)`)
-        .regexIMatch("cards.card_name", pattern)
-        .order("created_at", { ascending: false })
-        .order("id")
-        .range(from, to))),
-    ]);
-    const searchFailed = !names.ok || !emails.ok || !cardHits.ok;
-    const cardMatches = cardHits.rows;
-
-    const seen = new Set<string>();
-    const matchedOrders: SearchRow[] = [];
-    for (const o of [...names.rows, ...emails.rows, ...cardMatches]) {
-      if (!seen.has(o.id)) { seen.add(o.id); matchedOrders.push(o); }
+    const plan = parseAdminSearch(query);
+    if (plan.code) {
+      let codeOrder: string | null = null;
+      try {
+        codeOrder = await codeOrderId(admin, plan.code);
+      } catch (e) {
+        console.error("[admin] search code:", e instanceof Error ? e.message : e);
+      }
+      // Outside the try: redirect() throws to do its work
+      if (codeOrder) redirect(`/admin/orders/${codeOrder}`);
     }
-    matchedOrders.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-    // Tier chips: counts come from every match, the list shows the chosen tier
+    const [found, dropoffs] = await Promise.all([
+      searchOrders<SearchRow>(admin, plan, SEARCH_COLUMNS),
+      dropoffNumbers(admin).catch((e: unknown) => {
+        console.error("[admin] search drop-off numbers:", e instanceof Error ? e.message : e);
+        return new Map<string, number>();
+      }),
+    ]);
+    // An exact order or drop-off number first, then newest first
+    const exactFirst = (o: SearchRow) => (isExactReason(found.reasons.get(o.id)) ? 0 : 1);
+    const matchedOrders = [...found.rows].sort((a, b) =>
+      exactFirst(a) - exactFirst(b) || new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+    // Close matches (a typo, another spelling) when the exact search finds few orders
+    const close = matchedOrders.length <= CLOSE_MATCHES_WHEN_AT_MOST
+      ? await closeMatches(admin, plan.text, new Set(matchedOrders.map((o) => o.id)))
+      : { matches: [], failed: false };
+    let closeOrders: SearchRow[] = [];
+    let closeFailed = close.failed;
+    if (close.matches.length) {
+      try {
+        const rows = new Map((await loadOrderRows<SearchRow>(admin, SEARCH_COLUMNS, close.matches.map((m) => m.orderId))).map((o) => [o.id, o]));
+        closeOrders = close.matches.map((m) => rows.get(m.orderId)).filter((o): o is SearchRow => !!o);
+      } catch (e) {
+        console.error("[admin] search close matches:", e instanceof Error ? e.message : e);
+        closeFailed = true;
+      }
+    }
+    const closeById = new Map(close.matches.map((m) => [m.orderId, m]));
+    const searchFailed = found.failed.length > 0 || closeFailed;
+
+    // Tier chips: counts come from every exact match, the lists show the chosen tier
     const searchTier = (t: string | null) => (t === "prep" || t === "prep_standard" ? "prep" : t ?? "none");
     const tierCounts: Record<string, number> = {};
     for (const o of matchedOrders) tierCounts[searchTier(o.restoration_tier)] = (tierCounts[searchTier(o.restoration_tier)] ?? 0) + 1;
     const searchTierFilter = tierFilter && tierFilter !== "all" ? tierFilter : null;
-    const shownOrders = searchTierFilter ? matchedOrders.filter((o) => searchTier(o.restoration_tier) === searchTierFilter) : matchedOrders;
+    const inTier = (o: SearchRow) => !searchTierFilter || searchTier(o.restoration_tier) === searchTierFilter;
+    const shownOrders = matchedOrders.filter(inTier);
+    const shownClose = closeOrders.filter(inTier);
     const searchHref = (t: string) => `/admin?q=${encodeURIComponent(query)}${t !== "all" ? `&tier=${t}` : ""}`;
 
-    // The matching cards come back embedded in their order (only the ones that match)
-    const hitsByOrder: Record<string, string[]> = {};
-    for (const o of cardMatches) {
-      hitsByOrder[o.id] = (o.cards ?? []).map((c) => c.card_name);
-    }
+    // How an order was found, when the row doesn't show it already
+    const foundBy = (id: string) => [...(found.reasons.get(id) ?? [])]
+      .filter((r) => r === "order" || r === "dropoff" || r === "phone" || r === "set" || r === "number")
+      .map((r) => MATCH_REASON_LABELS[r]);
+
+    const resultRow = (order: SearchRow, hits: string[], note: string | null) => {
+      const dropoffNumber = dropoffs.get(order.id);
+      return (
+        <DashboardLink
+          key={order.id}
+          href={`/admin/orders/${order.id}`}
+          className="bg-white rounded-xl border border-border p-5 flex flex-col sm:flex-row sm:items-center gap-4 hover:border-primary/40 transition-colors"
+        >
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-3 mb-1 flex-wrap">
+              <span className="font-heading font-black text-foreground">{/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}</span>
+              <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+              </span>
+              {order.restoration_tier && TIER_BADGES[order.restoration_tier] && (
+                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_BADGES[order.restoration_tier].color}`}>
+                  {TIER_BADGES[order.restoration_tier].label}
+                </span>
+              )}
+              {dropoffNumber != null && (
+                <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-orange-100 text-orange-700">Drop-off #{dropoffNumber}</span>
+              )}
+            </div>
+            <p className="font-medium text-foreground">{order.customer_name}</p>
+            <p className="text-sm text-muted-foreground">{order.customer_email}</p>
+            {found.reasons.get(order.id)?.has("phone") && order.customer_phone && (
+              <p className="text-sm text-muted-foreground">{order.customer_phone}</p>
+            )}
+            {hits.length > 0 && (
+              <p className="text-sm text-primary font-semibold mt-1">
+                🃏 {hits.join(", ")}
+              </p>
+            )}
+            {note && <p className="text-xs font-semibold text-muted-foreground mt-1">{note}</p>}
+          </div>
+          <div className="flex sm:flex-col items-center sm:items-end gap-4 sm:gap-1">
+            <span className="font-heading font-black text-xl text-primary">{formatCurrency(order.total_cents)}</span>
+            <span className="text-xs text-muted-foreground">{new Date(order.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })}</span>
+          </div>
+        </DashboardLink>
+      );
+    };
 
     return (
       <div className="min-h-screen bg-secondary/30">
@@ -357,7 +402,8 @@ export default async function AdminPage({
             <div className="flex-1">
               <h1 className="font-heading font-black text-3xl text-foreground">Orders</h1>
               <p className="text-muted-foreground text-sm mt-1">
-                {matchedOrders?.length ?? 0} order{matchedOrders?.length !== 1 ? "s" : ""} matching &ldquo;{query}&rdquo;
+                {matchedOrders.length} order{matchedOrders.length !== 1 ? "s" : ""} matching &ldquo;{query}&rdquo;
+                {closeOrders.length > 0 && <> · {closeOrders.length} close match{closeOrders.length !== 1 ? "es" : ""}</>}
               </p>
             </div>
             <div className="flex items-center gap-3 flex-wrap justify-end">
@@ -377,6 +423,14 @@ export default async function AdminPage({
           {searchFailed && (
             <div className="mb-4 bg-red-50 border border-red-200 rounded-xl p-4 text-sm font-semibold text-red-700">
               Part of the search couldn&apos;t run, so some matches may be missing. Try again.
+            </div>
+          )}
+          {found.dropoffNotEntered && (
+            <div className="mb-4 bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm font-semibold text-amber-800">
+              Show drop-off #{found.dropoffNotEntered.number} isn&apos;t an order yet.{" "}
+              <DashboardLink href={`/admin/show-dropoffs/${found.dropoffNotEntered.id}`} className="underline hover:no-underline">
+                Open the drop-off
+              </DashboardLink>
             </div>
           )}
           {matchedOrders.length > 0 && (
@@ -399,43 +453,32 @@ export default async function AdminPage({
 
           {shownOrders.length === 0 ? (
             <div className="bg-white rounded-xl border border-border p-12 text-center text-muted-foreground">
-              {matchedOrders.length === 0 ? <>No orders found matching &ldquo;{query}&rdquo;.</> : <>No orders in this tier match &ldquo;{query}&rdquo;.</>}
+              {matchedOrders.length > 0
+                ? <>No orders in this tier match &ldquo;{query}&rdquo;.</>
+                : closeOrders.length > 0
+                  ? <>No orders match &ldquo;{query}&rdquo; exactly.</>
+                  : <>No orders found matching &ldquo;{query}&rdquo;.</>}
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {shownOrders.map((order) => (
-                <DashboardLink
-                  key={order.id}
-                  href={`/admin/orders/${order.id}`}
-                  className="bg-white rounded-xl border border-border p-5 flex flex-col sm:flex-row sm:items-center gap-4 hover:border-primary/40 transition-colors"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-3 mb-1 flex-wrap">
-                      <span className="font-heading font-black text-foreground">{/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}</span>
-                      <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                        {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                      </span>
-                      {order.restoration_tier && TIER_BADGES[order.restoration_tier] && (
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_BADGES[order.restoration_tier].color}`}>
-                          {TIER_BADGES[order.restoration_tier].label}
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-medium text-foreground">{order.customer_name}</p>
-                    <p className="text-sm text-muted-foreground">{order.customer_email}</p>
-                    {hitsByOrder[order.id]?.length > 0 && (
-                      <p className="text-sm text-primary font-semibold mt-1">
-                        🃏 {hitsByOrder[order.id].join(", ")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex sm:flex-col items-center sm:items-end gap-4 sm:gap-1">
-                    <span className="font-heading font-black text-xl text-primary">{formatCurrency(order.total_cents)}</span>
-                    <span className="text-xs text-muted-foreground">{new Date(order.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })}</span>
-                  </div>
-                </DashboardLink>
-              ))}
+              {shownOrders.map((order) => {
+                const by = foundBy(order.id);
+                return resultRow(order, found.cardHits.get(order.id) ?? [], by.length ? `Found by ${by.join(", ").toLowerCase()}` : null);
+              })}
             </div>
+          )}
+
+          {shownClose.length > 0 && (
+            <section aria-labelledby="close-matches-h" className="mt-8">
+              <h2 id="close-matches-h" className="font-heading font-black text-xl text-foreground">Close matches</h2>
+              <p className="text-sm text-muted-foreground mt-1 mb-3">Spelled a little differently from &ldquo;{query}&rdquo;.</p>
+              <div className="flex flex-col gap-3">
+                {shownClose.map((order) => {
+                  const m = closeById.get(order.id);
+                  return resultRow(order, (m?.cards ?? []).map((c) => c.name || "Card"), m?.byName ? "Close to the customer's name" : null);
+                })}
+              </div>
+            </section>
           )}
         </div>
       </div>

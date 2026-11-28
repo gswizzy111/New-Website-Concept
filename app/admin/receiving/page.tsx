@@ -10,6 +10,8 @@ import { codeKind, normalizeCode } from "@/lib/intake/codes";
 import { RECEIVED_EVENT } from "@/lib/intake/migration";
 import { INTAKE_START } from "@/lib/intake/start";
 import { isMissingSchema, MIGRATION_NOTICE } from "./_components/schema";
+import { parseAdminSearch } from "@/lib/admin-search/parse";
+import { searchOrders } from "@/lib/admin-search/search";
 
 export const dynamic = "force-dynamic";
 
@@ -193,13 +195,15 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
     const n = orderNumberFrom(query);
     const code = codeFrom(query);
     const pattern = `%${likeExact(query)}%`;
-    const [byNumber, byName, byEmail, byCard, cardCode, bagCode] = await Promise.all([
+    // A show drop-off number ("1005") or a phone number (any format) finds its order too (lib/admin-search)
+    const [byNumber, byName, byEmail, byCard, cardCode, bagCode, extra] = await Promise.all([
       n.restoration ? admin.from("orders").select(ORDER_COLUMNS).eq("order_number", n.restoration) : { data: [], error: null },
       admin.from("orders").select(ORDER_COLUMNS).ilike("customer_name", pattern).order("created_at", { ascending: false }).limit(SEARCH_LIMIT),
       admin.from("orders").select(ORDER_COLUMNS).ilike("customer_email", pattern).order("created_at", { ascending: false }).limit(SEARCH_LIMIT),
       admin.from("cards").select("order_id").ilike("card_name", pattern).limit(SEARCH_LIMIT),
       code ? admin.from("cards").select("id, order_id, card_code").ilike("card_code", likeExact(code)).limit(5) : { data: [], error: null },
       code ? admin.from("tier_bags").select("id, order_id, bag_code").ilike("bag_code", likeExact(code)).limit(5) : { data: [], error: null },
+      searchOrders<OrderRow>(admin, parseAdminSearch(query), ORDER_COLUMNS, { parts: ["dropoff", "phone"], limit: SEARCH_LIMIT }),
     ]);
     for (const r of [cardCode, bagCode]) if (r.error && isMissingSchema(r.error)) schemaMissing = true;
     for (const c of (cardCode.data ?? []) as { id: string; order_id: string; card_code: string }[]) codeMatches.push({ kind: "card", id: c.id, code: c.card_code, orderId: c.order_id });
@@ -212,8 +216,9 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
     const { data: byIdOrders } = otherIds.length
       ? await admin.from("orders").select(ORDER_COLUMNS).in("id", otherIds).limit(SEARCH_LIMIT)
       : { data: [] };
-    const exact = [...((byNumber.data ?? []) as OrderRow[]), ...((byIdOrders ?? []) as OrderRow[]).filter((o) => codeMatches.some((m) => m.orderId === o.id))];
-    const rest = [...((byName.data ?? []) as OrderRow[]), ...((byEmail.data ?? []) as OrderRow[]), ...((byIdOrders ?? []) as OrderRow[])]
+    const byDropoff = extra.rows.filter((o) => extra.reasons.get(o.id)?.has("dropoff"));
+    const exact = [...((byNumber.data ?? []) as OrderRow[]), ...byDropoff, ...((byIdOrders ?? []) as OrderRow[]).filter((o) => codeMatches.some((m) => m.orderId === o.id))];
+    const rest = [...((byName.data ?? []) as OrderRow[]), ...((byEmail.data ?? []) as OrderRow[]), ...((byIdOrders ?? []) as OrderRow[]), ...extra.rows]
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     const found = [...new Map([...exact, ...rest].map((o) => [o.id, o])).values()];
     // Checkouts that were never paid for go last, marked "Not paid"
@@ -314,7 +319,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
             name="q"
             type="search"
             defaultValue={query}
-            placeholder="Order number, customer name, email, card name, Card ID or Bag ID"
+            placeholder="Order or drop-off number, customer name, email, phone, card name, Card ID or Bag ID"
             className="flex-1 min-w-0 h-12 px-4 rounded-lg border border-border bg-white text-base sm:text-sm outline-none focus:border-primary transition-colors"
             autoFocus={!queue}
             enterKeyHint="search"
