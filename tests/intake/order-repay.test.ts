@@ -7,7 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  REPAY_MIN_CENTS, amountInText, copiedCheckoutKeys, decideRepay, dollarsToCents, effectiveLinkStatus, orderLabel,
+  REPAY_MIN_CENTS, UNSAVED_CHECKOUT_GRACE_MINUTES, amountInText, copiedCheckoutKeys, decideRepay, dollarsToCents, effectiveLinkStatus,
+  keptCardRefunds, orderLabel, unsavedCheckoutOpenUntil,
   parseRepayMetadata, repaidCentsFromEvents, repayAmountProblem, repayAmounts, repayKind, repayMetadata,
   restoreStatusFor, statusFromEventText, statusHistory, type RepayMeta,
 } from "@/lib/order-repay";
@@ -222,11 +223,14 @@ test("order labels and the link's id", () => {
   assert.equal(orderLabel("CD-2434"), "CD-2434");
   assert.equal(orderLabel(1234), "R1234");
   assert.equal(orderLabel(null), "");
-  const a = linkIdFor(ORDER, "req-12345678");
+  const a = linkIdFor(ORDER, "req-12345678", 10000, "in_progress");
   assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.equal(linkIdFor(ORDER, "req-12345678"), a, "the same request makes the same link");
-  assert.notEqual(linkIdFor(ORDER, "req-87654321"), a);
-  assert.notEqual(linkIdFor("00000000-0000-4000-8000-000000000002", "req-12345678"), a);
+  assert.equal(linkIdFor(ORDER, "req-12345678", 10000, "in_progress"), a, "the same request makes the same link");
+  assert.notEqual(linkIdFor(ORDER, "req-87654321", 10000, "in_progress"), a);
+  assert.notEqual(linkIdFor("00000000-0000-4000-8000-000000000002", "req-12345678", 10000, "in_progress"), a);
+  // The same click retried with another amount or status is another link (and Stripe idempotency key)
+  assert.notEqual(linkIdFor(ORDER, "req-12345678", 9000, "in_progress"), a);
+  assert.notEqual(linkIdFor(ORDER, "req-12345678", 10000, "received"), a);
 });
 
 test("the customer email: the plain wording, the link, 24 hours, and nothing unescaped", () => {
@@ -241,4 +245,27 @@ test("the customer email: the plain wording, the link, 24 hours, and nothing une
   const odd = paymentLinkEmail({ orderNumber: "CD-1", customerName: "<b>http://evil.example</b>", amountCents: 100, paymentUrl: "https://x.example/\"><script>" });
   assert.ok(odd.text.startsWith("Hi there,"));
   assert.ok(!odd.html.includes("<script>") && !odd.html.includes("evil.example"));
+});
+
+test("cards refunded on their own: their refunds stay out of the link's amount; every card refunded blocks it", () => {
+  const cards = [
+    { id: "a", status: "refunded", refunded_cents: 3000 },
+    { id: "b", status: "active", refunded_cents: 0 },
+    { id: "c", status: "refunded", refunded_cents: 0 },
+  ];
+  // The ledger holds more for card c than the card says (a Stripe Dashboard refund): the larger counts
+  const ledger = [{ card_id: "a", amount_cents: 3000 }, { card_id: "c", amount_cents: 1500 }, { card_id: null, amount_cents: 5500 }];
+  assert.deepEqual(keptCardRefunds(cards, ledger), { allRefunded: false, refundedCards: 2, keptCents: 4500 });
+  assert.deepEqual(keptCardRefunds(cards.map((c) => ({ ...c, status: "refunded" })), ledger), { allRefunded: true, refundedCards: 3, keptCents: 4500 });
+  // No cards (older orders): never "all refunded"
+  assert.deepEqual(keptCardRefunds([], []), { allRefunded: false, refundedCards: 0, keptCents: 0 });
+  // $100.00 order: $45.00 refunded card by card, the other $55.00 by mistake: the link charges $55.00
+  assert.deepEqual(repayAmounts({ kind: "refunded", totalCents: 10000, refundedCents: 10000, repaidCents: 0, keptRefundsCents: 4500 }), { defaultCents: 5500, maxCents: 5500 });
+  // Never below zero
+  assert.deepEqual(repayAmounts({ kind: "refunded", totalCents: 10000, refundedCents: 10000, repaidCents: 0, keptRefundsCents: 12000 }), { defaultCents: 0, maxCents: 0 });
+});
+
+test("an unsaved checkout may be open until its hour plus a margin", () => {
+  assert.equal(UNSAVED_CHECKOUT_GRACE_MINUTES, 5);
+  assert.equal(unsavedCheckoutOpenUntil("2026-11-28T17:00:00Z", 60), Date.parse("2026-11-28T18:05:00Z"));
 });

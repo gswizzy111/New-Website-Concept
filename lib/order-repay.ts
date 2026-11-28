@@ -68,15 +68,52 @@ export function repayKind(o: { status: string | null | undefined; payment_status
  *   charge more than the order total (tip included).
  * `refundedCents`: the larger of the order's refunded_cents and its refund
  * ledger (refundedSoFar in lib/refund-ledger.ts); `repaidCents`: earlier paid
- * links (repaidCentsFromEvents).
+ * links (repaidCentsFromEvents); `keptRefundsCents`: refunds of cards that
+ * were refunded on their own and stay refunded (keptCardRefunds), which the
+ * link doesn't charge again.
  */
-export function repayAmounts(i: { kind: RepayKind; totalCents: number | null; refundedCents: number | null; repaidCents: number }): { defaultCents: number; maxCents: number } {
+export function repayAmounts(i: { kind: RepayKind; totalCents: number | null; refundedCents: number | null; repaidCents: number; keptRefundsCents?: number }): { defaultCents: number; maxCents: number } {
   const total = Math.max(0, i.totalCents ?? 0);
   if (i.kind === "unpaid") return { defaultCents: total, maxCents: total };
   const price = Math.max(0, total - Math.max(0, i.repaidCents));
   const stillPaid = Math.max(0, total - Math.max(0, i.refundedCents ?? 0));
-  const owed = Math.max(0, price - stillPaid);
+  const owed = Math.max(0, price - stillPaid - Math.max(0, i.keptRefundsCents ?? 0));
   return { defaultCents: owed, maxCents: owed };
+}
+
+/**
+ * Cards refunded on their own (lib/refunds.ts refundCard: status 'refunded',
+ * each refund in the ledger with its card_id) stay refunded when a link brings
+ * the order back: the ledger, the card's work gates and the backlog history
+ * all say so, and undoing that would make them disagree. So the link leaves
+ * their refunds out of what it charges, and an order whose every card was
+ * refunded can't take a link (it would come back with nothing to work on).
+ * `ledger`: live ledger refunds (succeeded, pending, requires action) by card.
+ */
+export function keptCardRefunds(
+  cards: { id: string; status: string | null; refunded_cents: number | null }[],
+  ledger: { card_id: string | null; amount_cents: number | null }[],
+): { allRefunded: boolean; refundedCards: number; keptCents: number } {
+  const refunded = cards.filter((c) => c.status === "refunded");
+  let keptCents = 0;
+  for (const c of refunded) {
+    const inLedger = ledger.filter((r) => r.card_id === c.id).reduce((n, r) => n + (r.amount_cents ?? 0), 0);
+    keptCents += Math.max(c.refunded_cents ?? 0, inLedger);
+  }
+  return { allRefunded: cards.length > 0 && refunded.length === cards.length, refundedCards: refunded.length, keptCents };
+}
+
+/**
+ * An order whose checkout never reached the order row (the checkout saves the
+ * Stripe session id only after Stripe made it) may still have an open
+ * checkout until its 60 minutes (CHECKOUT_SESSION_MINUTES) are up. A link
+ * then could be paid twice, so none is sent until this long after the order
+ * was placed: the checkout's own hour plus a few minutes for the session to
+ * have been made after the order.
+ */
+export const UNSAVED_CHECKOUT_GRACE_MINUTES = 5;
+export function unsavedCheckoutOpenUntil(createdAt: string, checkoutMinutes: number): number {
+  return Date.parse(createdAt) + (checkoutMinutes + UNSAVED_CHECKOUT_GRACE_MINUTES) * 60_000;
 }
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;

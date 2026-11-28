@@ -824,6 +824,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             <PaymentLinkPanel
               orderId={order.id}
               offer={linkPanel.offer}
+              unavailable={linkPanel.unavailable}
               tableMissing={linkPanel.tableMissing}
               links={linkPanel.links.map((l) => ({
                 id: l.id,

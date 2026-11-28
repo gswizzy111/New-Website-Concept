@@ -79,7 +79,7 @@ function load(tables: Record<string, Row[]>) {
   mock.store.load({
     tables: {
       orders: [], order_events: [], order_payment_links: [], stripe_webhook_claims: [], backlog_events: [], gift_cards: [],
-      signatures: [], refunds: [], show_dropoffs: [],
+      signatures: [], refunds: [], show_dropoffs: [], cards: [],
       ...tables,
     },
   });
@@ -319,4 +319,30 @@ test("a delayed payment method on a link is never fulfilled; the admin is told",
   assert.deepEqual(r.body, { received: true, ignored: "awaiting payment" });
   assert.deepEqual([orderRow().status, orderRow().payment_status], ["cancelled", "refunded"]);
   assert.match(String(alerts()[0].html), /PAYMENT_PENDING[\s\S]*order_repay/);
+});
+
+test("restoring an order whose every card is refunded (changed after the link was sent): restored, and the admin told", async () => {
+  const card = (n: number) => ({ id: `00000000-0000-4000-8000-0000000001c${n}`, order_id: ORDER, card_name: `Card ${n}`, status: "refunded", refunded_cents: 5000 });
+  load({ orders: [order()], order_payment_links: [link()], cards: [card(1), card(2)] });
+  const r = await deliver(session({}));
+  assert.deepEqual(r.body, { received: true });
+  assert.deepEqual([orderRow().status, orderRow().payment_status, orderRow().total_cents], ["in_progress", "paid", 20000]);
+  assert.deepEqual(mock.store.table("cards").map((c) => c.status), ["refunded", "refunded"], "refunded cards stay refunded");
+  const alert = alerts();
+  assert.equal(alert.length, 1);
+  assert.match(String(alert[0].html), /REPAY_INCOMPLETE[\s\S]*every card on it is refunded \(refunded cards stay refunded\), so it has nothing to work on/);
+});
+
+test("restoring an order with some cards refunded on their own: no alert, those cards stay refunded", async () => {
+  load({
+    orders: [order()], order_payment_links: [link()],
+    cards: [
+      { id: "00000000-0000-4000-8000-0000000001c1", order_id: ORDER, card_name: "Card 1", status: "refunded", refunded_cents: 3000 },
+      { id: "00000000-0000-4000-8000-0000000001c2", order_id: ORDER, card_name: "Card 2", status: "active", refunded_cents: 0 },
+    ],
+  });
+  await deliver(session({}));
+  assert.deepEqual([orderRow().status, orderRow().payment_status], ["in_progress", "paid"]);
+  assert.deepEqual(mock.store.table("cards").map((c) => c.status), ["refunded", "active"]);
+  assert.equal(alerts().length, 0);
 });

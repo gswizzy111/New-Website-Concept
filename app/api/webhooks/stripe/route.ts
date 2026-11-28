@@ -1005,6 +1005,18 @@ async function addLinkPayment(claim: Claim, meta: RepayMeta, order: OrderRow, li
     const markError = await markLinkPaid(admin, meta.linkId, paymentIntentId);
     if (markError) problems.push(`the payment link was not marked paid (${markError})`);
 
+    if (restore) {
+      // Cards refunded on their own stay refunded (lib/order-repay.ts
+      // keptCardRefunds; the link can't be sent for an order whose every card
+      // was). If that changed before it was paid, the order has nothing to work on
+      stage = "check the cards";
+      const { data: cards, error: cardsError } = await admin.from("cards").select("status").eq("order_id", orderId);
+      if (cardsError) problems.push(`its cards could not be checked (${cardsError.message}): make sure they aren't all refunded`);
+      else if (cards?.length && cards.every((c) => c.status === "refunded")) {
+        problems.push("every card on it is refunded (refunded cards stay refunded), so it has nothing to work on: check the order, and refund this payment if it isn't owed");
+      }
+    }
+
     stage = "order history";
     const { error: eventError } = await admin.from("order_events").insert({
       order_id: orderId,

@@ -73,7 +73,7 @@ function CopyLink({ url }: { url: string }) {
   );
 }
 
-export function PaymentLinkPanel({ orderId, offer, links, tableMissing }: { orderId: string; offer: PanelOffer | null; links: PanelLink[]; tableMissing: boolean }) {
+export function PaymentLinkPanel({ orderId, offer, links, tableMissing, unavailable = null }: { orderId: string; offer: PanelOffer | null; links: PanelLink[]; tableMissing: boolean; unavailable?: string | null }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [dollars, setDollars] = useState(offer ? (offer.defaultCents / 100).toFixed(2) : "");
@@ -85,7 +85,7 @@ export function PaymentLinkPanel({ orderId, offer, links, tableMissing }: { orde
   // reuses it, so the server finishes the same link instead of making another
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
 
-  if (!offer && links.length === 0 && !sent) return null;
+  if (!offer && !unavailable && links.length === 0 && !sent) return null;
 
   async function send() {
     if (!offer) return;
@@ -137,6 +137,7 @@ export function PaymentLinkPanel({ orderId, offer, links, tableMissing }: { orde
           {offer.situation} Send the customer a new Stripe payment link. It works for {PAYMENT_LINK_HOURS} hours.
         </p>
       )}
+      {unavailable && <p className="text-sm text-muted-foreground mb-3">{unavailable}</p>}
       {tableMissing && (
         <p className="text-xs text-amber-700 font-semibold mb-3">Payment links aren&apos;t set up yet: the database needs migration 20261128_order_payment_links.sql.</p>
       )}

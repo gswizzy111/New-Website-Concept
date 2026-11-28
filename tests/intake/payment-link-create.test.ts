@@ -38,7 +38,9 @@ type FakeSession = { id: string; url: string | null; status: string; payment_sta
 
 function fakeDeps(initial: FakeSession[] = [], sendError: { message: string } | null = null) {
   const sessions = new Map(initial.map((s) => [s.id, { ...s }]));
+  // Stripe answers a repeated idempotency key with its first answer, as it was then
   const byKey = new Map<string, FakeSession>();
+  const hooks = { createError: null as unknown, noUrlOnce: false };
   const calls = { create: [] as { params: Stripe.Checkout.SessionCreateParams; options?: Stripe.RequestOptions }[], retrieve: [] as string[], expire: [] as string[] };
   const emails: { payload: { to: string; subject: string; text: string; html: string }; options: { idempotencyKey: string } }[] = [];
   const deps = {
@@ -50,13 +52,16 @@ function fakeDeps(initial: FakeSession[] = [], sendError: { message: string } | 
     sessions: {
       async create(params: Stripe.Checkout.SessionCreateParams, options?: Stripe.RequestOptions) {
         calls.create.push({ params, options });
+        if (hooks.createError) throw hooks.createError;
         const key = options?.idempotencyKey ?? "";
-        if (key && byKey.has(key)) return byKey.get(key) as unknown as Stripe.Checkout.Session;
+        if (key && byKey.has(key)) return { ...byKey.get(key)! } as unknown as Stripe.Checkout.Session;
         const id = `cs_new_${calls.create.length}`;
-        const s: FakeSession = { id, url: `https://checkout.stripe.com/c/pay/${id}`, status: "open", payment_status: "unpaid", expires_at: Math.floor(NOW / 1000) + 86400, metadata: params.metadata as Record<string, string> };
+        const url = hooks.noUrlOnce ? null : `https://checkout.stripe.com/c/pay/${id}`;
+        hooks.noUrlOnce = false;
+        const s: FakeSession = { id, url, status: "open", payment_status: "unpaid", expires_at: Math.floor(NOW / 1000) + 86400, metadata: params.metadata as Record<string, string> };
         sessions.set(id, s);
-        if (key) byKey.set(key, s);
-        return s as unknown as Stripe.Checkout.Session;
+        if (key) byKey.set(key, { ...s });
+        return { ...s } as unknown as Stripe.Checkout.Session;
       },
       async retrieve(id: string) {
         calls.retrieve.push(id);
@@ -74,7 +79,31 @@ function fakeDeps(initial: FakeSession[] = [], sendError: { message: string } | 
       },
     },
   };
-  return { deps, calls, emails, sessions };
+  return { deps, calls, emails, sessions, hooks };
+}
+
+/** The admin client, but the next `times` saves (upserts) to order_payment_links fail. */
+function failingSaves(client: SupabaseClient, times = 1): SupabaseClient {
+  let left = times;
+  return new Proxy(client, {
+    get(target, prop) {
+      if (prop !== "from") return Reflect.get(target, prop);
+      return (name: string) => {
+        const q = target.from(name);
+        if (name === "order_payment_links") {
+          const upsert = q.upsert.bind(q);
+          (q as unknown as { upsert: unknown }).upsert = (...args: Parameters<typeof upsert>) => {
+            if (left > 0) {
+              left--;
+              return Promise.resolve({ data: null, error: { message: "connection reset", code: "08006" } });
+            }
+            return upsert(...args);
+          };
+        }
+        return q;
+      };
+    },
+  }) as SupabaseClient;
 }
 
 function load(tables: Record<string, Row[]>) {
@@ -154,7 +183,7 @@ test("sending a refunded order's link: one Stripe checkout, saved, emailed, note
   const r = await links.createPaymentLink(admin, input, f.deps);
   assert.ok(r.ok, r.ok ? "" : r.error);
   if (!r.ok) return;
-  const linkId = links.linkIdFor(ORDER, "req-aaaaaaaa");
+  const linkId = links.linkIdFor(ORDER, "req-aaaaaaaa", 10000, "in_progress");
   assert.deepEqual(r, { ok: true, linkId, url: "https://checkout.stripe.com/c/pay/cs_new_1", expiresAt: "2026-11-29T18:00:00.000Z", amountCents: 10000, emailedTo: "pat@example.com", emailError: null, replaced: 0 });
 
   const { params, options } = f.calls.create[0];
@@ -296,4 +325,167 @@ test("orders that can't take a link, and an email that fails", async () => {
   assert.equal(quiet.emails.length, 0);
   assert.equal(quiet.calls.create[0].params.customer_email, undefined);
   assert.equal(r.ok && r.emailError, "the order has no usable email address");
+});
+
+// ── Review fixes (Nov 28): retries, changed details, refunded cards, unsaved checkouts ──
+
+const paidRefund = [{ id: "r1", order_id: ORDER, amount_cents: 10000, status: "succeeded" }];
+
+test("a save that fails: the retry never sends the closed link, and the next request makes a fresh one", async () => {
+  load({ orders: [order()], backlog_events: backlog, refunds: paidRefund });
+  const f = fakeDeps();
+  const flaky = failingSaves(admin, 1);
+  const input = { orderId: ORDER, amountCents: 10000, requestId: "req-flaky-01", by: "gavin" };
+
+  const first = await links.createPaymentLink(flaky, input, f.deps);
+  assert.deepEqual([first.ok, first.ok ? 0 : first.status], [false, 500]);
+  assert.equal(f.sessions.get("cs_new_1")!.status, "expired", "closed in Stripe");
+
+  // The panel keeps the request id after a 5xx: Stripe replays its first answer
+  // (an open session, with a link), but the session is closed now
+  const retry = await links.createPaymentLink(flaky, input, f.deps);
+  assert.deepEqual(retry, { ok: false, status: 409, error: "This link was closed in Stripe before it reached the customer (an earlier try stopped part-way). Nothing was sent: send a new link." });
+  assert.equal(f.calls.create.length, 2, "the replay");
+  assert.equal(f.emails.length, 0, "the closed link is never emailed");
+  assert.equal(linkRows().filter((l) => l.status === "created").length, 0, "nor saved as open");
+
+  // After a 409 the panel takes a new request id: a new, open link goes out
+  const fresh = await links.createPaymentLink(flaky, { ...input, requestId: "req-flaky-02" }, f.deps);
+  assert.ok(fresh.ok, fresh.ok ? "" : fresh.error);
+  assert.equal(fresh.ok && fresh.url, "https://checkout.stripe.com/c/pay/cs_new_3");
+  assert.equal(f.sessions.get("cs_new_3")!.status, "open");
+  assert.deepEqual(f.emails.map((e) => e.payload.text.includes("cs_new_3")), [true]);
+  assert.deepEqual(linkRows().filter((l) => l.status === "created").map((l) => l.stripe_session_id), ["cs_new_3"]);
+});
+
+test("a saved link whose answer was lost: the retry re-sends it only while it is still open", async () => {
+  load({ orders: [order()], backlog_events: backlog, refunds: paidRefund });
+  const f = fakeDeps();
+  const input = { orderId: ORDER, amountCents: 10000, requestId: "req-lost-001", by: "gavin" };
+  assert.ok((await links.createPaymentLink(admin, input, f.deps)).ok);
+  // As if the run had stopped between saving and emailing
+  const row = linkRows()[0];
+  row.emailed_at = null;
+  f.emails.length = 0;
+
+  // Still open: the retry emails it (once)
+  const again = await links.createPaymentLink(admin, input, f.deps);
+  assert.ok(again.ok);
+  assert.equal(f.emails.length, 1);
+  assert.equal(f.calls.create.length, 1, "no new checkout");
+
+  // Closed since (expired, or closed by hand in Stripe): the retry says so, marks it, and sends nothing
+  linkRows()[0].emailed_at = null;
+  f.sessions.get("cs_new_1")!.status = "expired";
+  const closed = await links.createPaymentLink(admin, input, f.deps);
+  assert.deepEqual([closed.ok, closed.ok ? 0 : closed.status], [false, 409]);
+  assert.equal(f.emails.length, 1);
+  assert.equal(linkRows()[0].status, "expired");
+
+  // Paid in the meantime: no email, reload
+  load({ orders: [order()], backlog_events: backlog, refunds: paidRefund });
+  const g = fakeDeps();
+  assert.ok((await links.createPaymentLink(admin, input, g.deps)).ok);
+  linkRows()[0].emailed_at = null;
+  g.sessions.get("cs_new_1")!.status = "complete";
+  const paid = await links.createPaymentLink(admin, input, g.deps);
+  assert.deepEqual(paid, { ok: false, status: 409, error: "This link was just paid. Reload the page to see it." });
+  assert.equal(g.emails.length, 1);
+});
+
+test("Stripe making a checkout without a link: closed, nothing sent, and the next request works", async () => {
+  load({ orders: [order()], backlog_events: backlog, refunds: paidRefund });
+  const f = fakeDeps();
+  f.hooks.noUrlOnce = true;
+  const r = await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 10000, requestId: "req-nourl-01", by: "gavin" }, f.deps);
+  assert.deepEqual([r.ok, r.ok ? 0 : r.status], [false, 409]);
+  assert.equal(f.sessions.get("cs_new_1")!.status, "expired");
+  assert.equal(f.emails.length, 0);
+  assert.equal(linkRows().length, 0);
+  assert.ok((await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 10000, requestId: "req-nourl-02", by: "gavin" }, f.deps)).ok);
+});
+
+test("a retry with another amount or status after a failure makes a new link instead of a refused Stripe key", async () => {
+  load({ orders: [order()], backlog_events: backlog, refunds: paidRefund });
+  const f = fakeDeps();
+  const flaky = failingSaves(admin, 1);
+  const first = await links.createPaymentLink(flaky, { orderId: ORDER, amountCents: 10000, requestId: "req-change-1", by: "gavin" }, f.deps);
+  assert.equal(first.ok ? 0 : first.status, 500);
+  // Same request id (kept after the 5xx), the admin changed the amount and the status
+  const changed = await links.createPaymentLink(flaky, { orderId: ORDER, amountCents: 9000, restoreStatus: "received", requestId: "req-change-1", by: "gavin" }, f.deps);
+  assert.ok(changed.ok, changed.ok ? "" : changed.error);
+  const keys = f.calls.create.map((c) => c.options?.idempotencyKey);
+  assert.equal(new Set(keys).size, 2, "a key per amount and status");
+  assert.deepEqual(linkRows().filter((l) => l.status === "created").map((l) => [l.amount_cents, l.restore_status]), [[9000, "received"]]);
+
+  // Stripe refusing a key reused with other details is a 409 (the panel then takes a new request id), never a dead end
+  load({ orders: [order()], backlog_events: backlog, refunds: paidRefund });
+  const g = fakeDeps();
+  g.hooks.createError = Object.assign(new Error("Keys for idempotent requests can only be used with the same parameters they were first used with."), { type: "StripeIdempotencyError" });
+  const refused = await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 10000, requestId: "req-change-2", by: "gavin" }, g.deps);
+  assert.deepEqual(refused, { ok: false, status: 409, error: "Stripe saw this request before with other details. Nothing was sent: send the link again." });
+});
+
+test("cards refunded on their own stay refunded: left out of the amount, and an order refunded card by card can't take a link", async () => {
+  const CARD_A = "00000000-0000-4000-8000-0000000002c1";
+  const CARD_B = "00000000-0000-4000-8000-0000000002c2";
+  const card = (id: string, status: string, refunded: number) => ({ id, order_id: ORDER, card_name: id.slice(-2), status, refunded_cents: refunded });
+  // Card A refunded on its own ($30.00), then the rest of the order ($70.00) refunded by mistake
+  load({
+    orders: [order()], backlog_events: backlog,
+    cards: [card(CARD_A, "refunded", 3000), card(CARD_B, "active", 0)],
+    refunds: [
+      { id: "r1", order_id: ORDER, card_id: CARD_A, amount_cents: 3000, status: "succeeded" },
+      { id: "r2", order_id: ORDER, card_id: null, amount_cents: 7000, status: "succeeded" },
+    ],
+  });
+  const panel = await links.loadPaymentLinkPanel(admin, order() as never, [], { showDropoff: false });
+  assert.deepEqual([panel.offer!.defaultCents, panel.offer!.maxCents], [7000, 7000]);
+  assert.equal(panel.offer!.notes[0], "1 card was refunded on its own and stays refunded: the amount leaves out its $30.00.");
+  const f = fakeDeps();
+  const tooMuch = await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 10000, requestId: "req-cards-01", by: "gavin" }, f.deps);
+  assert.deepEqual(tooMuch, { ok: false, status: 400, error: "The most this link can charge is $70.00." });
+  assert.ok((await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 7000, requestId: "req-cards-02", by: "gavin" }, f.deps)).ok);
+  const cards = mock.store.table("cards");
+  assert.deepEqual(cards.map((c) => [c.status, c.refunded_cents]), [["refunded", 3000], ["active", 0]], "cards untouched");
+
+  // Every card refunded on its own: no link
+  load({
+    orders: [order()], backlog_events: backlog,
+    cards: [card(CARD_A, "refunded", 3000), card(CARD_B, "refunded", 7000)],
+    refunds: [
+      { id: "r1", order_id: ORDER, card_id: CARD_A, amount_cents: 3000, status: "succeeded" },
+      { id: "r2", order_id: ORDER, card_id: CARD_B, amount_cents: 7000, status: "succeeded" },
+    ],
+  });
+  const blocked = await links.loadPaymentLinkPanel(admin, order() as never, [], { showDropoff: false });
+  assert.equal(blocked.offer, null);
+  assert.equal(blocked.unavailable, links.ALL_CARDS_REFUNDED);
+  const g = fakeDeps();
+  const refused = await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 5000, requestId: "req-cards-03", by: "gavin" }, g.deps);
+  assert.deepEqual(refused, { ok: false, status: 409, error: links.ALL_CARDS_REFUNDED });
+  assert.equal(g.calls.create.length, 0);
+});
+
+test("an unpaid order whose checkout id was never saved gets no link until that checkout must have closed", async () => {
+  // Placed 30 minutes ago; its Stripe checkout (60 minutes) may still be open
+  const young = order({ status: "awaiting_payment", payment_status: "pending", total_cents: 5000, refunded_cents: 0, stripe_session_id: null, created_at: new Date(NOW - 30 * 60_000).toISOString() });
+  load({ orders: [young] });
+  const f = fakeDeps();
+  const r = await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 5000, requestId: "req-young-01", by: "gavin" }, f.deps);
+  assert.deepEqual(r, { ok: false, status: 409, error: "This order's checkout started Nov 28, 12:30 PM ET and may still be open in Stripe, so the customer could pay twice. Send a link after Nov 28, 1:35 PM ET." });
+  assert.equal(f.calls.create.length + f.calls.retrieve.length, 0);
+
+  // 66 minutes on: past the checkout's hour and the margin
+  const old = { ...young, created_at: new Date(NOW - 66 * 60_000).toISOString() };
+  load({ orders: [old] });
+  const ok = await links.createPaymentLink(admin, { orderId: ORDER, amountCents: 5000, requestId: "req-young-02", by: "gavin" }, f.deps);
+  assert.ok(ok.ok, ok.ok ? "" : ok.error);
+  assert.equal(f.calls.create[0].params.success_url, "https://thecarddoc1.com/checkout/success?session_id={CHECKOUT_SESSION_ID}");
+
+  // The panel says the same while it waits (it reads the clock, so a fresh order)
+  const fresh = { ...young, created_at: new Date().toISOString() };
+  const panel = await links.loadPaymentLinkPanel(admin, fresh as never, [], { showDropoff: false });
+  assert.equal(panel.offer, null);
+  assert.match(panel.unavailable ?? "", /may still be open in Stripe, so the customer could pay twice\. Send a link after/);
 });
