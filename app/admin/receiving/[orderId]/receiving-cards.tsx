@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { CardPhotoCapture, EnlargeablePhoto, captureButtonId } from "@/components/intake/card-photo-capture";
+import { useTierChange } from "@/components/intake/tier-move-dialog";
+import { cardChangeAsksServer } from "@/lib/intake/tier-move-ui";
 import type { WorkspaceCard } from "./types";
 import { UNPAID_CONFIRM, type PaymentState } from "../_components/payment";
 
@@ -18,6 +20,9 @@ const TIER_OPTIONS = [
 ] as const;
 
 const EARLIEST_DAY = "2020-01-01";
+
+/** Orders whose bagged cards keep their tier (the tier routes refuse to move them). */
+const CLOSED_STATUSES = ["cancelled", "shipped_back", "delivered"];
 
 /** "Card 3" (or the name when the card has no number yet) for messages and screen readers. */
 function cardLabel(c: WorkspaceCard) {
@@ -50,10 +55,13 @@ function shelfText(shelves: unknown): string {
  * The order's cards on the receiving workspace: tick the ones that arrived,
  * photograph them, then "Receive selected cards" (with the date they arrived,
  * today by default, earlier for historical entries). Each card also has its
- * tier, info corrections and "Mark not received" for a mistake.
+ * tier, info corrections and "Mark not received" for a mistake. Changing the
+ * tier of a card already in a bag moves it into the order's bag for the new
+ * tier, after a confirm (components/intake/tier-move-dialog.tsx).
  */
-export function ReceivingCards({ orderId, orderStatus, today, defaultReceivedOn, cards, maxPhotos, canReceive: schemaReady, payment }: {
+export function ReceivingCards({ orderId, orderNumber, orderStatus, today, defaultReceivedOn, cards, maxPhotos, canReceive: schemaReady, payment, paper }: {
   orderId: string;
+  orderNumber: string;
   /** orders.status: receiving only moves Awaiting Cards on, so others are explained after receiving */
   orderStatus: string;
   /** Paid, not paid (receiving asks to confirm) or refunded (no receiving) */
@@ -66,12 +74,16 @@ export function ReceivingCards({ orderId, orderStatus, today, defaultReceivedOn,
   maxPhotos: number;
   /** False when the intake database update isn't applied yet */
   canReceive: boolean;
+  /** The label stock, for the bag label buttons after a tier change moves a card */
+  paper?: { widthIn: number; heightIn: number };
 }) {
   const router = useRouter();
   // A refunded order can't be received at all
   const canReceive = schemaReady && payment !== "refunded";
   // A card already in a bag (historical setup, no received date yet) is here: its bag's date is entered instead
   const receivable = cards.filter((c) => !c.refunded && !c.receivedAt && !c.bagId);
+  // A bagged card's tier can change (it moves bag) until it is done, unless the order is closed
+  const canMoveBag = payment !== "refunded" && !CLOSED_STATUSES.includes(orderStatus);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [receivedOn, setReceivedOn] = useState(defaultReceivedOn && defaultReceivedOn <= today ? defaultReceivedOn : today);
   const [busy, setBusy] = useState(false);
@@ -163,6 +175,9 @@ export function ReceivingCards({ orderId, orderStatus, today, defaultReceivedOn,
             key={c.id}
             card={c}
             orderId={orderId}
+            orderNumber={orderNumber}
+            paper={paper}
+            canMoveBag={canMoveBag}
             checked={selected.has(c.id)}
             onCheck={(on) => toggle(c.id, on)}
             canReceive={canReceive}
@@ -218,8 +233,11 @@ export function ReceivingCards({ orderId, orderStatus, today, defaultReceivedOn,
   );
 }
 
-function CardRow({ card: c, orderId, checked, onCheck, canReceive, canPhoto, maxPhotos, nextButtonId, lastReceived = false }: {
-  card: WorkspaceCard; orderId: string; checked: boolean; onCheck: (on: boolean) => void;
+function CardRow({ card: c, orderId, orderNumber, paper, canMoveBag, checked, onCheck, canReceive, canPhoto, maxPhotos, nextButtonId, lastReceived = false }: {
+  card: WorkspaceCard; orderId: string; orderNumber: string; paper?: { widthIn: number; heightIn: number };
+  /** A bagged card's tier select is offered (it moves bag): the order isn't cancelled, refunded or shipped back */
+  canMoveBag: boolean;
+  checked: boolean; onCheck: (on: boolean) => void;
   canReceive: boolean; canPhoto: boolean; maxPhotos: number; nextButtonId?: string;
   /** The order's only received card: undoing it doesn't change the order's status */
   lastReceived?: boolean;
@@ -230,6 +248,10 @@ function CardRow({ card: c, orderId, checked, onCheck, canReceive, canPhoto, max
   const [error, setError] = useState("");
   const label = cardLabel(c);
   const receivable = !c.refunded && !c.receivedAt && !c.bagId;
+  const tierRef = useRef<HTMLSelectElement>(null);
+  const tierChange = useTierChange({ url: `/api/admin/cards/${c.id}/tier`, scope: "card", orderId, orderNumber, returnFocusRef: tierRef, paper });
+  // The tier select: cards not in a bag as before; a bagged card too until it is done (the change moves it to the new tier's bag)
+  const tierEditable = !c.refunded && (!c.bagId || (canMoveBag && !c.completed));
 
   async function unreceive() {
     const statusNote = lastReceived ? " It's the only card received, but the order keeps its status: set it back on the order page if no cards are here." : "";
@@ -247,21 +269,13 @@ function CardRow({ card: c, orderId, checked, onCheck, canReceive, canPhoto, max
     else router.refresh();
   }
 
-  async function setTier(tier: string) {
+  function setTier(tier: string) {
     if (!tier) return;
     const name = TIER_OPTIONS.find((o) => o.value === tier)?.label ?? tier;
-    if (c.tier && !confirm(`Switch ${label} to ${name}? The price and payment stay the same, and the customer isn't emailed.`)) return;
-    setBusy(true);
     setError("");
-    const res = await fetch(`/api/admin/cards/${c.id}/tier`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tier }),
-    }).catch(() => null);
-    const data = res ? await res.json().catch(() => ({})) : {};
-    setBusy(false);
-    if (!res || !res.ok) setError(data.error ?? "Couldn't change the tier.");
-    else router.refresh();
+    // A bagged card: the server answers with the move to confirm (nothing written until then)
+    const asksServer = cardChangeAsksServer({ bagged: !!c.bagId, tier: c.tier }, tier);
+    void tierChange.change(tier, asksServer || !c.tier ? null : `Switch ${label} to ${name}? The price and payment stay the same, and the customer isn't emailed.`);
   }
 
   const statusChip = c.refunded
@@ -308,13 +322,14 @@ function CardRow({ card: c, orderId, checked, onCheck, canReceive, canPhoto, max
 
           {/* Tier */}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            {!c.refunded && !c.bagId ? (
+            {tierEditable ? (
               <label className="flex items-center gap-2 text-xs font-bold text-muted-foreground">
                 Tier
                 <select
+                  ref={tierRef}
                   value={c.tier ?? ""}
                   onChange={(e) => setTier(e.target.value)}
-                  disabled={busy}
+                  disabled={busy || tierChange.busy}
                   className={`h-11 rounded-lg border px-2 text-sm font-semibold text-foreground bg-white disabled:opacity-50 ${c.missingTier ? "border-red-400 ring-1 ring-red-200" : "border-border"}`}
                 >
                   {!c.tier && <option value="">Pick a tier…</option>}
@@ -392,7 +407,8 @@ function CardRow({ card: c, orderId, checked, onCheck, canReceive, canPhoto, max
             )}
           </div>
           {editing && <CardInfoEditor card={c} onDone={() => setEditing(false)} />}
-          {error && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{error}</p>}
+          {(error || tierChange.error) && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{error || tierChange.error}</p>}
+          {tierChange.dialog}
         </div>
       </div>
     </li>

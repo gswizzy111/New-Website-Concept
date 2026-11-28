@@ -12,6 +12,7 @@
 //   node tests/intake/e2e/scenarios.mjs --only 'bag-open-*'   what a bag / order QR opens: the person, "Move all N cards to my desk"
 //   node tests/intake/e2e/scenarios.mjs --only 'labels-any-*'   "Print labels" for any order (prepare-labels)
 //   node tests/intake/e2e/scenarios.mjs --only 'done-*'   a finished card: back in its bag, Open bags box A-Z, Ready to ship, order auto-complete
+//   node tests/intake/e2e/scenarios.mjs --only 'retier-*'   a tier change after receiving: the card moves to its new tier's bag
 //   HARNESS_APP_URL=… HARNESS_MOCK_URL=… node tests/intake/e2e/scenarios.mjs   reuse a running harness
 //   INTERCEPT_UPLOAD=1 …                                 answer /api/upload in the browser instead of the app
 //
@@ -1762,9 +1763,10 @@ const SCENARIOS = {
       eq(tt.order_events.filter((e) => e.order_id === IDS.mailOrder && e.description === "Status updated to: Cards Received").length, 1, "'Cards Received' events");
       eq(tt.orders.filter((o) => o.customer_email === "test.customer.a@example.com").length, 1, "orders for customer A (no duplicate order)");
     }, { shot: false });
-    await s.step("a bagged card can't change tier through the order page's switch (409, tier unchanged)", async () => {
+    await s.step("a bagged card's tier change through the order page's switch asks first (409 moveNeeded naming its bag, tier unchanged; the move: retier-*)", async () => {
       const r = await api(ctx, "PATCH", `/api/admin/cards/${mailCard(0)}/tier`, { tier: "elite" });
       eq(r.status, 409, "status");
+      eq(r.body?.moveNeeded, true, "moveNeeded");
       assert(/CD-2549-G/.test(r.body?.error ?? ""), `message should name the bag: ${JSON.stringify(r.body)}`);
       eq((await tables()).cards.find((x) => x.id === mailCard(0)).tier, "premium", "tier");
       return r.body.error.slice(0, 90);
@@ -9469,6 +9471,263 @@ const ONE_CARD_SCENARIOS = {
   },
 };
 Object.assign(SCENARIOS, ONE_CARD_SCENARIOS);
+
+// ─── Changing a tier after receiving (owner, Nov 28 2026: "I want to be able to change tiers after
+// recieiving the cards even if its already in the system"; lib/intake/retier.ts): a bagged card's tier
+// change answers 409 { moveNeeded, plan, error } and writes nothing; with confirmMove it moves the card
+// into the order's bag for the new tier (found, else made with the next Bag ID and a due date), removes
+// a bag left empty, keeps the Card ID, step, photos and place, sends no email, and writes one staff-only
+// tier_changed line. A removed bag's QR opens its order's scan landing with a note. API and data checks
+// plus the landing (the confirm dialog itself is the UI's own scenarios). Run: --only 'retier-*'
+const RT = {
+  card: "CD-2549-07", // Platinum, at Humidor (bagOpenSetup): "Test Card Platinum One"
+  name: "Test Card Platinum One",
+  by: "harness-admin",
+  printed: "2026-11-15T20:00:00.000Z",
+};
+/** PATCH a card's tier (the order page's switch, the receiving page, the Desk). */
+const cardTier = (ctx, cardId, tier, confirmMove) => api(ctx, "PATCH", ROUTES.cardTierApi(cardId), { tier, ...(confirmMove ? { confirmMove: true } : {}) });
+const orderTier = (ctx, orderId, tier, confirmMove) => api(ctx, "PATCH", `/api/admin/orders/${orderId}/tier`, { tier, ...(confirmMove ? { confirmMove: true } : {}) });
+/** The tables a refused or asked-first change must leave alone. */
+const RT_TABLES = ["cards", "tier_bags", "order_events", "orders", "locations"];
+function unchanged(before, after) {
+  for (const tb of RT_TABLES) eq(after.tables[tb], before.tables[tb], `${tb} unchanged`);
+  eq(after.emails.length, before.emails.length, "emails");
+}
+/** The one new staff-only tier_changed line (`before`/`after`: dump()). */
+function oneTierLine(before, after, want) {
+  const rows = newRows(before, after, "order_events");
+  eq(rows.map((e) => [e.event_type, e.is_customer_visible, e.description]), [["tier_changed", false, want]], "new history rows");
+}
+/** A label's card IDs (the bag route's ?format=json, one label page). */
+async function labelCodes(ctx, bagId) {
+  const body = await labelJson(ctx, ROUTES.bagLabel(bagId, "?format=json"));
+  const entry = body.bags?.[0];
+  assert(entry && entry.labels?.length === 1, `label JSON for ${bagId}: ${JSON.stringify(body).slice(0, 160)}`);
+  return sorted(entry.labels[0].cardCodes ?? []);
+}
+const bodyText = async (page) => flat(await page.locator("body").innerText());
+/** A due day as the history line ("Mon Nov 30") and a shelf slot ("MON NOV 30") say it (same year). */
+const rtDue = (day) => { const p = dueParts(day); return { short: `${p.wd} ${p.mon} ${p.d}`, upper: `${p.wd} ${p.mon} ${p.d}`.toUpperCase() }; };
+
+const RETIER_SCENARIOS = {
+  // One card to a tier the order already has a bag of: asked first, then moved into it
+  async "retier-card"({ page, ctx, s, mockUrl }) {
+    let t = null;
+    let cardId = null;
+    await s.step("setup: as bag-open-qr (CD-2549-G 01-04, CD-2549-P 07-09, received 2026-11-15; 07 at Humidor); both labels printed", async () => {
+      t = await bagOpenSetup(ctx, mockUrl);
+      for (const code of ["CD-2549-G", "CD-2549-P"]) await mockUpdate(mockUrl, "tier_bags", { label_printed_at: RT.printed }, "bag_code", code);
+      t = await tables();
+      cardId = cardIdOf(t, RT.card);
+      eq(bagByCode(t, "CD-2549-G").due_date, addBusinessDays("2026-11-15", TURNAROUND.premium), "Gold due");
+    }, { critical: true, shot: false });
+    await s.step(`PATCH ${RT.card} to Gold: 409 { moveNeeded, plan, error }, nothing written`, async () => {
+      const before = await dump();
+      const r = await cardTier(ctx, cardId, "premium");
+      eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body?.moveNeeded, true, "moveNeeded");
+      eq(r.body.plan, {
+        cards: [{ id: cardId, name: RT.name, cardCode: RT.card }],
+        from: [{ bagId: bagByCode(t, "CD-2549-P").id, bagCode: "CD-2549-P", tier: "ultra_premium", willBeRemoved: false }],
+        to: { bagCode: "CD-2549-G", tier: "premium", tierName: "Gold", isNew: false, dueDate: "2026-12-14" },
+      }, "plan");
+      assert(/^Test Card Platinum One is in bag CD-2549-P: changing its tier to Gold moves it to bag CD-2549-G \(due Mon Dec 14(, 2026)?\)\.$/.test(r.body.error ?? ""), `error: "${r.body.error}"`);
+      unchanged(before, await dump());
+      return r.body.error;
+    }, { shot: false });
+    await s.step(`confirmMove: ${RT.card} is in CD-2549-G (Card ID, step, receipt, photos, place kept); both labels to print again; one staff-only line; no email`, async () => {
+      const before = await dump();
+      const was = cardByCode(before.tables, RT.card);
+      const r = await cardTier(ctx, cardId, "premium", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const tt = after.tables;
+      const G = bagByCode(tt, "CD-2549-G");
+      const P = bagByCode(tt, "CD-2549-P");
+      eq(r.body, { ok: true, moves: [{ to: { bagId: G.id, bagCode: "CD-2549-G", isNew: false, dueDate: "2026-12-14", place: null }, from: [{ bagId: P.id, bagCode: "CD-2549-P", removed: false }], reprint: [G.id, P.id] }] }, "answer");
+      const now = cardByCode(tt, RT.card);
+      eq([now.bag_id, now.tier], [G.id, "premium"], "bag and tier");
+      for (const k of ["card_code", "card_seq", "received_at", "received_by", "location_id", "photo_urls", "receiving_photo_urls", "completed", "notes", "known_defects", "estimated_value_cents", "service_price_cents", "status"]) eq(now[k], was[k], k);
+      eq(latestStage(tt, cardId), BO_STEP.stage, "step");
+      eq(tt.order_events.filter((e) => e.event_type === "stage_update").length, before.tables.order_events.filter((e) => e.event_type === "stage_update").length, "step events");
+      eq(bagCardCodes(tt, "CD-2549-G"), sorted([...BO_GOLD, RT.card]), "CD-2549-G");
+      eq(bagCardCodes(tt, "CD-2549-P"), BO_PLAT.filter((c) => c !== RT.card), "CD-2549-P");
+      eq([G.label_printed_at ?? null, P.label_printed_at ?? null], [null, null], "labels to print again");
+      eq(G.due_date, "2026-12-14", "Gold due kept");
+      oneTierLine(before, after, `${RT.name}: tier changed from Platinum to Gold by ${RT.by}; moved from bag CD-2549-P to CD-2549-G (due Mon Dec 14)`);
+      eq(after.emails.length, before.emails.length, "emails");
+      eq(tt.orders.find((o) => o.id === IDS.mailOrder).status, before.tables.orders.find((o) => o.id === IDS.mailOrder).status, "order status");
+      return `reprint ${r.body.moves[0].reprint.length} labels`;
+    }, { shot: false });
+    await s.step(`the labels: CD-2549-G's lists ${RT.card}, CD-2549-P's doesn't`, async () => {
+      const tt = await tables();
+      eq(await labelCodes(ctx, bagByCode(tt, "CD-2549-G").id), sorted([...BO_GOLD, RT.card]), "CD-2549-G label");
+      eq(await labelCodes(ctx, bagByCode(tt, "CD-2549-P").id), BO_PLAT.filter((c) => c !== RT.card), "CD-2549-P label");
+    }, { shot: false });
+    await s.step("the same confirm again (a double tap): { ok: true, moves: [] }, nothing written", async () => {
+      const before = await dump();
+      const r = await cardTier(ctx, cardId, "premium", true);
+      eq([r.status, r.body], [200, { ok: true, moves: [] }], "answer");
+      unchanged(before, await dump());
+    }, { shot: false });
+    await s.step(`the scan landing of CD-2549-G: "5 cards", ${RT.card} among them`, async () => {
+      await goto(page, ROUTES.open("CD-2549-G"));
+      await openReady(page);
+      const txt = await bodyText(page);
+      assert(/\b5 cards\b/.test(txt), `no "5 cards": ${txt.slice(0, 240)}`);
+      assert(txt.includes(RT.card), `${RT.card} not shown`);
+    });
+  },
+
+  // Every card of a bag to a tier with no bag: a new bag (next Bag ID, due date; the Open bags box when a
+  // card is out), the emptied bag removed, and its old QR opens the order's landing with a note
+  async "retier-new-bag"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    const DUE = addBusinessDays("2026-11-15", TURNAROUND.elite);
+    const OUT = "CD-2549-08";
+    await s.step(`setup: as bag-open-qr; CLAMP 01..07; ${OUT} in CLAMP 07 (so CD-2549-P is in the Open bags box)`, async () => {
+      t = await bagOpenSetup(ctx, mockUrl);
+      await bulkSlots(ctx, "clamp", 7);
+      await assignOk(ctx, "LOC-CLAMP-07", [cardIdOf(t, OUT)]);
+      t = await tables();
+      eq([cardsIn(t, "LOC-CLAMP-07"), bagPlaceCode(t, "CD-2549-P")], [[OUT], "LOC-OPEN-BAGS"], "CLAMP 07, P's place");
+    }, { critical: true, shot: false });
+    await s.step(`${RT.card} (in its bag) to Diamond: a new bag CD-2549-D, received 2026-11-15, due ${DUE} (10 business days), no place yet ("on shelf …")`, async () => {
+      const before = await dump();
+      const ask = await cardTier(ctx, cardIdOf(t, RT.card), "elite");
+      eq([ask.status, ask.body?.plan?.to], [409, { bagCode: "CD-2549-D", tier: "elite", tierName: "Diamond", isNew: true, dueDate: DUE }], "asked first");
+      const r = await cardTier(ctx, cardIdOf(t, RT.card), "elite", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const D = bagByCode(after.tables, "CD-2549-D");
+      assert(D, "no CD-2549-D");
+      const P = bagByCode(after.tables, "CD-2549-P");
+      eq(r.body.moves, [{ to: { bagId: D.id, bagCode: "CD-2549-D", isNew: true, dueDate: DUE, place: `on shelf DUE ${rtDue(DUE).upper}` }, from: [{ bagId: P.id, bagCode: "CD-2549-P", removed: false }], reprint: [D.id, P.id] }], "moves");
+      eq([D.tier, D.batch, D.received_on, D.due_date, D.due_status, D.turnaround_days, D.source, D.created_by, D.location_id ?? null, D.label_printed_at ?? null],
+        ["elite", 1, "2026-11-15", DUE, "calculated", 10, "receiving", RT.by, null, null], "the new bag");
+      eq(cardByCode(after.tables, RT.card).bag_id, D.id, `${RT.card}'s bag`);
+      oneTierLine(before, after, `${RT.name}: tier changed from Platinum to Diamond by ${RT.by}; moved from bag CD-2549-P to CD-2549-D (new, due ${rtDue(DUE).short})`);
+      return r.body.moves[0].to.place;
+    }, { shot: false });
+    await s.step(`${OUT} (in CLAMP 07) to Diamond: joins CD-2549-D, which goes in the Open bags box; ${OUT} stays in CLAMP 07`, async () => {
+      const r = await cardTier(ctx, cardIdOf(t, OUT), "elite", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const tt = await tables();
+      eq([r.body.moves[0].to.bagCode, r.body.moves[0].to.isNew, r.body.moves[0].to.place], ["CD-2549-D", false, `Open bags box, under ${BO_LETTER}`], "moved to");
+      eq([bagPlaceCode(tt, "CD-2549-D"), cardsIn(tt, "LOC-CLAMP-07")], ["LOC-OPEN-BAGS", [OUT]], "D's place, CLAMP 07");
+    }, { shot: false });
+    await s.step("the last Platinum card to Diamond: CD-2549-P is left empty and removed; reprint only CD-2549-D", async () => {
+      const before = await dump();
+      const last = BO_PLAT.find((c) => c !== RT.card && c !== OUT);
+      const r = await cardTier(ctx, cardIdOf(t, last), "elite", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const D = bagByCode(after.tables, "CD-2549-D");
+      eq([r.body.moves[0].from, r.body.moves[0].reprint], [[{ bagId: bagByCode(before.tables, "CD-2549-P").id, bagCode: "CD-2549-P", removed: true }], [D.id]], "from, reprint");
+      eq(bagByCode(after.tables, "CD-2549-P") ?? null, null, "CD-2549-P");
+      eq(bagCardCodes(after.tables, "CD-2549-D"), BO_PLAT, "CD-2549-D");
+      const line = newRows(before, after, "order_events").map((e) => e.description)[0] ?? "";
+      assert(line.endsWith("; bag CD-2549-P was left empty and removed"), `line: "${line}"`);
+      return line;
+    }, { shot: false });
+    await s.step("/q/CD-2549-P (the old label, signed in) -> the order's scan landing ?gone=CD-2549-P", async () => {
+      const r = await api(ctx, "GET", ROUTES.qr("CD-2549-P"));
+      assert([302, 303, 307].includes(r.status), `HTTP ${r.status}`);
+      const loc = new URL(r.headers.location, appUrl);
+      eq(`${loc.pathname}${loc.search}`, `${ROUTES.open(ORDER_NUMBERS.mailOrder)}?gone=CD-2549-P`, "redirect");
+      eq(r.headers["cache-control"], "no-store", "no-store");
+    }, { shot: false });
+    await s.step(`scanning it in the browser: the order's landing says "Bag CD-2549-P no longer exists: its cards moved." and lists CD-2549-D and CD-2549-G`, async () => {
+      await goto(page, ROUTES.qrUpper("CD-2549-P"));
+      await openReady(page);
+      eq(new URL(page.url()).pathname, ROUTES.open(ORDER_NUMBERS.mailOrder), "landed on");
+      const note = page.getByRole("status").filter({ hasText: "Bag CD-2549-P no longer exists: its cards moved." });
+      await note.first().waitFor({ timeout: 15_000 });
+      const txt = await bodyText(page);
+      for (const code of ["CD-2549-D", "CD-2549-G"]) assert(txt.includes(code), `${code} not listed`);
+    });
+    await s.step("a bag the order never had (/q/CD-2549-Z): the same landing, \"There's no bag CD-2549-Z on this order now.\"; an unknown order's bag is still 404", async () => {
+      await goto(page, ROUTES.qr("CD-2549-Z"));
+      await openReady(page);
+      await page.getByRole("status").filter({ hasText: "There's no bag CD-2549-Z on this order now." }).first().waitFor({ timeout: 15_000 });
+      eq((await api(ctx, "GET", ROUTES.qr("CD-0000-P"))).status, 404, "CD-0000-P");
+    });
+    await s.step("signed out, the old label still asks to sign in first (no lookup)", async () => {
+      const anon = await browser.newContext({ baseURL: appUrl, ignoreHTTPSErrors: true });
+      try {
+        eq(await signInNext(anon, appUrl, ROUTES.qr("CD-2549-P")), "/q/CD-2549-P", "next");
+      } finally {
+        await anon.close();
+      }
+    }, { shot: false });
+    await s.step("phone (390 px): the note on the landing, no sideways scroll", async () => {
+      const problem = await phoneShot(browser, appUrl, `${ROUTES.open(ORDER_NUMBERS.mailOrder)}?gone=CD-2549-P`, "retier-new-bag-landing");
+      assert(!problem, problem);
+    }, { shot: false });
+  },
+
+  // An order's tier: its bagged cards that follow it move into one bag; a done card refuses; a closed order refuses
+  async "retier-order"({ ctx, s, mockUrl }) {
+    const ORDER = IDS.dropoffOrder;
+    const NUM = ORDER_NUMBERS.dropoffOrder;
+    const DUE = addBusinessDays("2026-11-21", TURNAROUND.ultra_premium);
+    let t = null;
+    await s.step(`setup: receive ${NUM}'s 2 Gold cards on 2026-11-21 (bag ${NUM}-G)`, async () => {
+      await receiveViaApi(ctx, ORDER, IDS.dropoffCards, "2026-11-21");
+      t = await tables();
+      eq(bagCardCodes(t, `${NUM}-G`), [`${NUM}-01`, `${NUM}-02`], `${NUM}-G`);
+    }, { critical: true, shot: false });
+    await s.step("a done card that would move refuses the order's change (409 { error }, nothing written)", async () => {
+      await mockUpdate(mockUrl, "cards", { completed: true }, "card_code", `${NUM}-01`);
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "ultra_premium", true);
+      eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body?.moveNeeded ?? null, null, "no moveNeeded");
+      eq(r.body.error, `Test Drop-off Card 1 (${NUM}-01) is marked done, so the order's tier can't change: it would have to leave bag ${NUM}-G. Change the other cards' tiers one at a time instead.`, "error");
+      unchanged(before, await dump());
+      await mockUpdate(mockUrl, "cards", { completed: false }, "card_code", `${NUM}-01`);
+      return r.body.error;
+    }, { shot: false });
+    await s.step(`PATCH the order to Platinum: 409 plan (2 cards, ${NUM}-G left empty, a new ${NUM}-P due ${DUE}); confirm: both in ${NUM}-P, ${NUM}-G removed, the tier saved`, async () => {
+      const ask = await orderTier(ctx, ORDER, "ultra_premium");
+      eq(ask.status, 409, `HTTP (${JSON.stringify(ask.body).slice(0, 200)})`);
+      eq(ask.body.plan, {
+        cards: [{ id: IDS.dropoffCards[0], name: "Test Drop-off Card 1", cardCode: `${NUM}-01` }, { id: IDS.dropoffCards[1], name: "Test Drop-off Card 2", cardCode: `${NUM}-02` }],
+        from: [{ bagId: bagByCode(t, `${NUM}-G`).id, bagCode: `${NUM}-G`, tier: "premium", willBeRemoved: true }],
+        to: { bagCode: `${NUM}-P`, tier: "ultra_premium", tierName: "Platinum", isNew: true, dueDate: DUE },
+      }, "plan");
+      assert(new RegExp(`^2 cards are in bag ${NUM}-G: changing the order to Platinum moves them to bag ${NUM}-P \\(new bag, due `).test(ask.body.error), `error: "${ask.body.error}"`);
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "ultra_premium", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const P = bagByCode(after.tables, `${NUM}-P`);
+      assert(P, `no ${NUM}-P`);
+      eq([r.body.moves.length, r.body.moves[0].to.bagCode, r.body.moves[0].to.isNew, r.body.moves[0].from[0].removed, r.body.moves[0].reprint], [1, `${NUM}-P`, true, true, [P.id]], "moves");
+      eq(bagByCode(after.tables, `${NUM}-G`) ?? null, null, `${NUM}-G`);
+      eq(bagCardCodes(after.tables, `${NUM}-P`), [`${NUM}-01`, `${NUM}-02`], `${NUM}-P`);
+      eq(after.tables.orders.find((o) => o.id === ORDER).restoration_tier, "ultra_premium", "order tier");
+      eq(cardsOf(after.tables, ORDER).map((c) => c.tier), ["ultra_premium", "ultra_premium"], "the cards carrying the old tier follow");
+      oneTierLine(before, after, `Tier changed from Gold to Platinum by ${RT.by}; 2 cards moved from bag ${NUM}-G to ${NUM}-P (new, due ${rtDue(DUE).short}); bag ${NUM}-G was left empty and removed`);
+      eq(after.emails.length, before.emails.length, "emails");
+    }, { shot: false });
+    await s.step("again (a double tap): { ok: true, moves: [] }", async () => {
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "ultra_premium", true);
+      eq([r.status, r.body], [200, { ok: true, moves: [] }], "answer");
+      unchanged(before, await dump());
+    }, { shot: false });
+    await s.step("the order shipped back: its cards can't move (409 { error }), nothing written", async () => {
+      await mockUpdate(mockUrl, "orders", { status: "shipped_back" }, "id", ORDER);
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "premium", true);
+      eq([r.status, r.body], [409, { error: "This order was shipped back already, so its cards can't move to another tier's bag." }], "answer");
+      unchanged(before, await dump());
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, RETIER_SCENARIOS);
 
 // Setup helpers for scripts that reuse a running harness (screenshots of a page in a given state)
 export { deskReceive, bulkSlots, assignOk, cardIdOf, scanType, typeCode, PLAIN, PLAIN_NOTES };
