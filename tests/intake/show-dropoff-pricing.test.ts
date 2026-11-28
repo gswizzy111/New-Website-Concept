@@ -99,21 +99,21 @@ test("prefill: restoration tiers as before, no custom price", () => {
   assert.match(p.notes, /^Show drop-off #1011 at Test Show\./);
 });
 
-test("prefill: PSA Prep cards start as custom at the Prep price, as Show Dropoffs prices them", () => {
+test("prefill: PSA Prep cards start as Prep (their own bag) at the Prep price, as Show Dropoffs prices them", () => {
   const mixed = dropoffPrefill(row({
     tiers: ["regular", "prep"],
     cards: [{ name: "A", details: null, service: "regular" }, { name: "B", details: null, service: "prep" }],
   }), 2500);
   assert.equal(mixed.defaultTier, "regular");
-  assert.deepEqual(mixed.cards, [{ name: "A", tier: "regular" }, { name: "B", tier: "custom" }]);
+  assert.deepEqual(mixed.cards, [{ name: "A", tier: "regular" }, { name: "B", tier: "prep" }], "Prep stays Prep beside a Bronze default");
   assert.equal(mixed.customPriceCents, 2500);
 
   // Prep only: every card, and cards added for 5+, start at the Prep price
   const prepOnly = dropoffPrefill(row({ tiers: ["prep"], cards: [{ name: "A", details: null, service: null }] }), 2500);
-  assert.equal(prepOnly.defaultTier, "custom");
-  assert.deepEqual(prepOnly.cards, [{ name: "A", tier: "custom" }]);
+  assert.equal(prepOnly.defaultTier, "prep");
+  assert.deepEqual(prepOnly.cards, [{ name: "A", tier: "prep" }]);
   const fivePlusPrep = dropoffPrefill(row({ tiers: ["prep"], five_plus: true, card_count: 8, cards: [] }), 2500);
-  assert.equal(fivePlusPrep.defaultTier, "custom");
+  assert.equal(fivePlusPrep.defaultTier, "prep");
   assert.deepEqual(fivePlusPrep.cards, []);
   assert.equal(fivePlusPrep.customPriceCents, 2500);
 
@@ -123,9 +123,9 @@ test("prefill: PSA Prep cards start as custom at the Prep price, as Show Dropoff
   assert.equal(fivePlusMixed.defaultTier, "");
   assert.equal(fivePlusMixed.customPriceCents, null);
 
-  // Without the Prep price (not looked up): Prep cards fall back to the order's tier, as before
+  // Without the Prep price (not looked up): still Prep (their own bag), no custom price (the server prices them at Prep's)
   const noPrice = dropoffPrefill(row({ tiers: ["prep"], cards: [{ name: "A", details: null, service: "prep" }] }));
-  assert.equal(noPrice.defaultTier, "");
-  assert.deepEqual(noPrice.cards, [{ name: "A", tier: "" }]);
+  assert.equal(noPrice.defaultTier, "prep");
+  assert.deepEqual(noPrice.cards, [{ name: "A", tier: "prep" }]);
   assert.equal(noPrice.customPriceCents, null);
 });
