@@ -4,6 +4,7 @@ import { labelHref } from "@/lib/label-link";
 import { escapeHtml } from "@/lib/card-inquiries";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendDropoffConfirmationEmail } from "@/lib/dropoff-confirmation-email";
+import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
 
 export type ConfirmationOrder = {
   /** Links the label through the permanent link, which never expires. */
@@ -18,9 +19,11 @@ export type ConfirmationOrder = {
 
 /**
  * The order confirmation with next steps: the prepaid label when the order
- * has one, otherwise where to ship the cards. Sent by "Resend Confirmation"
- * and every time "Regenerate label" makes a new label. Throws if Resend
- * refuses the email.
+ * has one, otherwise where to ship the cards, and the packing slip to put in
+ * the package (attached, with its link; lib/packing-slip). Sent by "Resend
+ * Confirmation" and every time "Regenerate label" makes a new label. Throws
+ * if Resend refuses the email (a refused slip attachment is sent again
+ * without it first).
  */
 export async function sendOrderConfirmationEmail(order: ConfirmationOrder): Promise<void> {
   if (order.inbound_method === "dropoff") {
@@ -69,7 +72,16 @@ export async function sendOrderConfirmationEmail(order: ConfirmationOrder): Prom
         </div>
       </div>`;
 
-  const { error } = await resend.emails.send({
+  const slip = await packingSlipForEmail(createAdminClient(), { id: order.id ?? null, orderNumber: order.order_number });
+
+  const { error } = await sendWithSlip(async (payload) => {
+    try {
+      const { error: sendError } = await resend.emails.send(payload);
+      return sendError ? sendError.message || "Resend refused the email" : null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }, {
     from: fromEmail,
     to: order.customer_email,
     subject: `Order Confirmed — ${businessName} #${order.order_number}`,
@@ -86,6 +98,7 @@ export async function sendOrderConfirmationEmail(order: ConfirmationOrder): Prom
             Hi ${escapeHtml(firstName)}! 👋 Thank you for your order. Here's what to do next to get your cards to us.
           </p>
           ${shippingSection}
+          ${slip.html}
           <div style="text-align:center;margin:24px 0">
             <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;background:#111;color:#fff;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">View Your Order Status →</a>
           </div>
@@ -97,6 +110,7 @@ export async function sendOrderConfirmationEmail(order: ConfirmationOrder): Prom
         </div>
       </div>
     `,
-  });
-  if (error) throw new Error(error.message);
+    ...(slip.attachment ? { attachments: [slip.attachment] } : {}),
+  }, slip);
+  if (error) throw new Error(error);
 }

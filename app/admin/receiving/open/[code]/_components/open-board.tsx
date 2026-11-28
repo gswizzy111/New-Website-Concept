@@ -15,6 +15,8 @@ import {
   type BagStep, type DonePart, type MoveLine, type MovePart, type OpenBagState, type OpenDesk, type OpenGroup,
 } from "../_lib/view";
 import { storeDesk, useStoredDesk } from "./desk-choice";
+import { ReceiveAndPrint } from "@/components/intake/receive-and-print";
+import type { ReceivePrintMode } from "@/lib/packing-slip/receive-print";
 import { OpenCardPanel, ToneNote, noteId, whereId, type CardNote } from "./open-card";
 
 /**
@@ -49,6 +51,11 @@ type Props = {
   bags: OpenBagState[];
   /** orders.status: no Ready to ship step once shipped back, delivered or cancelled. */
   orderStatus: string | null;
+  /**
+   * The top action for the packing slip's QR (receiveActionMode): "receive" (Awaiting Cards: "Cards arrived:
+   * receive and print bag label"), "print" (an order code being worked: "Print baggy label") or "none".
+   */
+  receive?: { mode: ReceivePrintMode; orderId: string; orderNumber: string; paymentStatus: string | null; paper?: { widthIn: number; heightIn: number } };
   /** Switched-on desks, LOC-DESK first. */
   desks: OpenDesk[];
   defaultDeskId: string | null;
@@ -81,7 +88,7 @@ const NONE_PLACED: ReadonlyMap<string, LocationRef> = new Map();
 const NONE: ReadonlySet<string> = new Set();
 const addAll = (s: ReadonlySet<string>, ids: readonly string[]) => new Set([...s, ...ids]);
 
-export function OpenBoard({ person, personMore, groups, bags, orderStatus, desks, defaultDeskId, deskProblem }: Props) {
+export function OpenBoard({ person, personMore, groups, bags, orderStatus, receive, desks, defaultDeskId, deskProblem }: Props) {
   const router = useRouter();
   const [refreshing, startTransition] = useTransition();
   const stored = useStoredDesk();
@@ -109,6 +116,8 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, desks
   const [cardNotes, setCardNotes] = useState<Record<string, CardNote>>({});
   const [binErrors, setBinErrors] = useState<Record<string, string>>({});
   const [confirmGroup, setConfirmGroup] = useState<string | null>(null);
+  // The receive / print button stays once tapped (its result shows), whatever the order's status is after the reload
+  const [receiveUsed, setReceiveUsed] = useState(false);
   const running = useRef(false);
   const feedbackBox = useRef<HTMLDivElement>(null);
 
@@ -262,6 +271,9 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, desks
   const several = steps.length > 1;
   // A finished bag still to put in the bin is the page's one big step: "Move all" steps back
   const binFirst = steps.some(stepWaitsForBin);
+  // The packing slip's QR: receive and print (Awaiting Cards), or print the baggy label (an order being worked)
+  const showReceive = !!receive && (receive.mode !== "none" || receiveUsed);
+  const receiveFirst = showReceive && !binFirst;
 
   return (
     <>
@@ -273,6 +285,21 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, desks
 
         <section aria-labelledby="move-h" className="[grid-area:move] flex flex-col gap-3 rounded-2xl border border-border bg-white p-4 sm:p-5">
           <h2 id="move-h" className="sr-only">What to do now</h2>
+
+          {showReceive && receive && (
+            <ReceiveAndPrint
+              orderId={receive.orderId}
+              orderNumber={receive.orderNumber}
+              status={orderStatus}
+              paymentStatus={receive.paymentStatus}
+              paper={receive.paper}
+              tone={binFirst ? "secondary" : "primary"}
+              onDone={() => {
+                setReceiveUsed(true);
+                startTransition(() => router.refresh());
+              }}
+            />
+          )}
 
           {/* What the last "Move all" / "Mark all done" did (put the cards back first), then a finished bag's step */}
           {feedback && <FeedbackBox feedback={feedback} boxRef={feedbackBox} />}
@@ -324,7 +351,7 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, desks
                     type="button"
                     onClick={() => void move(state.ids, true)}
                     disabled={busy}
-                    className={`${bigButton} ${binFirst ? "border-2 border-primary bg-white text-primary hover:bg-primary/5" : "bg-primary text-primary-foreground hover:bg-primary/90"}`}
+                    className={`${bigButton} ${binFirst || receiveFirst ? "border-2 border-primary bg-white text-primary hover:bg-primary/5" : "bg-primary text-primary-foreground hover:bg-primary/90"}`}
                   >
                     {pending?.kind === "move" && pending.all && <LoaderCircle className="size-5 animate-spin motion-reduce:animate-none" strokeWidth={1.75} aria-hidden="true" />}
                     {pending?.kind === "move" && pending.all ? "Moving…" : moveAllLabel(state.ids.length)}
@@ -346,7 +373,7 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, desks
             </>
           )}
 
-          {state.kind === "nothing" && !feedback && !steps.length && (
+          {state.kind === "nothing" && !feedback && !steps.length && !showReceive && (
             <p role="status" className="text-center text-base font-semibold text-muted-foreground">{state.text}</p>
           )}
 

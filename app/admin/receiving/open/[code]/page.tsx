@@ -7,11 +7,13 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { nyToday } from "@/lib/intake/business-days";
 import { removedBagNote } from "@/lib/intake/codes";
 import { movedAwayBagCodes } from "@/lib/intake/retier";
+import { getLabelSettings } from "@/lib/intake/labels/data";
+import { LABEL_STOCKS } from "@/lib/intake/labels/stock";
 import { TierBadge } from "../../bags/_components/bag-bits";
 import { missingTracking } from "../../shelf/_lib/places";
 import { OpenBoard } from "./_components/open-board";
 import { loadDeskChoice, loadOpen } from "./_lib/load";
-import { buildOpenView, type OpenBagLine, type OpenHeader } from "./_lib/view";
+import { buildOpenView, receiveActionMode, type OpenBagLine, type OpenHeader } from "./_lib/view";
 
 /**
  * Where a bag QR (CD-2549-P) or an order QR (CD-2549) opens: /q/<code>
@@ -30,6 +32,14 @@ import { buildOpenView, type OpenBagLine, type OpenHeader } from "./_lib/view";
  * Full admins only. Reads only, except making the first desk (LOC-DESK)
  * when there is none, as the Desk page does. Moves, Done and Ready to ship go
  * through the tracking API (POST /api/admin/track/assign, done, bag-ready).
+ *
+ * The customer's packing slip QR is the order code (lib/packing-slip): for an
+ * order still Awaiting Cards the top action is "Cards arrived: receive and
+ * print bag label", one tap that receives the cards (as the Receive button,
+ * the customer's usual email included) and prints the bag labels; for an
+ * order code of an order being worked it is "Print baggy label"
+ * (receiveActionMode, components/intake/receive-and-print.tsx). Opening the
+ * page changes nothing: only that tap does.
  */
 
 export const dynamic = "force-dynamic";
@@ -160,8 +170,10 @@ export default async function OpenCodePage({
     );
   }
   // The desk only once the code is known: an unknown code makes nothing
-  const desks = await loadDeskChoice(admin, await staffName());
+  const [desks, labelSettings] = await Promise.all([loadDeskChoice(admin, await staffName()), getLabelSettings(admin)]);
   const view = buildOpenView(loaded.input, nyToday());
+  const stock = LABEL_STOCKS[labelSettings.stock];
+  const action = receiveActionMode(view.header.kind, view.orderStatus, view.paymentStatus);
   const goneCode = loaded.input.kind === "order" ? (Array.isArray(gone) ? gone[0] : gone) : undefined;
   const goneNote = goneCode
     ? removedBagNote(goneCode, loaded.input.order.orderNumber, loaded.input.bags.map((b) => b.code), await movedAwayBagCodes(admin, loaded.input.order.id))
@@ -179,6 +191,13 @@ export default async function OpenCodePage({
         groups={view.groups}
         bags={view.bags}
         orderStatus={view.orderStatus}
+        receive={{
+          mode: action,
+          orderId: view.header.orderId,
+          orderNumber: view.header.orderNumber,
+          paymentStatus: view.paymentStatus,
+          paper: { widthIn: stock.widthIn, heightIn: stock.heightIn },
+        }}
         desks={desks.desks}
         defaultDeskId={desks.defaultId}
         deskProblem={desks.problem}
