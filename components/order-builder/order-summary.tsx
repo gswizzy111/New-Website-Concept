@@ -10,6 +10,7 @@ import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers
 import { Clock } from "lucide-react";
 import { BLOCK_TITLE, FORM_PANEL, SUM_TOTAL } from "@/components/checkout/form-styles";
 import { MobileTotalBar } from "./mobile-total-bar";
+import { returnBagsLabel, returnShippingName } from "@/lib/return-shipping";
 
 export interface OrderSummaryProps {
   cards: CardEntry[];
@@ -75,7 +76,10 @@ export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPe
     ? `Est. turnaround: ${turnaroundOf(tierOf(tierEntries[0][0]))} from receipt`
     : "Est. turnaround: 15–20 days from receipt";
 
-  return { ...totals, tierOf, tierCents, tierEntries, isMixed, turnaroundText };
+  // "Gold bag, Silver bag": the packages coming back, one per tier
+  const returnBags = returnBagsLabel(totals.returnTierGroups, (t) => tierFor(t as RestorationTierId, tiers)?.name);
+
+  return { ...totals, tierOf, tierCents, tierEntries, isMixed, turnaroundText, returnBags };
 }
 
 type OrderSummaryData = ReturnType<typeof summarizeOrder>;
@@ -84,6 +88,7 @@ type OrderSummaryData = ReturnType<typeof summarizeOrder>;
 function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0, loyaltyPercent = 0, isInternational = false, summary }: OrderSummaryProps & { summary: OrderSummaryData }) {
   const {
     tierOf, tierCents, tierEntries, isMixed, turnaroundText,
+    shippingCents, shipping, returnShipments, returnBags,
     subtotal, discountCents, discountKind, discountPercentApplied, taxCents, signatureCents, insuranceCents,
     slabCrackCount, slabCrackCents, pregradeCount, pregradeCents, instagramCents, tipCents, giftCardCents, total,
   } = summary;
@@ -139,11 +144,27 @@ function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0
           <span>Sales Tax (6.625%)</span>
           <span>{formatCurrency(taxCents)}</span>
         </div>
-        <div className="flex justify-between gap-3 text-muted-foreground">
-          <span>{isInternational || shippingMethod === "self_ship" ? "Return shipping" : "Shipping"}</span>
-          {/* No estimate before a rate is picked: the shipping step quotes it */}
-          {selectedRate ? <span>{formatCurrency(selectedRate.amount_cents)}</span> : <span className="text-right text-sm">Added at step 3</span>}
-        </div>
+        {selectedRate && shipping && returnShipments > 1 ? (
+          // One package back per tier: the trip to us once, then each package back
+          <>
+            {shipping.inboundCents > 0 && (
+              <div className="flex justify-between gap-3 text-muted-foreground">
+                <span>Shipping to us</span>
+                <span>{formatCurrency(shipping.inboundCents)}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-3 text-muted-foreground">
+              <span>{returnShippingName(returnShipments, returnBags)}</span>
+              <span>{formatCurrency(shipping.returnCents)}</span>
+            </div>
+          </>
+        ) : (
+          <div className="flex justify-between gap-3 text-muted-foreground">
+            <span>{isInternational || shippingMethod === "self_ship" ? "Return shipping" : "Shipping"}</span>
+            {/* No estimate before a rate is picked: the shipping step quotes it */}
+            {selectedRate ? <span>{formatCurrency(shippingCents)}</span> : <span className="text-right text-sm">Added at step 3</span>}
+          </div>
+        )}
         {signatureCents > 0 && (
           <div className="flex justify-between text-muted-foreground">
             <span>Signature Confirmation</span>

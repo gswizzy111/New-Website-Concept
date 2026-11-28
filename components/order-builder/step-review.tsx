@@ -16,6 +16,8 @@ import type { InsuranceType } from "@/lib/types";
 import { CHOICE, CHOICE_FOCUS, CHOICE_ON, FORM_PANEL, BLOCK_TITLE, NOTE_OK, STEP_TITLE, TEXT_ACTION } from "@/components/checkout/form-styles";
 import { cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
+import { returnBagsLabel } from "@/lib/return-shipping";
+import { tierFor } from "@/lib/order-totals";
 
 const INSURANCE_OPTION_LABELS: Record<Exclude<InsuranceType, "none">, { label: string; sub: string }> = {
   inbound: { label: "Insure the trip to us", sub: "Covers the prepaid label's package from you to The Card Doc" },
@@ -269,6 +271,10 @@ export function StepReview({
   // The totals themselves (with any tip) are in the order summary beside this step
   const { discountKind, discountPercentApplied, bulkPercent } = totals;
   const gcApplied = totals.giftCardCents;
+  // Cards on more than one tier come back in one package per tier (lib/return-shipping.ts)
+  const packagesBack = totals.shipping && totals.returnShipments > 1
+    ? ` (${totals.returnShipments} packages back: ${returnBagsLabel(totals.returnTierGroups, (t) => tierFor(t as RestorationTierId, tiers)?.name)})`
+    : "";
 
   return (
     <div className="flex flex-col gap-8">
@@ -304,9 +310,9 @@ export function StepReview({
         <p className="text-sm text-muted-foreground">
           {shippingMethod === "buy_label"
             ? selectedRate
-              ? `Prepaid label — ${selectedRate.carrier} ${selectedRate.service_level} — ${formatCurrency(selectedRate.amount_cents)}`
+              ? `Prepaid label — ${selectedRate.carrier} ${selectedRate.service_level} — ${formatCurrency(totals.shippingCents)}${packagesBack}`
               : "Prepaid label"
-            : `Self-ship — you'll receive our address after checkout${selectedRate ? `. Return shipping: ${selectedRate.carrier} ${selectedRate.service_level}, ${formatCurrency(selectedRate.amount_cents)}` : ""}`}
+            : `Self-ship — you'll receive our address after checkout${selectedRate ? `. Return shipping: ${selectedRate.carrier} ${selectedRate.service_level}, ${formatCurrency(totals.shippingCents)}${packagesBack}` : ""}`}
         </p>
       </div>
 

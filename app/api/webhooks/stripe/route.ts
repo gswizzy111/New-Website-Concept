@@ -25,6 +25,7 @@ type AddedCard = {
 import { buyKitLabel, type KitLabel } from "@/lib/kit-shipping";
 import { RESTORATION_TIERS, UPGRADE_LADDER, getCardPriceCents, getTierById } from "@/lib/restoration-tiers";
 import type { RestorationTierId } from "@/lib/restoration-tiers";
+import { isMissingColumnError } from "@/lib/return-shipping";
 
 type Admin = ReturnType<typeof createAdminClient>;
 type Kind = "restoration" | "prep" | "gift_card" | "shop" | "subscription" | "add_cards" | "tier_upgrade";
@@ -1050,14 +1051,38 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
               .eq("id", addOrderId);
           if (totalsError) problems.push(`the payment (${usd(paidCents)}, ${usd(subtotalPaidCents)} before tax) was not added to the order totals (${totalsError.message})`);
 
+          // Cards on a new tier paid for one more package back (the add-cards
+          // route, lib/add-cards-shipping.ts). It stays out of shipping_cents (the
+          // trip price checkout charged, as the old site's webhook leaves it) and
+          // is counted in return_shipments_charged once that column exists
+          // (missing: one package, as checkout charged). Nothing to fix by hand
+          // if it can't be counted: the payment and its signed text show it.
+          const returnShippingPaidCents = parseInt(session.metadata.return_shipping_cents ?? "0", 10) || 0;
+          const returnShipmentsAdded = returnShippingPaidCents > 0 ? Math.max(1, parseInt(session.metadata.return_shipments ?? "1", 10) || 1) : 0;
+          if (returnShipmentsAdded > 0) {
+            stage = "count the package back";
+            const { data: counted, error: countReadError } = await admin.from("orders").select("return_shipments_charged").eq("id", addOrderId).maybeSingle();
+            if (countReadError) {
+              if (!isMissingColumnError(countReadError, "return_shipments_charged")) console.error(`Add cards (order ${addOrderId}): packages back not counted:`, countReadError.message);
+            } else {
+              const before = (counted as { return_shipments_charged?: number | null } | null)?.return_shipments_charged ?? 1;
+              const { error: countError } = await admin.from("orders").update({ return_shipments_charged: before + returnShipmentsAdded }).eq("id", addOrderId);
+              if (countError) console.error(`Add cards (order ${addOrderId}): packages back not counted:`, countError.message);
+            }
+          }
+
           stage = "order history";
           const { error: eventError } = await admin.from("order_events").insert({
             order_id: addOrderId,
             event_type: "cards_added",
             description: `Customer added ${newCardRows.length} card${newCardRows.length !== 1 ? "s" : ""} — additional payment of $${(paidCents / 100).toFixed(2)} received`,
             is_customer_visible: true,
-            // The payment behind it, for refunds and for spotting a repeat
-            metadata: { stripe_session_id: session.id, stripe_payment_intent_id: paidIntent ?? null, amount_cents: paidCents },
+            // The payment behind it, for refunds and for spotting a repeat; the
+            // package back it includes, which the reports keep out of the taxed sales
+            metadata: {
+              stripe_session_id: session.id, stripe_payment_intent_id: paidIntent ?? null, amount_cents: paidCents,
+              ...(returnShippingPaidCents > 0 ? { return_shipping_cents: returnShippingPaidCents } : {}),
+            },
           });
           if (eventError) problems.push(`the "cards added" entry was not saved in the order history, which the dashboard counts the payment from (${eventError.message})`);
 
@@ -1582,6 +1607,13 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
           </div>
         </div>`;
 
+      // Cards on several tiers come back in one package per tier, each paid for
+      // at checkout (app/api/checkout/route.ts, lib/return-shipping.ts)
+      const packagesBack = parseInt(session.metadata?.return_shipments ?? "", 10);
+      const packagesSection = Number.isFinite(packagesBack) && packagesBack > 1
+        ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your cards are on ${packagesBack} tiers, and each tier ships back to you in its own package${session.metadata?.return_bags ? ` (${esc(session.metadata.return_bags)})` : ""}. Return shipping for those ${packagesBack} packages is included in this order.</p>`
+        : "";
+
       const confirmationError = await sendEmail("Confirmation email", {
         from: fromEmail,
         to: order.customer_email,
@@ -1599,6 +1631,7 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
               <p style="margin:0 0 20px;font-size:22px;font-weight:900;color:#111">#${esc(order.order_number)}</p>
               <p style="margin:0 0 20px;font-size:15px;color:#333;line-height:1.6">Hi ${esc(firstName)}! 👋 Thank you for your ${isPrep ? "prep" : "restoration"} order. Here's what to do next to get your cards to us.</p>
               ${shippingSection}
+              ${packagesSection}
               ${signedDocs.length ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your signed copy of the Terms of Service${signedDocs.length > 1 ? " and slab removal authorizations are" : " is"} attached as PDF${signedDocs.length > 1 ? "s" : ""}. Please keep ${signedDocs.length > 1 ? "them" : "it"} for your records.</p>` : ""}
               <div style="text-align:center;margin:24px 0">
                 <a href="${esc(trackingUrl)}" style="display:inline-block;background:#111;color:#fff;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">View Your Order Status →</a>

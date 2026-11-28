@@ -198,7 +198,9 @@ async function createPrepCheckout(request: Request) {
   // Shipping is priced from the Shippo rate quoted for this address (never the
   // browser's price). The prepaid label's rate (to us) is paid twice, to us and
   // back; sending the cards in your own way still pays for the trip back, once,
-  // at the rate quoted from us to you.
+  // at the rate quoted from us to you. Every card here is PSA prep, one tier
+  // bag (R), so one package back (lib/return-shipping.ts): restoration cards
+  // can't be on a prep checkout, nor added to a prep order.
   const rate = d.shipping_rate_object_id
     ? await shippingRate(d.shipping_rate_object_id, d.zip ?? "", d.shipping_method === "buy_label" ? "in" : "back", country)
     : null;

@@ -39,6 +39,11 @@ const aliases = {
     });
     // Next.js's server-only marker is not a package here: an empty module in tests
     b.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "intake-empty" }));
+    // next/headers and next/server are CommonJS files with no exports map, so
+    // Node's ESM loader needs their ".js" (route tests: return-shipping-routes.test.ts)
+    b.onResolve({ filter: /^next\/(headers|server)$/ }, (args) => ({ path: `${args.path}.js`, external: true }));
+    // and shippo's model folders need their index.js
+    b.onResolve({ filter: /^shippo\/models\/[a-z]+$/ }, (args) => ({ path: `${args.path}/index.js`, external: true }));
     b.onLoad({ filter: /.*/, namespace: "intake-empty" }, () => ({ contents: "", loader: "js" }));
   },
 };

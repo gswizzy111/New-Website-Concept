@@ -12,6 +12,7 @@ import { addedCardsBulkPercent, isBulkEligible } from "@/lib/bulk-pricing";
 import { Plus } from "lucide-react";
 import { cta } from "@/components/brand";
 import { Eyebrow, PANEL, PANEL_TITLE } from "@/components/account/portal";
+import { returnShippingName } from "@/lib/return-shipping";
 
 const TAX_RATE = 0.06625;
 
@@ -28,6 +29,11 @@ interface Props {
   tierInfo: RestorationTier;
   /** Cards already on the order (with the added ones, it sets the bulk percent) */
   cardsOnOrder: number;
+  /**
+   * One more package back when the order has no cards on this tier yet
+   * (lib/add-cards-shipping.ts, as the add-cards route charges it); 0 otherwise
+   */
+  returnShippingCents?: number;
 }
 
 function emptyCard(): CardEntry {
@@ -39,7 +45,7 @@ const valueCents = (c: CardEntry) => Math.round((parseFloat(c.declaredValue.repl
 const inputCls =
   "w-full min-w-0 rounded-[12px] border-[1.5px] border-input bg-white px-3.5 py-2 min-h-11 text-base outline-hidden transition-[border-color] placeholder:text-muted-foreground hover:border-ink-soft focus-visible:border-cobalt focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-cobalt md:text-[15px]";
 
-export function AddCardsForm({ orderNumber, customerEmail, tierInfo, cardsOnOrder }: Props) {
+export function AddCardsForm({ orderNumber, customerEmail, tierInfo, cardsOnOrder, returnShippingCents = 0 }: Props) {
   const tier = tierInfo.id;
   const isElite = tier === "elite";
   const priceRate = tierInfo.pricing_rate ?? 0.07;
@@ -78,7 +84,8 @@ export function AddCardsForm({ orderNumber, customerEmail, tierInfo, cardsOnOrde
   const bulkDiscount = Math.round(listSubtotal * bulkPercent / 100);
   const subtotal = listSubtotal - bulkDiscount;
   const tax = Math.round(subtotal * TAX_RATE);
-  const total = subtotal + tax;
+  // Shipping is never taxed or discounted
+  const total = subtotal + tax + returnShippingCents;
   const overCap = (c: CardEntry) => maxCents !== null && valueCents(c) > maxCents;
   const underMin = (c: CardEntry) => minCents !== null && valueCents(c) > 0 && valueCents(c) < minCents;
   const cardsOk = cards.every((c) => c.name.trim().length > 0 && valueCents(c) > 0 && !overCap(c) && !underMin(c));
@@ -231,6 +238,15 @@ export function AddCardsForm({ orderNumber, customerEmail, tierInfo, cardsOnOrde
           <span>Tax (6.625%)</span>
           <span>{formatCurrency(tax)}</span>
         </div>
+        {returnShippingCents > 0 && (
+          <div className="mb-2 text-sm text-muted-foreground">
+            <div className="flex justify-between gap-3">
+              <span>{returnShippingName(1, `${tierInfo.name} bag`)}</span>
+              <span>{formatCurrency(returnShippingCents)}</span>
+            </div>
+            <p className="mt-0.5 text-xs">Your order has no {tierInfo.name} cards yet, and each tier ships back in its own package.</p>
+          </div>
+        )}
         <div className="mt-1 flex items-baseline justify-between border-t-2 border-ink pt-3 font-heading text-[1.75rem] leading-none font-black text-ink">
           <span>Total Due</span>
           <span>{formatCurrency(total)}</span>

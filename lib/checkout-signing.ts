@@ -66,6 +66,13 @@ export type AuthorizedOrder = {
   total_cents: number;
   /** The optional permissions, as chosen */
   choices: string[];
+  /**
+   * Restoration checkout, cards on more than one tier: the packages back
+   * charged (one per tier bag) and the price of one trip (lib/return-shipping.ts).
+   * Kept with the signature for the add-cards checkout and the per-bag labels;
+   * not part of the signed text (its order lines say the same in words).
+   */
+  return_shipping?: { packages: number; trip_cents: number; tiers: string[] };
 };
 
 export const usd = (cents: number) =>

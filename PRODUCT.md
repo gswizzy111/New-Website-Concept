@@ -121,6 +121,13 @@ state any.)
   back). Customers who send their cards in their own way still pay it once,
   for the trip back; the service they paid for is kept in
   `orders.return_carrier` / `return_service_level` for the return label.
+  Each tier ships back in its own bag, so cards on several tiers pay the trip
+  back once per tier (`lib/return-shipping.ts`): a Gold + Silver order with a
+  prepaid label pays the rate three times (to us, and two packages back). Cards
+  added later on a tier the order has no cards on pay one more trip back at the
+  price paid per trip (`lib/add-cards-shipping.ts`). Insurance stays one charge.
+  `orders.return_shipments_charged` counts the packages back paid for (NULL:
+  one).
 - **Kit shipping** is priced live for the customer's address and the speed
   they pick: carrier postage plus $2 handling in the US, $10 abroad
   (`lib/kit-shipping.ts`); home and nav say "US shipping at cost + $2
