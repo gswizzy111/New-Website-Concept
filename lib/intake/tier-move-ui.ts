@@ -1,5 +1,5 @@
 import { isDay, nyToday, weekday } from "@/lib/intake/business-days";
-import { normalizeTier } from "@/lib/intake/codes";
+import { followingTiers, normalizeTier } from "@/lib/intake/codes";
 
 /**
  * Changing the tier of a card that is already in a tier bag, from the admin
@@ -144,12 +144,13 @@ export function cardChangeAsksServer(card: { bagged: boolean; tier: string | nul
 /**
  * An order's tier change moves bagged cards (the order route's rule, as
  * cardsMovedByOrderTier in lib/intake/tier-lock.ts): a bagged card follows
- * the order when it has no tier of its own, the old order tier or a prep
- * tier, and moves when that changes its tier. `baggedTiers`: the own tier
- * (cards.tier) of each bagged card.
+ * the order when it has no tier of its own or the old order tier (a prep
+ * order's prep cards under either name: followingTiers; a restoration
+ * order's prep cards keep prep), and moves when that changes its tier.
+ * `baggedTiers`: the own tier (cards.tier) of each bagged card.
  */
 export function orderChangeAsksServer(baggedTiers: readonly (string | null)[], from: string | null, to: string): boolean {
-  const follows = new Set([from, "prep", "prep_standard"].filter((t): t is string => !!t));
+  const follows = new Set(followingTiers(from));
   return baggedTiers.some((t) => {
     const own = t?.trim() ? t : null;
     if (own !== null && !follows.has(own)) return false;

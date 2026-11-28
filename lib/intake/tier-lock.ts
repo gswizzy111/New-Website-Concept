@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { normalizeTier } from "@/lib/intake/codes";
+import { followingTiers, normalizeTier } from "@/lib/intake/codes";
 
 /**
  * Which cards of a card or an order are in tier bags. Until Nov 28 2026 the
@@ -48,10 +48,12 @@ export async function baggedCards(
 /**
  * The bagged cards an order's tier change would move to another tier: as in
  * PATCH /api/admin/orders/[id]/tier, cards with no tier of their own follow
- * the order, and so do cards carrying the old order tier or a prep tier.
+ * the order, and so do cards carrying the old order tier (a prep order's prep
+ * cards under either name: followingTiers); a restoration order's prep cards
+ * keep prep.
  */
 export function cardsMovedByOrderTier(cards: BaggedCard[], from: string | null, to: string): BaggedCard[] {
-  const follows = new Set([from, "prep", "prep_standard"].filter((t): t is string => !!t));
+  const follows = new Set(followingTiers(from));
   return cards.filter((c) => {
     const own = c.tier?.trim() ? c.tier : null;
     if (own !== null && !follows.has(own)) return false;

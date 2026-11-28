@@ -377,6 +377,9 @@ found", the /q wording).
   `tests/intake/bag-open.test.ts`.
 - The bag label's QR caption is `BAG_QR_CAPTION` = "SCAN TO OPEN THE ORDER"
   (`lib/intake/labels/layout.ts`).
+- A refunded order's bag label (`LabelBag.refunded`, Nov 28 2026) says
+  REFUNDED by the tier and lists every card in the bag, refunded ones too
+  ("Refunded orders" under Prepare labels, below).
 - Each card row on the bag label (owner, Nov 26 2026) starts with an empty
   check box to tick by pen (4 mm; 3 mm on 50 x 80 mm), centered on the row's
   first line. Only a card whose pre-grade was paid for or submitted has "PG"
@@ -899,7 +902,7 @@ Code: `lib/intake/prepare-labels.ts` (types at the top; client components may
 
 | route | body | response |
 |---|---|---|
-| `GET /api/admin/intake/orders/[orderId]/prepare-labels` | none | `PreparePlan` (read-only): `mode`, `reason?`, `payment`, `bags`, `toBag`, `tierQuestions`, `needsAnswers`, `dueDatesToFill`, `receivedOn` + `receivedOnSource` (`event`, `dropoff` or `today`; `bag` is no longer produced), `skipped` { refunded, awaitingArrival }, `addedLater` [{ id, name, code, tier, tierName, photo, addedAt }], `addedLaterQuestions`; 404 / 500 `{ error }` |
+| `GET /api/admin/intake/orders/[orderId]/prepare-labels` | none | `PreparePlan` (read-only): `mode`, `refunded` (a refunded order: below), `reason?`, `payment`, `bags`, `toBag`, `tierQuestions`, `needsAnswers`, `dueDatesToFill`, `receivedOn` + `receivedOnSource` (`event`, `dropoff` or `today`; `bag` is no longer produced), `skipped` { refunded, awaitingArrival }, `addedLater` [{ id, name, code, tier, tierName, photo, addedAt }], `addedLaterQuestions`; 404 / 500 `{ error }` |
 | `POST` same | `{ tiers?: { [cardId]: tierKey }, confirmReceive?, allowUnpaid?, includeAddedLater?: cardId[] }` (an empty body is `{}`; one that isn't JSON or is over 40 KB is 400, as on the receive route; there is no received-day override) | 200 `PrepareResponse` { bags (every bag with live cards, fastest tier first: the labels to print), newlyBagged, addedLaterReceived, addedLaterLeft, emailed, orderStatusChanged, shelves, dueDatesFilled, message }; 409 `PrepareConflict` (the plan + `error`, `needsConfirmReceive`, `needsAllowUnpaid`, `unpaid?`, `unanswered` card ids; nothing written); 409 `{ error }` not allowed; 400 bad body, unknown tier (`Unknown tier "gold".`); 400 / 409 when the receipt or bagging can't go ahead (checked with the answers in memory first: "… Nothing was changed."); 500 |
 
 Then the labels print through the existing paths: `GET /api/admin/intake/labels/order/<orderId>?bags=<ids>`
@@ -956,12 +959,86 @@ Then the labels print through the existing paths: `GET /api/admin/intake/labels/
   the `received_unpaid` line for an unpaid order.
 - `ready`: every live, arrived card is in a bag: print. The button POSTs first
   only when `dueDatesToFill > 0` (a harmless no-op otherwise).
-- `not_allowed`: cancelled, refunded, awaiting payment, no cards, a status
-  outside the above. The button is disabled up front for cancelled, refunded
-  and awaiting payment; any other refusal shows its `reason` under the button
-  and the next tap asks again.
-- `skipped`: refunded cards and cards flagged `awaiting_arrival` are never
-  bagged here (they are counted and named in `reason`).
+- `not_allowed`: cancelled without a refund, awaiting payment, no cards, a
+  status outside the above. The button is disabled up front for an order
+  cancelled without a refund and awaiting payment ("Cancelled order: no
+  labels.", "Not paid yet: …"); any other refusal shows its `reason` under the
+  button and the next tap asks again.
+- `skipped`: refunded cards (except on a refunded order, below) and cards
+  flagged `awaiting_arrival` are never bagged here (they are counted and named
+  in `reason`).
+
+**Refunded orders** (owner, Nov 28 2026: "can you make it so i can still print
+baggy labels even if refunded"; `lib/intake/refunded-order.ts`, pure):
+`isRefundedOrder(order, cards)` = `payment_status` 'refunded' (a full refund
+also sets status 'cancelled', `lib/refunds.ts`) or every card refunded. Their
+cards are often still here, to ship back, so "Print labels" / "Print baggy
+label" works for them in any status but Awaiting Payment (`PreparePlan.refunded`
+true, `reason` starts with `REFUNDED_LABELS_NOTE`):
+
+- Mode `bag_in_shop` (or `ready`), never `receive_first`: every card that is
+  here (not flagged `awaiting_arrival`), refunded ones included, is bagged
+  through `planOrderSetup` / `applyOrderSetup` with `{ refundedOrder: true }`
+  (`inShopSetupPlan(..., { refundedOrder })`): any status, nothing left for
+  Receiving (it takes no cancelled order or refunded card), received day as
+  for any in-shop order. Same guarded fills: no status change, no customer
+  email, no stage events, no awaiting flags, no tier slot; the bagging
+  columns (`card_seq`, `card_code`, `bag_id`, `received_at`, `tier`) fire no
+  backlog event (`log_card_change` logs order, awaiting, completed and
+  refund changes only; checked against the live functions Nov 28 2026), and
+  `backlog_now()` never counts a cancelled order or a refunded card. The
+  `intake_setup` line's metadata has `refunded_order: true`.
+- `PreparePlan.bags[].cardCount` and `PrepareResponse.bags[].cardCount`
+  count every card in the bag, refunded ones too (what the label lists).
+- Labels (`loadLabelBags`): every card in the bag, refunded ones too, and
+  `LabelBag.refunded` = true: the label says REFUNDED (`REFUNDED_MARK`) in
+  white on a small black pill right after the tier (`refundedMarkBox`;
+  `LabelFit.refundedMark` "beside"), or on its own line under the tier when
+  the tier name wouldn't fit beside it ("below"), unless that line would cost
+  the customer's name its size or hide a card: then beside, the tier name cut.
+  The banner is laid out first and never changes; the pill is never taller
+  than the tier's line.
+- Work: the Bags board leaves refunded orders out (open and Ready to ship);
+  the Receiving "Bags missing labels" queue counts a refunded order's bag as
+  its label does (a cancelled one isn't listed, as before); the order page's
+  Work orders panel shows its bags as "Refunded", every card counted, no due
+  date or overdue. The receiving workspace shows the Print labels box and
+  label previews for them too.
+- Return labels (`lib/intake/shipping`, bag by bag): its cards still go
+  back to the customer, so its bags may get their own return label.
+  `BagContext.refundedOrder`; `bagLabelStatusBlock(status, { refundedOrder,
+  replacing })` lets a refunded order's 'cancelled' through (every other
+  status as for any order); `shipCheckBlock(check, { refundedOrder })` asks
+  only that every card in the bag, refunded ones too, is back in it (done
+  or not); `returningBags` lists every bag with cards, so the order page's
+  rows (`OrderBagLabel.refundedOrder`, "Refunded order" on the row, no
+  "N of M done" before its label), the packing page (`PackingResponse.
+  refundedOrder`: "Refunded order", every card under "Match the cards in
+  the bag", `refundedCheckSummary`), the package list, customs, the
+  insurance share and the shipped email count them. Mark shipped never ships
+  a cancelled order back (`SHIP_BACK_FROM`). A bag whose every card was
+  refunded on an order that isn't refunded still has nothing to ship.
+- An order cancelled without a refund (still paid, or never paid) and one
+  awaiting payment get no labels, as before.
+
+**Prep and restoration on one order** (owner, Nov 28 2026: "make it so when
+orders have preps and restorations it prints two labels for the baggys"):
+bags are per effective tier (`cards.tier ?? orders.restoration_tier`), so a
+PSA Prep card (tier 'prep', Bag ID letter R) and a restoration card always get
+separate bags and labels once each card carries its own tier. A restoration
+("<Tier> - Full Restoration & PSA Prep") includes the prep: that card goes in
+its restoration tier's bag only (one card is never in two bags); the prep
+checkout's cards are all 'prep' (add-ons: pre-grade, slab removal). Two ways
+prep cards used to lose their tier, fixed: (1) the manual order form (and a
+show drop-off entered with it) had no Prep choice, so Prep cards were saved
+"Custom" with the ORDER's restoration tier: the form now has "PSA Prep" per
+card (and "PSA Prep (custom price)" for all), the drop-off prefill starts Prep
+cards as Prep, and `POST /api/admin/orders` saves `tier: 'prep'`, priced at
+the card's custom price, else the order's, else the admin's Prep price, never
+at the order's restoration tier; (2) changing the order's tier (below) moved
+every prep card to the new tier: now only a prep order's prep cards follow
+(`followingTiers`). Still possible by hand: a paid tier upgrade (the Stripe
+webhook) moves every card of the order, prep ones included.
 
 **Tier sources** (`guessTiers`, first that applies; only for cards among
 `toBag` with neither a card nor an order tier):
@@ -1255,7 +1332,9 @@ stay; no customer email, no order status change, no tier slot counting.
   restoration tiers).
   - Nothing bagged changes tier: as before, `{ ok: true }` (the order route
     still writes `orders.restoration_tier` and the cards carrying the old
-    tier or a prep tier; one `tier_changed` line as before).
+    tier, `followingTiers(from)`: a prep order's prep cards under either
+    name; a restoration order's prep cards keep 'prep', their own Prep bag;
+    one `tier_changed` line as before).
   - Bagged cards would change tier, no `confirmMove`: 409 `{ moveNeeded:
     true, plan: MovePlan, error }` and NOTHING is written. `error` is one
     sentence: "Charizard is in bag CD-2549-P: changing its tier to Gold moves
@@ -1285,7 +1364,10 @@ stay; no customer email, no order status change, no tier slot counting.
   DUE MON DEC 7", its shelf slot made as a receipt does; null when unknown).
 - **Which cards** (`orderScope`): the card itself; for an order, the cards
   whose tier is the new one after the change (no tier of their own; when it
-  changes, the old order tier or a prep tier; or their own tier is it). Of
+  changes, the old order tier, a prep order's both prep names
+  (`followingTiers`, `lib/intake/codes.ts`; owner, Nov 28 2026: a prep card
+  of a restoration order keeps 'prep'); or their own tier is it;
+  `cardsMovedByOrderTier` and `orderChangeAsksServer` read the same rule). Of
   those, a card moves when it is in a bag whose tier (normalized) is not the
   new tier: so a card left in a bag of another tier (a paid upgrade moves
   `cards.tier`, never the bags) is offered the move even when its tier is

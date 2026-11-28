@@ -215,6 +215,23 @@ export const SCHEMA = {
     defaults: () => ({ status: "new", tiers: [], five_plus: false, cards: [], media_permission: false, tag_permission: false, signed_at: now(), updated_at: now() }),
     noDelete: "show_dropoffs rows are signed records and cannot be deleted",
   },
+  // Extra labels to send cards in (20261128_inbound_labels.sql): one row per tap, claimed before buying
+  inbound_labels: {
+    pk: ["id"],
+    unique: [
+      { name: "inbound_labels_order_request_key", cols: ["order_id", "request_id"] },
+      // partial unique index: one purchase in flight per order
+      { name: "inbound_labels_one_claim_per_order", cols: ["order_id"], where: (r) => r.status === "claimed" },
+    ],
+    notNull: ["order_id", "request_id", "status", "created_at"],
+    checks: {
+      inbound_labels_request_id_check: (r) => typeof r.request_id === "string" && r.request_id.length >= 8 && r.request_id.length <= 100,
+      inbound_labels_status_check: (r) => ["claimed", "purchased", "failed", "voided"].includes(r.status),
+      inbound_labels_note_check: (r) => r.note == null || String(r.note).length <= 120,
+    },
+    fks: { order_id: { table: "orders", onDelete: "cascade" } },
+    defaults: () => ({ status: "claimed" }),
+  },
   refunds: { pk: ["id"], fks: { order_id: { table: "orders" }, card_id: { table: "cards" } } },
   refund_requests: { pk: ["id"], fks: { order_id: { table: "orders", onDelete: "cascade" } }, defaults: () => ({ status: "pending", card_ids: [], stripe_refund_ids: [] }) },
   cases: { pk: ["id"], defaults: () => ({ type: "internal", status: "open", priority: "normal", photo_urls: [], updated_at: now() }) },
@@ -224,6 +241,26 @@ export const SCHEMA = {
   consents: { pk: ["id"], fks: { order_id: { table: "orders" } } },
   email_problems: { pk: ["id"], defaults: () => ({ received_at: now() }) },
   metrics_settings: { pk: ["key"], noCreatedAt: true },
+  // The Stripe webhook's one claim per checkout session (20261027_webhook.sql)
+  stripe_webhook_claims: {
+    pk: ["stripe_session_id"],
+    notNull: ["kind"],
+    defaults: () => ({ claimed_at: now(), attempts: 1 }),
+    noCreatedAt: true,
+  },
+  // Payment links (20261128_order_payment_links.sql)
+  order_payment_links: {
+    pk: ["id"],
+    unique: [{ name: "order_payment_links_stripe_session_id_key", cols: ["stripe_session_id"] }],
+    notNull: ["order_id", "stripe_session_id", "amount_cents", "kind", "restore_status", "status"],
+    checks: {
+      order_payment_links_amount_cents_check: (r) => r.amount_cents > 50,
+      order_payment_links_kind_check: (r) => ["refunded", "unpaid"].includes(r.kind),
+      order_payment_links_status_check: (r) => ["created", "paid", "expired", "void"].includes(r.status),
+    },
+    fks: { order_id: { table: "orders", onDelete: "cascade" } },
+    defaults: () => ({ status: "created" }),
+  },
   affiliate_sessions: { pk: ["token_hash"], fks: { affiliate_id: { table: "affiliates" } } },
   partner_sessions: { pk: ["token_hash"], fks: { partner_id: { table: "partners" } } },
 };

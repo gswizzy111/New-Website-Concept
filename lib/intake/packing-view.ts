@@ -4,7 +4,7 @@ import {
 } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard, ShipCheckResponse } from "@/lib/intake/tracking/types";
 import { packCodePath } from "@/lib/intake/codes";
-import { cardOutPhrase } from "@/lib/intake/tracking/bag-home";
+import { cardOutPhrase, isBackInBag } from "@/lib/intake/tracking/bag-home";
 import { trackingLink } from "@/lib/tracking-carrier";
 
 /**
@@ -84,6 +84,19 @@ export function checkSummary(check: Pick<ShipCheckResponse, "cards">): string {
   const ok = live.filter((c) => c.status === "ok").length;
   if (ok === live.length) return live.length === 1 ? "The card is done" : `All ${live.length} done`;
   return `${ok} of ${live.length} ready`;
+}
+
+/**
+ * A refunded order's bag (PackingResponse.refundedOrder): every card goes
+ * back as it is, refunded ones too, once it is back in the bag. `ok`: all
+ * of them are; "All 3 in the bag", "2 of 3 in the bag", "No card in this bag".
+ */
+export function refundedCheckSummary(check: Pick<ShipCheckResponse, "cards">): { ok: boolean; text: string } {
+  const n = check.cards.length;
+  if (n === 0) return { ok: false, text: "No card in this bag" };
+  const inBag = check.cards.filter((c) => isBackInBag(c.location)).length;
+  if (inBag === n) return { ok: true, text: n === 1 ? "The card is in the bag" : `All ${n} in the bag` };
+  return { ok: false, text: `${inBag} of ${n} in the bag` };
 }
 
 // ─── Money, rates, services ─────────────────────────────────────────────

@@ -10,6 +10,7 @@ import { loadHolidays } from "@/lib/intake/due-dates";
 import { cardStageState, keepsHistoricalCompletion, stageGroups } from "@/lib/intake/stage-plan";
 import { byBagOrder, labelIsOutdated } from "@/lib/intake/views";
 import { filingLetter } from "@/lib/intake/filing-letter";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { bagPlaceText, isReadyToShipPlace } from "@/lib/intake/tracking/bag-home";
 import { LOCATION_REF_COLUMNS } from "@/lib/intake/tracking/places";
 import type { LocationRef } from "@/lib/intake/tracking/types";
@@ -25,7 +26,10 @@ import { isMissingSchema } from "../_components/schema";
  * Also the finished bags waiting to ship ("Ready to ship", done flow Nov 25
  * 2026): every non-refunded card done, the order not shipped back,
  * delivered or cancelled (a Completed order's bags included), so staff see
- * what's in the bin and what still has to go in it.
+ * what's in the bin and what still has to go in it. A refunded order
+ * (lib/intake/refunded-order.ts: its payment refunded, or every card) has no
+ * work left: its bags (which "Print labels" may make, to ship the cards back)
+ * are on neither list.
  *
  * Reads only (no healing, no writes), all paged with fetchAll (1,000-row API
  * cap) and chunked by order so no "in" list grows past 100 ids:
@@ -50,7 +54,7 @@ const GONE_STATUSES = "(shipped_back,delivered,cancelled)";
 const CHUNK = 100;
 
 const BAG_SELECT =
-  "id, order_id, tier, batch, bag_code, received_on, due_date, due_status, completed_at, label_printed_at, source, created_at, orders!inner(order_number, customer_name, status)";
+  "id, order_id, tier, batch, bag_code, received_on, due_date, due_status, completed_at, label_printed_at, source, created_at, orders!inner(order_number, customer_name, status, payment_status)";
 const CARD_SELECT = "id, order_id, bag_id, card_code, status, completed, completed_at, current_round, received_at, received_by";
 
 type BagJoinRow = {
@@ -66,7 +70,7 @@ type BagJoinRow = {
   label_printed_at: string | null;
   source: string | null;
   created_at: string;
-  orders: { order_number: string; customer_name: string | null; status: string } | null;
+  orders: { order_number: string; customer_name: string | null; status: string; payment_status?: string | null } | null;
 };
 
 type CardRow = {
@@ -288,8 +292,17 @@ export async function loadBoard(admin: SupabaseClient): Promise<BoardLoad> {
     else liveByBag.set(c.bag_id, [c]);
   }
 
+  // Refunded orders (payment, or every card): no work left, off the board (their bags hold the cards to ship back)
+  const cardsByOrder = new Map<string, CardRow[]>();
+  for (const c of cards) {
+    const list = cardsByOrder.get(c.order_id);
+    if (list) list.push(c);
+    else cardsByOrder.set(c.order_id, [c]);
+  }
+  const paymentOf = new Map(rows.map((b) => [b.order_id, b.orders?.payment_status ?? null]));
+  const refundedOrders = new Set(orderIds.filter((id) => isRefundedOrder({ payment_status: paymentOf.get(id) ?? null }, cardsByOrder.get(id) ?? [])));
   const isOpen = (b: BagJoinRow) => !b.completed_at || (liveByBag.get(b.id) ?? []).some((c) => !c.completed);
-  const onBoard = (b: BagJoinRow) => !CLOSED_STATUSES.includes(b.orders!.status);
+  const onBoard = (b: BagJoinRow) => !CLOSED_STATUSES.includes(b.orders!.status) && !refundedOrders.has(b.order_id);
   const open = rows.filter((b) => onBoard(b) && isOpen(b));
   const openIds = new Set(open.map((b) => b.id));
   // Finished, as the Ready to ship button checks it (putBagReadyToShip): every live card done, or a
@@ -352,7 +365,7 @@ export async function loadBoard(admin: SupabaseClient): Promise<BoardLoad> {
     };
   });
 
-  const finishedRows = rows.filter((b) => !openIds.has(b.id) && finished(b));
+  const finishedRows = rows.filter((b) => !openIds.has(b.id) && !refundedOrders.has(b.order_id) && finished(b));
   // Their return labels (never throws: none before the bag_shipments migration, so the list is as before)
   const labels = finishedRows.length ? await loadBagShipStates(admin, { bagIds: finishedRows.map((b) => b.id) }) : new Map<string, BagShipState>();
   const ready: ReadyBag[] = finishedRows.filter((b) => !bagSent(labels.get(b.id))).map((b) => {

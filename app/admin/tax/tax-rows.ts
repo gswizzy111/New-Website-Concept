@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { etToday } from "@/lib/dashboard-metrics";
-import { etDateOf, etDayStart, isPrepKey, loadReport, refundShare, type ReportRefund } from "@/lib/sales-report";
+import { etDateOf, etDayStart, isPrepKey, loadReport, orderBaseTotal, refundShare, type ReportRefund } from "@/lib/sales-report";
 
 /**
  * Rows for the Tax Reports page and its CSV export (the same rows in both).
@@ -18,7 +18,7 @@ export type TxRow = {
   day: string;              // that date in New York (YYYY-MM-DD)
   kind: "sale" | "refund";
   is_order: boolean;        // the order's own payment (not added cards, an upgrade or a refund)
-  note: string | null;      // "Added cards", "Tier upgrade", "Refund", "Refund (pending)"
+  note: string | null;      // "Added cards", "Tier upgrade", "Paid again (payment link)", "Refund", "Refund (pending)"
   order_id: string | null;
   order_number: string | number;
   customer_name: string;
@@ -60,15 +60,17 @@ function refundRow(r: ReportRefund): TxRow {
     const o = r.order;
     const p = place(o.ship_from_address);
     const isPrep = isPrepKey(o.tier_key);
-    const subtotal = refundShare(r.amount_cents, o.subtotal_cents, o.total_cents);
+    // Shares of the order's parts, from its total without payment links' repayments
+    const orderTotal = orderBaseTotal(o);
+    const subtotal = refundShare(r.amount_cents, o.subtotal_cents, orderTotal);
     // Tax was charged on the subtotal less the order's discount (bulk, code or loyalty)
-    const taxable = refundShare(r.amount_cents, (o.subtotal_cents ?? 0) - (o.discount_cents ?? 0), o.total_cents);
+    const taxable = refundShare(r.amount_cents, (o.subtotal_cents ?? 0) - (o.discount_cents ?? 0), orderTotal);
     return {
       ...base, ...p, order_id: o.id, order_number: o.order_number,
       customer_name: o.customer_name ?? "", customer_email: o.customer_email ?? "",
       service: isPrep ? "Prep" : "Restoration", type: isPrep ? "prep" : "restoration",
       subtotal_cents: neg(subtotal),
-      shipping_cents: neg(refundShare(r.amount_cents, o.shipping_cents, o.total_cents)),
+      shipping_cents: neg(refundShare(r.amount_cents, o.shipping_cents, orderTotal)),
       tax_cents: neg(njTax(p.is_nj, taxable)),
     };
   }
@@ -105,13 +107,13 @@ export async function taxRowsForYear(admin: SupabaseClient, year: number): Promi
     const isPrep = isPrepKey(o.tier_key);
     rows.push({
       date: s.at, day: etDateOf(s.at), kind: "sale", is_order: s.type === "order",
-      note: s.type === "cards_added" ? "Added cards" : s.type === "tier_upgraded" ? "Tier upgrade" : null,
+      note: s.type === "cards_added" ? "Added cards" : s.type === "tier_upgraded" ? "Tier upgrade" : s.type === "payment_link_paid" ? "Paid again (payment link)" : null,
       ...p, order_id: o.id, order_number: o.order_number,
       customer_name: o.customer_name ?? "", customer_email: o.customer_email ?? "",
       service: isPrep ? "Prep" : "Restoration", type: isPrep ? "prep" : "restoration",
       subtotal_cents: s.subtotal_cents, shipping_cents: s.shipping_cents,
-      // Tax was charged after the order's discount; later payments are net already
-      tax_cents: njTax(p.is_nj, s.subtotal_cents - (s.type === "order" ? o.discount_cents ?? 0 : 0)), total_cents: s.total_cents,
+      // Tax was charged after the order's discount; added cards and upgrades are net already
+      tax_cents: njTax(p.is_nj, s.subtotal_cents - s.discount_cents), total_cents: s.total_cents,
     });
   }
 

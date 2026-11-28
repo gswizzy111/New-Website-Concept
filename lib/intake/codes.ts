@@ -47,6 +47,21 @@ export function normalizeTier(tier: string | null | undefined): string | null {
   return t === "prep_standard" ? "prep" : t;
 }
 
+/**
+ * The card tiers (cards.tier) that follow the order's tier when it changes
+ * from `from`: the old order tier, and for a prep order both names of prep
+ * ('prep', 'prep_standard'). A prep card on a restoration order (or on an
+ * order with no tier) keeps its tier: it is PSA prep only, in its own Prep bag
+ * (owner, Nov 28 2026: "make it so when orders have preps and restorations it
+ * prints two labels for the baggys"; before, every prep card took the order's
+ * new tier and landed in the restoration bag). Used by PATCH
+ * /api/admin/orders/[id]/tier (lib/intake/retier.ts) and the pages that ask first.
+ */
+export function followingTiers(from: string | null): string[] {
+  if (!from) return [];
+  return normalizeTier(from) === "prep" ? [...new Set([from, "prep", "prep_standard"])] : [from];
+}
+
 /** The tier a card is worked under: its own, else the order's. */
 export function effectiveTier(cardTier: string | null | undefined, orderTier: string | null | undefined): string | null {
   return normalizeTier(cardTier) ?? normalizeTier(orderTier);

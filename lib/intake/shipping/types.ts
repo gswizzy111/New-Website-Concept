@@ -219,13 +219,19 @@ export type OrderBagLabel = {
   hadLabel: boolean;
   /** A bought label saved nowhere yet: the packing page saves it. */
   unsavedLabel: string | null;
+  /**
+   * The order is refunded (payment, or every card): its cards still go back,
+   * so the bag may get its label; the row says "Refunded order"
+   * (bagLabelStatusBlock). `cardCount` then counts every card in the bag.
+   */
+  refundedOrder: boolean;
 };
 
 /** The order page's Return to Customer: each bag's label, the whole-order label, every label so far. */
 export type OrderReturnShipping = {
   /** False before the bag_shipments migration (the order page is then as before). */
   ready: boolean;
-  /** Each bag with live (non-refunded) cards, fastest tier first. */
+  /** Each bag with live (non-refunded) cards, fastest tier first (a refunded order: each bag with cards, returningBags). */
   bags: OrderBagLabel[];
   /** A label bought for the whole order (order page or old site), not a bag's: it covers every bag. */
   orderLabel: { labelUrl: string; trackingNumber: string | null } | null;
@@ -284,6 +290,8 @@ export type PackingResponse = {
   /** Why a label can't be bought now (plain sentence), else null. */
   blocked: string | null;
   next: PackingNext;
+  /** A refunded order: its cards still go back (bagLabelStatusBlock); the page says "Refunded order". */
+  refundedOrder?: true;
   rates?: ShipRate[];
   ratesError?: string;
   /**
@@ -364,6 +372,31 @@ type CardLike = { id: string; bag_id: string | null; status: string | null; awai
 type BagLike = { id: string; bag_code: string; tier: string };
 
 /**
+ * A refunded order's bags still ship back (lib/intake/refunded-order.ts: its
+ * payment refunded, or every card): "Print labels" bags its cards, refunded
+ * ones too, and those cards still go back to the customer. So such a bag may
+ * get its own return label, and its row on the order page says "Refunded
+ * order". A full refund sets the order to 'cancelled' (lib/refunds.ts), which
+ * then doesn't stop the label; every other status rule is as for any order.
+ * `replacing`: "Buy another return label" (replaceStatusBlock).
+ */
+export function bagLabelStatusBlock(status: string, opts: { refundedOrder?: boolean; replacing?: boolean } = {}): string | null {
+  if (opts.refundedOrder && status === "cancelled") return null;
+  return opts.replacing ? replaceStatusBlock(status) : orderStatusBlock(status);
+}
+
+/**
+ * The bags that go back to the customer: those with live (non-refunded)
+ * cards, and for a refunded order (`refundedOrder`) every bag with a card in
+ * it, refunded ones included (its cards go back as they are).
+ */
+export function returningBags<B extends BagLike>(bags: readonly B[], cards: readonly CardLike[], refundedOrder: boolean): B[] {
+  if (!refundedOrder) return liveBags(bags, cards).bags;
+  const withCards = new Set(cards.map((c) => c.bag_id).filter(Boolean) as string[]);
+  return bags.filter((b) => withCards.has(b.id));
+}
+
+/**
  * Bags with at least one non-refunded card ("non-refunded bags"), and the
  * non-refunded cards in no bag. A loose card keeps the order from being
  * shipped back (or delivered) automatically: it is still part of the order,
@@ -388,10 +421,12 @@ export function packageSummaries<B extends BagLike>(
   cards: readonly CardLike[],
   shipments: readonly BagShipmentRow[],
   tierName: (tier: string) => string,
+  /** A refunded order: every bag with cards, every card counted (returningBags). */
+  refundedOrder = false,
 ): PackageSummary[] {
-  const { bags: live } = liveBags(bags, cards);
+  const live = returningBags(bags, cards, refundedOrder);
   return live.map((b) => {
-    const own = cards.filter((c) => c.bag_id === b.id && c.status !== "refunded");
+    const own = cards.filter((c) => c.bag_id === b.id && (refundedOrder || c.status !== "refunded"));
     const s = shipments.find((x) => x.bag_id === b.id && LIVE_SHIPMENT_STATUSES.includes(x.status)) ?? null;
     return {
       bagId: b.id, bagCode: b.bag_code, tierName: tierName(b.tier), cardCount: own.length,

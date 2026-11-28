@@ -7,6 +7,7 @@ import { orderPhotosPath } from "@/lib/intake/codes";
 import { loadOrderIntake } from "@/lib/intake/data";
 import { loadHolidays } from "@/lib/intake/due-dates";
 import { nyDate } from "@/lib/intake/tracking-format";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import {
   DoneBar, DUE_TEXT, dueInfo, LabelStatus, shortDay, StepSummary, TierBadge,
 } from "@/app/admin/receiving/bags/_components/bag-bits";
@@ -16,7 +17,9 @@ import {
  * bags, each its own work order on our side (Bag ID, label, due date, steps,
  * completion), while the customer keeps one order. Renders nothing for an
  * order without bags (older orders, or nothing received yet) and streams in
- * after the page, so it never holds the order page up. Read only.
+ * after the page, so it never holds the order page up. Read only. A refunded
+ * order's bags (lib/intake/refunded-order.ts: labels printed to ship the
+ * cards back) show "Refunded" and every card in them, no due date or overdue.
  */
 export function OrderBagsPanel({ orderId }: { orderId: string }) {
   return (
@@ -36,8 +39,10 @@ async function BagsPanel({ orderId }: { orderId: string }) {
   if (error || !probe?.length) return null;
   const [loaded, holidays] = await Promise.all([loadOrderIntake(admin, orderId, { heal: false }), loadHolidays(admin)]);
   if (!loaded.ok || !loaded.intake.bags.length) return null;
-  const { bags } = loaded.intake;
+  const { bags, cards, order } = loaded.intake;
   const today = nyToday();
+  // Nothing to work on: no due date or "overdue", and every card in the bag counted (as its label lists them)
+  const refunded = isRefundedOrder({ payment_status: order.paymentStatus }, cards);
 
   return (
     <section aria-labelledby="work-orders-h" className="bg-white rounded-xl border border-border p-4 sm:p-5 mb-6">
@@ -66,10 +71,19 @@ async function BagsPanel({ orderId }: { orderId: string }) {
                   </AdminLink>
                   <TierBadge tier={b.tier} name={b.tierName} />
                 </div>
-                <p className="mt-1 text-sm text-foreground">
-                  <span className="font-black tabular-nums">{b.completedCount}/{b.cardCount}</span> card{b.cardCount === 1 ? "" : "s"} done
-                </p>
-                {b.cardCount > 0 && (
+                {refunded ? (
+                  <p className="mt-1 text-sm text-foreground">
+                    {(() => {
+                      const n = cards.filter((c) => c.bagId === b.id).length;
+                      return <><span className="font-black tabular-nums">{n}</span> card{n === 1 ? "" : "s"} in the bag</>;
+                    })()}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-sm text-foreground">
+                    <span className="font-black tabular-nums">{b.completedCount}/{b.cardCount}</span> card{b.cardCount === 1 ? "" : "s"} done
+                  </p>
+                )}
+                {!refunded && b.cardCount > 0 && (
                   <div className="mt-1 max-w-40">
                     <DoneBar done={b.completedCount} total={b.cardCount} />
                   </div>
@@ -77,7 +91,12 @@ async function BagsPanel({ orderId }: { orderId: string }) {
               </div>
 
               <div className="min-w-0">
-                {b.complete ? (
+                {refunded ? (
+                  <>
+                    <p className="font-heading font-black text-base leading-tight text-foreground">Refunded</p>
+                    <p className="text-xs text-muted-foreground">Nothing to work on: the cards go back to the customer.</p>
+                  </>
+                ) : b.complete ? (
                   <>
                     <p className="font-heading font-black text-base leading-tight text-green-700">Completed</p>
                     <p className="text-xs text-muted-foreground">{b.completedAt ? nyDate(b.completedAt) : "All cards done"}</p>

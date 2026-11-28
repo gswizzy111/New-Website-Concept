@@ -444,9 +444,11 @@ test("the packing page: rates with the paid service flagged, a whole-order label
   } finally {
     slotCard.location_id = CLAMP;
   }
-  // Every card refunded
-  const refunded = await svc.buyBagLabel(admin, { bagId: B_REFUND, by: "gavin" }, { shippo: port, preview: false });
-  assert.ok(!refunded.ok && refunded.status === 409 && refunded.body.error === "Every card in this bag was refunded: there is nothing to ship.");
+  // Every card of a bag refunded while the order goes on: nothing to ship in it (a refunded order's bags do ship: below)
+  setCard("Pikachu", { status: "refunded" });
+  setCard("Eevee", { status: "refunded" });
+  const refunded = await svc.buyBagLabel(admin, { bagId: B_BRONZE, by: "gavin" }, { shippo: port, preview: false });
+  assert.ok(!refunded.ok && refunded.status === 409 && refunded.body.error === "Every card in this bag was refunded: there is nothing to ship.", JSON.stringify(refunded));
   // Not this order's bag / no such bag
   const none = await svc.buyBagLabel(admin, { bagId: id(999), by: "gavin" }, { shippo: port, preview: false });
   assert.ok(!none.ok && none.status === 404);
@@ -1432,4 +1434,48 @@ test("the order page's rows: one per tier bag (a prep bag too), what each can do
   mock.store.missingTables.add("bag_shipments");
   const missing = await svc.loadOrderReturnShipping(admin, PREPMIX);
   assert.equal(missing.ready, false);
+});
+
+test("a refunded order's bags still ship back: listed with \"Refunded order\", cancelled by the refund or not, refunded cards and all", async () => {
+  const { port, calls } = fakeShippo();
+  // Every card refunded (REFUND, still Completed): its one bag is listed, every card counted, and can buy
+  const rs = await svc.loadOrderReturnShipping(admin, REFUND);
+  assert.deepEqual(rs.bags.map((b) => [b.bagCode, b.cardCount, b.next, b.blocked, b.refundedOrder]), [["CD-5006-G", 1, "buy", null, true]]);
+  const packing = await svc.loadPacking(admin, B_REFUND);
+  assert.ok(packing.ok && packing.body.refundedOrder === true && packing.body.canBuy, JSON.stringify(packing));
+  const bought = await svc.buyBagLabel(admin, { bagId: B_REFUND, by: "gavin" }, { shippo: port, preview: false });
+  assert.ok(bought.ok, JSON.stringify(bought));
+  // Customs and the package list carry the refunded card (it is in the box)
+  assert.equal(calls.transactions.length, 1);
+
+  // The whole payment refunded (lib/refunds.ts: cancelled + refunded), cards not done: both bags can buy, nothing about "done"
+  Object.assign(orderRow(MIXED), { status: "cancelled", payment_status: "refunded" });
+  const mixed = await svc.loadOrderReturnShipping(admin, MIXED);
+  assert.deepEqual(mixed.bags.map((b) => [b.bagCode, b.cardCount, b.next, b.blocked, b.refundedOrder]), [
+    ["CD-5002-G", 2, "buy", null, true],
+    ["CD-5002-B", 3, "buy", null, true],
+  ], "Eevee not done and the refunded Ditto go back too");
+  // ... but every card must be back in the bag
+  setCard("Eevee", { location_id: CLAMP, located_at: "2026-11-24T15:00:00+00:00" });
+  const out = await svc.buyBagLabel(admin, { bagId: B_BRONZE, by: "gavin" }, { shippo: port, preview: false });
+  assert.ok(!out.ok && out.status === 409 && out.body.error === "1 card is still in a holder (CLAMP 01).", JSON.stringify(out));
+  setCard("Eevee", { location_id: null, located_at: null });
+  const both = await svc.buyBagLabel(admin, { bagId: B_BRONZE, by: "gavin" }, { shippo: port, preview: false });
+  assert.ok(both.ok, JSON.stringify(both));
+  // Mark shipped: the customer is told what is in the package; the cancelled order stays cancelled
+  const shipped = await svc.markBagShipped(admin, { bagId: B_BRONZE, by: "gavin" }, { preview: false });
+  assert.ok(shipped.ok, JSON.stringify(shipped));
+  assert.equal(orderRow(MIXED).status, "cancelled");
+  assert.match(String(eventsOf(MIXED, "bag_shipped")[0]?.description), /3 of your cards/);
+
+  // Cancelled without a refund: still no label
+  Object.assign(orderRow(SOLO), { status: "cancelled" });
+  const cancelled = await svc.loadOrderReturnShipping(admin, SOLO);
+  assert.deepEqual(cancelled.bags.map((b) => [b.next, b.blocked, b.refundedOrder]), [["blocked", "This order is cancelled.", false]]);
+
+  // Pure: the status rule
+  assert.equal(types.bagLabelStatusBlock("cancelled", { refundedOrder: true }), null);
+  assert.equal(types.bagLabelStatusBlock("cancelled"), "This order is cancelled.");
+  assert.equal(types.bagLabelStatusBlock("shipped_back", { refundedOrder: true }), "This order is already shipped back.");
+  assert.equal(types.bagLabelStatusBlock("shipped_back", { refundedOrder: true, replacing: true }), null);
 });

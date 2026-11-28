@@ -5,13 +5,16 @@ import { recordRefund, upsertStripeRefund, type RefundKind } from "@/lib/refund-
 
 /**
  * The Stripe payments behind a restoration order: the original checkout, plus
- * any later "add cards" and tier upgrade checkouts. Those are separate Stripe
- * payments (their sessions carry metadata type add_cards / tier_upgrade and
- * order_id) whose amounts the webhook adds to the order's total_cents, so a
- * refund of the order's total can need more than one payment.
+ * any later "add cards" and tier upgrade checkouts, and payment links that
+ * brought a refunded order back (lib/payment-links.ts). Those are separate
+ * Stripe payments (their sessions carry metadata type add_cards / tier_upgrade
+ * / order_repay and order_id) whose amounts the webhook adds to the order's
+ * total_cents, so a refund of the order's total can need more than one payment.
+ * A link that paid an unpaid order is that order's own payment
+ * (stripe_payment_intent_id), found as "order".
  */
 
-export type OrderPaymentKind = "order" | "add_cards" | "tier_upgrade";
+export type OrderPaymentKind = "order" | "add_cards" | "tier_upgrade" | "order_repay";
 
 export type OrderPayment = {
   paymentIntentId: string;
@@ -31,7 +34,7 @@ export type OrderPaymentRef = {
   created_at?: string | null;
 };
 
-const ADD_ON_TYPES = new Set(["add_cards", "tier_upgrade"]);
+const ADD_ON_TYPES = new Set(["add_cards", "tier_upgrade", "order_repay"]);
 const idOf = (x: string | { id: string } | null | undefined) => (typeof x === "string" ? x : x?.id ?? null);
 
 async function payment(paymentIntentId: string, kind: OrderPaymentKind): Promise<OrderPayment | null> {
@@ -80,15 +83,17 @@ async function addOnPaymentIntents(order: OrderPaymentRef): Promise<Map<string, 
   return found;
 }
 
-/** Add-on payments the webhook noted in the order's history ("cards_added" / "tier_upgraded" events). */
+const HISTORY_KINDS: Record<string, OrderPaymentKind> = { cards_added: "add_cards", tier_upgraded: "tier_upgrade", payment_link_paid: "order_repay" };
+
+/** Add-on payments the webhook noted in the order's history ("cards_added" / "tier_upgraded" / "payment_link_paid" events). */
 async function addOnsFromHistory(admin: SupabaseClient, orderId: string): Promise<Map<string, OrderPaymentKind>> {
   const found = new Map<string, OrderPaymentKind>();
   const { data, error } = await admin.from("order_events").select("event_type, metadata")
-    .eq("order_id", orderId).in("event_type", ["cards_added", "tier_upgraded"]);
+    .eq("order_id", orderId).in("event_type", Object.keys(HISTORY_KINDS));
   if (error) console.error("[order payments] could not read the order history:", error.message);
   for (const e of data ?? []) {
     const pi = (e.metadata as { stripe_payment_intent_id?: unknown } | null)?.stripe_payment_intent_id;
-    if (typeof pi === "string" && pi.startsWith("pi_")) found.set(pi, e.event_type === "cards_added" ? "add_cards" : "tier_upgrade");
+    if (typeof pi === "string" && pi.startsWith("pi_")) found.set(pi, HISTORY_KINDS[e.event_type as string]);
   }
   return found;
 }

@@ -14,6 +14,7 @@
 //   node tests/intake/e2e/scenarios.mjs --only 'pack-*'   packing one bag: buy the label, print, Mark shipped (fake Shippo)
 //   node tests/intake/e2e/scenarios.mjs --only 'done-*'   a finished card: back in its bag, Open bags box A-Z, Ready to ship, order auto-complete
 //   node tests/intake/e2e/scenarios.mjs --only 'retier-*'   a tier change after receiving: the card moves to its new tier's bag
+//   node tests/intake/e2e/scenarios.mjs --only labels-refunded,labels-prep-and-restoration   refunded orders' labels (REFUNDED); prep + restoration: two bags, two labels
 //   HARNESS_APP_URL=… HARNESS_MOCK_URL=… node tests/intake/e2e/scenarios.mjs   reuse a running harness
 //   INTERCEPT_UPLOAD=1 …                                 answer /api/upload in the browser instead of the app
 //
@@ -29,7 +30,7 @@ import { fileURLToPath } from "node:url";
 import { PDFDocument } from "pdf-lib";
 import { createClient } from "@supabase/supabase-js";
 import { startHarness, loadPlaywright, newAdminContext, dump, reset, emails, insertRows, shippoConfig, RUN_DIR } from "../harness/start.mjs";
-import { IDS, ORDER_NUMBERS, MAIL_CARD_TIERS, HOLIDAYS, BIG_CARD_TIERS, BIG_CUSTOMER_NAME, DEFAULT_PLACES } from "../harness/seed.mjs";
+import { IDS, ORDER_NUMBERS, MAIL_CARD_TIERS, HOLIDAYS, BIG_CARD_TIERS, BIG_CUSTOMER_NAME, DEFAULT_PLACES, TIER_SETTINGS } from "../harness/seed.mjs";
 import {
   LABELS_ANY_IDS, LABELS_ANY_ORDER_NUMBERS, LABELS_ANY_CUSTOMERS, buildLabelsAnySeed,
   IN_SHOP_ORDER_TIER, IN_SHOP_CARD_TIERS, IN_SHOP_RECEIVED_ON, SIGNED_CARD_TIERS, SIGNED_RECEIVED_ON,
@@ -10470,6 +10471,318 @@ const RETIER_SCENARIOS = {
   },
 };
 Object.assign(SCENARIOS, RETIER_SCENARIOS);
+
+// ─── Refunded orders, and orders with prep and restoration cards (owner, Nov 28 2026) ──────
+// "can you make it so i can still print baggy labels even if refunded": a refunded order (a full
+// refund also cancels it; or every card refunded) still gets its bag labels: every card that is here
+// is bagged, refunded ones too, without any status change, email or backlog change, and each label
+// says REFUNDED by the tier (lib/intake/refunded-order.ts). An order cancelled without a refund still
+// gets none. "make it so when orders have preps and restorations it prints two labels for the
+// baggys": the PSA Prep cards in a Prep bag (Bag ID letter R), the restoration cards in their tier's
+// bag, one label each, also after the order's tier is changed (a prep card of a restoration order
+// keeps prep) and when a drop-off with Prep is entered as an order (its Prep cards are saved as Prep).
+const RF_MARK = "REFUNDED";
+/** The backlog the dashboard shows (the mock's backlog_now follows the live function). */
+async function rfBacklog(mockUrl) {
+  const { data, error } = await mockDb(mockUrl).rpc("backlog_now");
+  assert(!error && data, `backlog_now: ${error?.message ?? "no answer"}`);
+  return { total: data.total, prep: data.prep, orders: data.orders };
+}
+/** The words one label page prints. */
+const rfWords = (label) => label.elements.filter((e) => e.kind === "text").map((e) => e.text);
+/** What a refunded order's bagging must leave alone, besides laState: payment, refunded cards, awaiting flags, done ticks. */
+function rfExtra(t, orderId) {
+  const o = t.orders.find((x) => x.id === orderId);
+  const cs = cardsOf(t, orderId);
+  return {
+    payment: o?.payment_status ?? null,
+    refunded: cs.filter((c) => c.status === "refunded").map((c) => c.id).sort(),
+    awaiting: cs.filter((c) => c.awaiting_arrival).map((c) => c.id).sort(),
+    done: cs.filter((c) => c.completed).map((c) => c.id).sort(),
+  };
+}
+
+const RF_SCENARIOS = {
+  // CD-2470 (in progress, no bags) refunded in full: cancelled + payment refunded, card 2 refunded
+  // on its own before. The order page's "Print baggy label" bags all 5 cards (the refunded one in
+  // its Gold bag) and prints 2 labels, both saying REFUNDED; nothing else about the order changes.
+  // CD-2610 (Awaiting Cards, paid) with every card refunded: bagged too, never received through
+  // Receiving (no status change, no email). Neither is on the Bags board. CD-2480, cancelled
+  // without a refund: no labels.
+  async "labels-refunded"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    const id = LA.inShopOrder;
+    const num = LAN.inShopOrder;
+    const email = LAC.inShopOrder.email;
+    const tiers = IN_SHOP_CARD_TIERS.map((t) => t ?? IN_SHOP_ORDER_TIER);
+    const refundedCard = LA.inShopCards[1];
+    const w = await watchPrints(ctx);
+    await laSetup(s);
+    await s.step("setup: CD-2470 refunded in full (cancelled, payment refunded), its card 2 refunded on its own before; CD-2610's 3 cards all refunded (still Awaiting Cards, paid); CD-2480 cancelled without a refund", async () => {
+      const o = (await tables()).orders.find((x) => x.id === id);
+      await mockUpdate(mockUrl, "orders", { status: "cancelled", payment_status: "refunded", refunded_cents: o.total_cents }, "id", id);
+      await mockUpdate(mockUrl, "cards", { status: "refunded" }, "id", refundedCard);
+      for (const c of LA.awaitingCards) await mockUpdate(mockUrl, "cards", { status: "refunded" }, "id", c);
+      await mockUpdate(mockUrl, "orders", { status: "cancelled" }, "id", LA.signedOrder);
+      return `CD-2470 cancelled + refunded ($${(o.total_cents / 100).toFixed(2)}), card 2 refunded`;
+    }, { critical: true, shot: false });
+
+    await s.step("GET plan CD-2470: bag_in_shop, refunded, all 5 cards to bag (the refunded one too), the REFUNDED note; nothing skipped", async () => {
+      const plan = await laPlan(ctx, id);
+      eq([plan.mode, plan.refunded, plan.status, plan.toBag, plan.skipped], ["bag_in_shop", true, "cancelled", 5, { refunded: 0, awaitingArrival: 0 }], "mode, refunded, status, toBag, skipped");
+      assert(/^Refunded order: .*REFUNDED\./.test(plan.reason ?? ""), `reason: ${plan.reason}`);
+      return plan.reason;
+    }, { critical: true, shot: false });
+
+    const d0 = await dump();
+    const before = { state: laState(d0, id, email), extra: rfExtra(d0.tables, id), backlog: await rfBacklog(mockUrl) };
+    await s.step("1440: the order page's \"Print baggy label\" is enabled on the refunded order (and the header's Print labels)", async () => {
+      await goto(page, ROUTES.order(id));
+      const btn = LA_LATER.baggyLabel(page).first();
+      await btn.waitFor({ timeout: 60_000 });
+      assert(await waitEnabled(btn), "\"Print baggy label\" is disabled");
+      assert(!(await laDisabled(UI.prepareLabels(page).first())), "the header's Print labels is disabled");
+      assert(!/Refunded order: no labels/.test(await page.locator("body").innerText()), "the old \"Refunded order: no labels.\" is still shown");
+      return "enabled";
+    }, { critical: true });
+
+    await s.step("1440: tap 1 bags every card here: CD-2470-P (2) + CD-2470-G (3, the refunded card in it); still cancelled + refunded; no email, no status, stage or customer-visible event; backlog unchanged", async () => {
+      const r = await tapPrepare(page, LA_LATER.baggyLabel(page).first());
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body.bags.map((b) => [b.code, b.cardCount]), [["CD-2470-P", 2], ["CD-2470-G", 3]], "bags in the answer");
+      eq([r.body.emailed, r.body.orderStatusChanged], [false, false], "emailed, orderStatusChanged");
+      const d = await dump();
+      const out = laCheckBagged(d.tables, id, num, LA.inShopCards, tiers, IN_SHOP_RECEIVED_ON);
+      const gold = bagsOf(d.tables, id).find((b) => b.bag_code === "CD-2470-G");
+      eq(d.tables.cards.find((c) => c.id === refundedCard).bag_id, gold.id, "the refunded card's bag");
+      const after = laState(d, id, email);
+      eq([after.status, after.statusEvents, after.stageEvents, after.visibleEvents, after.customerEmails],
+        ["cancelled", before.state.statusEvents, before.state.stageEvents, before.state.visibleEvents, 0], "status, status/stage/visible events, customer emails");
+      eq(rfExtra(d.tables, id), before.extra, "payment, refunded cards, awaiting flags, done ticks");
+      eq(await rfBacklog(mockUrl), before.backlog, "backlog");
+      return `${r.body.message} | ${out}`;
+    }, { critical: true });
+
+    await s.step("1440: tap 2 prints both labels (PDF: one page per bag)", async () => checkPrintOutput(ctx, await tapPrint(page, w), 2));
+    await s.step("both bags are stamped printed", () => laStamped(id), { shot: false });
+    await s.step("the order page's Work orders panel shows both bags as Refunded with every card in them, no due date or overdue", async () => {
+      await goto(page, ROUTES.order(id));
+      const panel = page.getByRole("region", { name: /^work orders/i }).first();
+      await panel.waitFor({ timeout: 60_000 });
+      const txt = (await panel.innerText()).replace(/\s+/g, " ");
+      for (const want of ["CD-2470-P", "CD-2470-G", "2 cards in the bag", "3 cards in the bag"]) assert(txt.includes(want), `panel lacks "${want}": ${txt.slice(0, 300)}`);
+      eq((txt.match(/\bRefunded\b/g) ?? []).length >= 2, true, "Refunded on both bags");
+      assert(!/overdue|\bDue \w{3}/i.test(txt), `a due date or overdue on a refunded order's bag: ${txt.slice(0, 300)}`);
+      return txt.slice(0, 160);
+    });
+
+    await s.step("the labels (4x6 and 50 x 80 mm) say REFUNDED and list every card here: CD-2470-G lists the refunded card", async () => {
+      const t = await tables();
+      const code = t.cards.find((c) => c.id === refundedCard).card_code;
+      const out = [];
+      for (const q of ["?format=json", "?format=json&stock=50x80mm"]) {
+        const json = await labelJson(ctx, ROUTES.orderLabel(id, q));
+        eq(json.bags.map((b) => [b.bagCode, b.cardCount]), [["CD-2470-P", 2], ["CD-2470-G", 3]], `bags (${q})`);
+        for (const b of json.bags) {
+          const label = b.labels[0];
+          eq(rfWords(label).filter((x) => x === RF_MARK).length, 1, `${b.bagCode} (${q}): REFUNDED once`);
+          assert(rfWords(label).includes("TEST CUSTOMER H") || rfWords(label).join(" ").includes("TEST CUSTOMER"), `${b.bagCode}: the customer's name`);
+        }
+        const g = json.bags.find((b) => b.bagCode === "CD-2470-G").labels[0];
+        assert(g.cardCodes.includes(code), `CD-2470-G (${q}) doesn't list ${code}: ${g.cardCodes.join(", ")}`);
+        out.push(`${json.settings.stock}: ${json.bags.map((b) => `${b.bagCode} ${b.labels[0].cardCodes.length} cards`).join(", ")}`);
+      }
+      return out.join("; ");
+    }, { shot: false });
+
+    await s.step("CD-2610 (Awaiting Cards, every card refunded): POST bags its 3 cards in CD-2610-S without receiving it: still Awaiting Cards, no email; its label says REFUNDED", async () => {
+      const plan = await laPlan(ctx, LA.awaitingOrder);
+      eq([plan.mode, plan.refunded, plan.toBag], ["bag_in_shop", true, 3], "plan (never receive_first)");
+      const emailsBefore = (await dump()).emails.length;
+      const r = laPrepared(await laPost(ctx, LA.awaitingOrder));
+      eq(r.bags.map((b) => [b.code, b.cardCount]), [["CD-2610-S", 3]], "bags");
+      eq([r.emailed, r.orderStatusChanged], [false, false], "emailed, orderStatusChanged");
+      const d = await dump();
+      eq(d.tables.orders.find((o) => o.id === LA.awaitingOrder).status, "awaiting_cards", "status");
+      eq(d.emails.length, emailsBefore, "emails");
+      const json = await labelJson(ctx, ROUTES.orderLabel(LA.awaitingOrder, "?format=json"));
+      eq(rfWords(json.bags[0].labels[0]).filter((x) => x === RF_MARK).length, 1, "REFUNDED on CD-2610-S");
+      return r.message;
+    }, { shot: false });
+
+    await s.step("work queues: the Bags board lists no CD-2470 or CD-2610 bag; the label queue doesn't list CD-2470's (cancelled) and lists CD-2610-S with its 3 cards to label", async () => {
+      await goto(page, ROUTES.bags);
+      const board = await page.locator("body").innerText();
+      for (const code of ["CD-2470-P", "CD-2470-G", "CD-2610-S"]) assert(!board.includes(code), `${code} is on the Bags board`);
+      await goto(page, `${ROUTES.receiving}?queue=labels`);
+      const queue = await page.locator("body").innerText();
+      for (const code of ["CD-2470-P", "CD-2470-G"]) assert(!queue.includes(code), `${code} is in the label queue`);
+      const row = page.locator("li").filter({ hasText: "CD-2610-S" }).last();
+      assert(await row.count(), "CD-2610-S isn't in the label queue");
+      assert(/3 cards/.test(await row.innerText()), `CD-2610-S row: ${(await row.innerText()).replace(/\s+/g, " ")}`);
+      eq(await row.getByRole("button", { name: /^print label$/i }).count(), 1, "CD-2610-S print buttons");
+      return "board: none; label queue: CD-2610-S (3 cards)";
+    });
+
+    await s.step("CD-2480, cancelled without a refund: Print baggy label disabled (\"Cancelled order: no labels.\"); POST refused 409; nothing written", async () => {
+      const email2 = LAC.signedOrder.email;
+      const st = laState(await dump(), LA.signedOrder, email2);
+      await goto(page, ROUTES.order(LA.signedOrder));
+      const btn = LA_LATER.baggyLabel(page).first();
+      await btn.waitFor({ timeout: 60_000 });
+      assert(await laDisabled(btn), "enabled on an order cancelled without a refund");
+      assert((await page.locator("body").innerText()).includes("Cancelled order: no labels."), "no reason by the button");
+      const r = await laPost(ctx, LA.signedOrder);
+      eq([r.status, r.body?.error], [409, "This order is cancelled."], "POST");
+      await laUnchanged(st, LA.signedOrder, email2, "after the refusal");
+      return r.body.error;
+    });
+
+    await s.step("390: the refunded order's page: Print baggy label readies \"Print 2 labels\" (every card already bagged); no sideways scroll, no browser errors", async () => {
+      const phone = await phoneContext(browser, appUrl);
+      try {
+        await goto(phone.page, ROUTES.order(id));
+        const btn = LA_LATER.baggyLabel(phone.page).first();
+        await btn.waitFor({ timeout: 60_000 });
+        assert(await waitEnabled(btn), "disabled at 390");
+        await btn.click();
+        const ready = UI.printCounted(phone.page).first();
+        await ready.waitFor({ timeout: 30_000 });
+        const name = (await ready.innerText()).replace(/\s+/g, " ").trim();
+        eq(name, "Print 2 labels", "the print button");
+        await laPhoneCheck(phone, "labels-refunded");
+        return name;
+      } finally {
+        await phone.ctx.close();
+      }
+    }, { shot: false });
+  },
+
+  // Mixed orders: one Prep bag (R) and one restoration bag, one label each.
+  //  1. A show drop-off with Bronze and PSA Prep cards entered as an order (the form's card tier
+  //     "PSA Prep", order tier Bronze): the Prep cards are saved as Prep (before: Bronze) and priced
+  //     at Prep's price; "Print baggy label" bags CD-xxxx-B (2) + CD-xxxx-R (2) and prints 2 labels.
+  //  2. The order's tier changed to Gold: the Bronze cards move to a Gold bag, the Prep cards stay
+  //     Prep in CD-xxxx-R (before: they took Gold and joined the Gold bag); 2 labels again.
+  //  3. A prep order with a Bronze card added, still Awaiting Cards (as CD-2426): "Cards arrived?
+  //     Receive all and print": a Prep bag and a Bronze bag, 2 labels.
+  async "labels-prep-and-restoration"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    const w = await watchPrints(ctx);
+    const BRONZE = TIER_SETTINGS.find((x) => x.tier === "regular").price_cents;
+    const names = ["Test Mixed Bronze Card", "Test Mixed Prep Card 1", "Test Mixed Prep Card 2", "Test Mixed Order-Tier Card"];
+    let order = null;
+    await s.step("setup: a drop-off entered as an order (POST /api/admin/orders, order tier Bronze): a Bronze card, 2 PSA Prep cards, a card on the order's tier", async () => {
+      const r = await api(ctx, "POST", "/api/admin/orders", {
+        order_type: "dropoff", customer_name: "Test Customer Mixed", customer_email: "test.customer.mixed@example.com", send_confirmation: false,
+        restoration_tier: "regular",
+        cards: [{ card_name: names[0], tier: "regular" }, { card_name: names[1], tier: "prep" }, { card_name: names[2], tier: "prep" }, { card_name: names[3] }],
+      });
+      assert(r.status === 200 && r.body?.orderId, `create: HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+      order = { id: r.body.orderId, num: r.body.orderNumber };
+      return `${order.num} (${order.id})`;
+    }, { critical: true, shot: false });
+
+    await s.step("saved: the Prep cards as Prep (not the order's Bronze), the others Bronze; priced 2 x Bronze + 2 x Prep ($25)", async () => {
+      const t = await tables();
+      const cs = cardsOf(t, order.id).sort((a, b) => names.indexOf(a.card_name) - names.indexOf(b.card_name));
+      eq(cs.map((c) => [c.card_name, c.tier]), [[names[0], "regular"], [names[1], "prep"], [names[2], "prep"], [names[3], "regular"]], "cards' tiers");
+      const o = t.orders.find((x) => x.id === order.id);
+      eq([o.status, o.restoration_tier, o.total_cents], ["received", "regular", 2 * BRONZE + 2 * 2500], "status, order tier, total");
+      return `total $${(o.total_cents / 100).toFixed(2)}`;
+    }, { critical: true, shot: false });
+
+    const codes = () => [`${order.num}-B`, `${order.num}-R`];
+    await s.step("1440: the order page's \"Print baggy label\": one tap bags them in two bags, Bronze (2) and Prep (2); status unchanged, no email", async () => {
+      await goto(page, ROUTES.order(order.id));
+      const btn = LA_LATER.baggyLabel(page).first();
+      await btn.waitFor({ timeout: 60_000 });
+      const emailsBefore = (await dump()).emails.length;
+      const r = await tapPrepare(page, btn);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body.bags.map((b) => [b.code, b.tier, b.cardCount]), [[codes()[0], "regular", 2], [codes()[1], "prep", 2]], "bags in the answer (Bronze, then Prep)");
+      const t = await tables();
+      const bags = bagsOf(t, order.id);
+      eq(bags.map((b) => b.bag_code).sort(), [...codes()].sort(), "bags in the database");
+      const inBag = (code) => t.cards.filter((c) => c.bag_id === bags.find((b) => b.bag_code === code).id).map((c) => c.card_name).sort();
+      eq(inBag(codes()[0]), [names[0], names[3]].sort(), `${codes()[0]} cards`);
+      eq(inBag(codes()[1]), [names[1], names[2]].sort(), `${codes()[1]} cards`);
+      eq(t.orders.find((o) => o.id === order.id).status, "received", "status");
+      eq((await dump()).emails.length, emailsBefore, "emails");
+      return r.body.message;
+    }, { critical: true });
+
+    await s.step("1440: tap 2 prints two labels (PDF: one page per bag), each listing its own cards: BRONZE and PREP", async () => {
+      const out = await checkPrintOutput(ctx, await tapPrint(page, w), 2);
+      const json = await labelJson(ctx, ROUTES.orderLabel(order.id, "?format=json"));
+      eq(json.bags.map((b) => [b.bagCode, b.cardCount]), [[codes()[0], 2], [codes()[1], 2]], "labels");
+      assert(rfWords(json.bags[0].labels[0]).includes("BRONZE") && rfWords(json.bags[1].labels[0]).includes("PREP"), "tier words BRONZE / PREP");
+      assert(!json.bags.some((b) => rfWords(b.labels[0]).includes(RF_MARK)), "REFUNDED on a paid order's label");
+      return out;
+    });
+    await s.step("both bags are stamped printed", () => laStamped(order.id), { shot: false });
+
+    await s.step("the order's tier changed to Gold (PATCH, confirm the move): the 2 Bronze cards move to a Gold bag; the Prep cards stay Prep in their bag", async () => {
+      const url = `/api/admin/orders/${order.id}/tier`;
+      const ask = await api(ctx, "PATCH", url, { tier: "premium" });
+      eq([ask.status, ask.body?.moveNeeded], [409, true], `ask (${JSON.stringify(ask.body).slice(0, 200)})`);
+      eq(ask.body.plan.cards.map((c) => c.name).sort(), [names[0], names[3]].sort(), "the cards that would move (no Prep card)");
+      const r = await api(ctx, "PATCH", url, { tier: "premium", confirmMove: true });
+      eq(r.status, 200, `move (${JSON.stringify(r.body).slice(0, 200)})`);
+      const t = await tables();
+      const bag = (code) => bagsOf(t, order.id).find((b) => b.bag_code === code);
+      const gold = bag(`${order.num}-G`);
+      assert(gold, `no ${order.num}-G: ${bagsOf(t, order.id).map((b) => b.bag_code).join(", ")}`);
+      const cs = cardsOf(t, order.id);
+      eq(cs.filter((c) => c.card_name.includes("Prep")).map((c) => [c.tier, c.bag_id]), [["prep", bag(codes()[1]).id], ["prep", bag(codes()[1]).id]], "Prep cards: tier, bag");
+      eq(cs.filter((c) => !c.card_name.includes("Prep")).map((c) => c.bag_id), [gold.id, gold.id], "Bronze cards now in the Gold bag");
+      return bagsOf(t, order.id).map((b) => `${b.bag_code} (${t.cards.filter((c) => c.bag_id === b.id).length})`).join(", ");
+    }, { shot: false });
+
+    await s.step("Print baggy label again: two labels, Gold and Prep", async () => {
+      await goto(page, ROUTES.order(order.id));
+      const btn = LA_LATER.baggyLabel(page).first();
+      await btn.waitFor({ timeout: 60_000 });
+      await btn.click();
+      const out = await checkPrintOutput(ctx, await tapPrint(page, w), 2);
+      const json = await labelJson(ctx, ROUTES.orderLabel(order.id, "?format=json"));
+      eq(json.bags.map((b) => [b.bagCode, b.cardCount]), [[`${order.num}-G`, 2], [codes()[1], 2]], "labels");
+      return out;
+    });
+
+    let prep = null;
+    await s.step("setup: a prep order (order tier Prep) with a Bronze card added, still Awaiting Cards, paid (as CD-2426)", async () => {
+      await seedLabelsAny();
+      const t = await tables();
+      const base = t.orders.find((o) => o.id === LA.awaitingOrder);
+      const baseCard = t.cards.find((c) => c.id === LA.awaitingCards[0]);
+      prep = { id: crypto.randomUUID(), num: "CD-2630", cards: [crypto.randomUUID(), crypto.randomUUID()], email: "test.customer.prep@example.com" };
+      await insertRows("orders", [{ ...base, id: prep.id, order_number: prep.num, restoration_tier: "prep", customer_name: "Test Customer Prep", customer_email: prep.email }]);
+      await insertRows("cards", [
+        { ...baseCard, id: prep.cards[0], order_id: prep.id, card_name: "Test Prep-Order Prep Card", tier: "prep", service_price_cents: 2500 },
+        { ...baseCard, id: prep.cards[1], order_id: prep.id, card_name: "Test Prep-Order Bronze Card", tier: "regular", service_price_cents: 7500, created_at: new Date(Date.parse(baseCard.created_at) + 86400e3).toISOString() },
+      ]);
+      return prep.num;
+    }, { critical: true, shot: false });
+
+    await s.step("its order page: \"Cards arrived? Receive all and print\": a Prep bag and a Bronze bag (CD-2630-R, CD-2630-B), then 2 labels", async () => {
+      await goto(page, ROUTES.order(prep.id));
+      const btn = LA_LATER.baggyLabel(page).first();
+      await btn.waitFor({ timeout: 60_000 });
+      const r = await tapReceiveAll(page, btn);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body.bags.map((b) => [b.code, b.cardCount]), [["CD-2630-B", 1], ["CD-2630-R", 1]], "bags in the answer");
+      eq((await tables()).orders.find((o) => o.id === prep.id).status, "received", "status (the Receive button's)");
+      const out = await checkPrintOutput(ctx, await tapPrint(page, w), 2);
+      return `${r.body.message} | ${out}`;
+    });
+
+    await s.step("390: the mixed order's page fits (no sideways scroll)", async () => {
+      const msg = await phoneShot(browser, appUrl, ROUTES.order(order.id), "labels-prep-and-restoration");
+      assert(!msg, msg);
+      return "fits";
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, RF_SCENARIOS);
 
 // Setup helpers for scripts that reuse a running harness (screenshots of a page in a given state)
 export { deskReceive, bulkSlots, assignOk, cardIdOf, scanType, typeCode, PLAIN, PLAIN_NOTES };

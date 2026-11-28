@@ -5,7 +5,8 @@ import { PREVIEW_MESSAGE, PREVIEW_MODE } from "@/lib/preview";
 import { setOrderStatus } from "@/lib/order-status";
 import { tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { chunks, loadOrdersContext, type OrdersContext } from "@/lib/intake/tracking/context";
-import { cardOutPhrase } from "@/lib/intake/tracking/bag-home";
+import { cardOutPhrase, isBackInBag } from "@/lib/intake/tracking/bag-home";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { buildShipCheck, TRACK_BAG_COLUMNS, type TrackBagRow } from "@/lib/intake/tracking/summaries";
 import type { ShipCheckResponse } from "@/lib/intake/tracking/types";
 import {
@@ -14,9 +15,9 @@ import {
 } from "@/lib/intake/shipping/bag-label";
 import { sendReturnShippedEmail } from "@/lib/intake/shipping/shipped-email";
 import {
-  appendNote, bagInsuranceFloorCents, cardList, CLAIM_STALE_MS, everyBagDelivered, everyBagShipped, LABEL_SHIPMENT_STATUSES, labelHistory,
-  latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, orderStatusBlock, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, replaceStatusBlock,
-  SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView,
+  appendNote, bagInsuranceFloorCents, bagLabelStatusBlock, cardList, CLAIM_STALE_MS, everyBagDelivered, everyBagShipped, LABEL_SHIPMENT_STATUSES, labelHistory,
+  latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, returningBags,
+  SENT_SHIPMENT_STATUSES, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView,
   type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderReturnShipping, type PackingNext,
   type PackingResponse, type ReplaceReason,
   isMissingShipmentsTable,
@@ -93,7 +94,17 @@ type BagContext = {
   bags: TrackBagRow[];
   shipments: BagShipmentRow[];
   shipmentsReady: boolean;
+  /**
+   * The order is refunded (payment, or every card: isRefundedOrder): its
+   * cards still go back, as they are, so its bags may get labels even when it
+   * is cancelled (bagLabelStatusBlock, shipCheckBlock's refundedOrder).
+   */
+  refundedOrder: boolean;
 };
+
+/** Whether the order is refunded, from its row (payment_status) and every card of it. */
+const refundedOrderOf = (order: { id: string; payment_status?: string | null }, ctx: OrdersContext) =>
+  isRefundedOrder(order, ctx.cards.filter((x) => x.order_id === order.id));
 
 /**
  * Every BAG shipment of some orders (paged), and whether the table exists.
@@ -231,6 +242,7 @@ async function loadBagContext(admin: SupabaseClient, bagId: string): Promise<Bag
     bags: [...ctx.bags.values()].filter((b) => b.order_id === orderId),
     shipments: shipments.rows,
     shipmentsReady: shipments.ready,
+    refundedOrder: refundedOrderOf(orderRes.data as OrderRow & { payment_status?: string | null }, ctx),
   };
 }
 
@@ -253,8 +265,17 @@ function bagCheck(c: BagContext): ShipCheckResponse {
   return buildShipCheck({ scope: "bag", order, bags: [c.bag], cards: c.ctx.cards.filter((x) => x.bag_id === c.bag.id), ctx: c.ctx });
 }
 
-/** Why the ship check stops the label (plain sentences), or null when it is ready. */
-export function shipCheckBlock(check: ShipCheckResponse): string | null {
+/**
+ * Why the ship check stops the label (plain sentences), or null when it is
+ * ready. `refundedOrder`: a refunded order's cards go back as they are (done
+ * or not, refunded ones too): each only has to be back in the bag.
+ */
+export function shipCheckBlock(check: ShipCheckResponse, opts: { refundedOrder?: boolean } = {}): string | null {
+  if (opts.refundedOrder) {
+    if (check.cards.length === 0) return "This bag has no cards: there is nothing to ship.";
+    const out = check.cards.filter((c) => !isBackInBag(c.location));
+    return out.length ? outOfBagText(out) : null;
+  }
   if (check.ready) return null;
   const live = check.cards.filter((c) => c.status !== "refunded");
   if (live.length === 0) return "Every card in this bag was refunded: there is nothing to ship.";
@@ -262,14 +283,18 @@ export function shipCheckBlock(check: ShipCheckResponse): string | null {
   const notDone = live.filter((c) => c.status === "not_done");
   const inSlot = live.filter((c) => c.status === "in_slot");
   if (notDone.length) parts.push(`${notDone.length === 1 ? "1 card isn't" : `${notDone.length} cards aren't`} marked done yet (${cardList(notDone.map((c) => c.name ?? c.code ?? "a card"), 3)}).`);
-  if (inSlot.length) {
-    // Done but not back in the bag (isBackInBag): holders only "still in a holder (CLAMP 01)", else
-    // "still out of the bag (on DESK, on the Done shelf)"
-    const holders = inSlot.every((c) => c.location?.kind === "station");
-    const where = [...new Set(inSlot.map((c) => (c.location ? (holders ? c.location.name : cardOutPhrase(c.location)) : null)).filter(Boolean) as string[])];
-    parts.push(`${inSlot.length === 1 ? "1 card is" : `${inSlot.length} cards are`} still ${holders ? "in a holder" : "out of the bag"}${where.length ? ` (${cardList(where, 3)})` : ""}.`);
-  }
+  if (inSlot.length) parts.push(outOfBagText(inSlot));
   return parts.join(" ") || "The ship check isn't passing yet.";
+}
+
+/**
+ * Cards not back in the bag (isBackInBag): holders only "still in a holder
+ * (CLAMP 01)", else "still out of the bag (on DESK, on the Done shelf)".
+ */
+function outOfBagText(cards: ShipCheckResponse["cards"]): string {
+  const holders = cards.every((c) => c.location?.kind === "station");
+  const where = [...new Set(cards.map((c) => (c.location ? (holders ? c.location.name : cardOutPhrase(c.location)) : null)).filter(Boolean) as string[])];
+  return `${cards.length === 1 ? "1 card is" : `${cards.length} cards are`} still ${holders ? "in a holder" : "out of the bag"}${where.length ? ` (${cardList(where, 3)})` : ""}.`;
 }
 
 /** The route's words, plus why for a drop-off (the customer usually picks it up). */
@@ -385,8 +410,12 @@ function customsCardsFor(valueCards: readonly ValueCard[], bagId: string, bagIsW
   return cards.map((c) => ({ card_name: c.card_name ?? "", estimated_value_cents: c.estimated_value_cents ?? null }));
 }
 
-/** One bag with live cards and no live card outside a bag: the bag ships the whole order. */
+/**
+ * One bag with live cards and no live card outside a bag: the bag ships the
+ * whole order. A refunded order: one bag with cards, and no card outside a bag.
+ */
 function bagIsWholeOrder(c: BagContext): boolean {
+  if (c.refundedOrder) return returningBags(c.bags, c.ctx.cards, true).length <= 1 && !c.ctx.cards.some((x) => !x.bag_id);
   const { bags, looseCards } = liveBags(c.bags, c.ctx.cards);
   return bags.length <= 1 && looseCards.length === 0;
 }
@@ -487,7 +516,8 @@ function bagState(c: BagContext, now: Date) {
   const failed = !live ? [...c.shipments].reverse().find((s) => s.bag_id === c.bag.id && s.status === "failed") ?? null : null;
   const orderLabel = live ? null : wholeOrderLabel(c.order, c.shipments);
   const addr = returnAddress(c.order);
-  const statusBlock = pendingReplacement(c.shipments, c.bag.id) ? replaceStatusBlock(c.order.status) : orderStatusBlock(c.order.status);
+  const statusBlock = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: !!pendingReplacement(c.shipments, c.bag.id) });
+  const checkBlock = shipCheckBlock(check, { refundedOrder: c.refundedOrder });
 
   let next: PackingNext = "blocked";
   let blocked: string | null = null;
@@ -501,10 +531,11 @@ function bagState(c: BagContext, now: Date) {
   } else if (!c.shipmentsReady) blocked = SHIPMENTS_MIGRATION_ERROR.replace(" Nothing was bought.", "");
   else if (orderLabel) blocked = ORDER_LABEL_ERROR;
   else if (statusBlock) blocked = statusBlock;
-  else if (!check.ready) blocked = shipCheckBlock(check);
+  else if (checkBlock) blocked = checkBlock;
   else if (!addr?.street1) blocked = noAddress(c.order);
   else next = "buy";
-  const canReplace = !!live && REPLACEABLE_SHIPMENT_STATUSES.includes(live.status) && !replaceStatusBlock(c.order.status);
+  const canReplace = !!live && REPLACEABLE_SHIPMENT_STATUSES.includes(live.status)
+    && !bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true });
   return { check, live, failed, orderLabel, addr, next, blocked, canBuy: next === "buy", canReplace };
 }
 
@@ -529,13 +560,15 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
   if (!order) throw new Error("Order not found");
   const bags = [...ctx.bags.values()].filter((b) => b.order_id === orderId);
   const names = (tier: string) => tierDisplayName(tier, ctx.tierNames);
-  const { bags: live } = liveBags(bags, ctx.cards);
+  // A refunded order's bags go back too, refunded cards and all ("Refunded order" on the row)
+  const refundedOrder = refundedOrderOf(order as OrderRow & { payment_status?: string | null }, ctx);
+  const live = returningBags(bags, ctx.cards, refundedOrder);
   const rows: OrderBagLabel[] = live
     .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.batch - b.batch || a.bag_code.localeCompare(b.bag_code))
     .map((bag) => {
-      const c: BagContext = { bag, order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready };
+      const c: BagContext = { bag, order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready, refundedOrder };
       const st = bagState(c, now);
-      const own = ctx.cards.filter((x) => x.bag_id === bag.id && x.status !== "refunded");
+      const own = ctx.cards.filter((x) => x.bag_id === bag.id && (refundedOrder || x.status !== "refunded"));
       return {
         bagId: bag.id, bagCode: bag.bag_code, tier: bag.tier, tierName: names(bag.tier),
         cardCount: own.length, doneCount: own.filter((x) => !!x.completed).length,
@@ -543,6 +576,7 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
         next: st.next, blocked: st.blocked, canReplace: st.canReplace,
         hadLabel: shipments.rows.some((x) => x.bag_id === bag.id && (LIVE_SHIPMENT_STATUSES.includes(x.status) || x.status === "replaced")),
         unsavedLabel: st.live?.status === "claimed" ? boughtOnClaim(st.live)?.labelUrl ?? null : null,
+        refundedOrder,
       };
     });
 
@@ -608,13 +642,14 @@ export async function loadPacking(
     shipment: live ? shipmentView(live) : null,
     lastFailure: failed ? { at: failed.claimed_at, error: failed.error ?? "The purchase failed." } : null,
     orderLabel,
-    packages: packageSummaries(ctx.bags, ctx.ctx.cards, ctx.shipments, tierNamer(ctx)),
+    packages: packageSummaries(ctx.bags, ctx.ctx.cards, ctx.shipments, tierNamer(ctx), ctx.refundedOrder),
     shipmentsReady: ctx.shipmentsReady,
     canBuy,
     canReplace,
     history: labelHistory(bagRows, (id) => (id === ctx.bag.id ? { code: ctx.bag.bag_code, tierName: names(ctx.bag.tier) } : null)),
     blocked,
     next,
+    ...(ctx.refundedOrder ? { refundedOrder: true as const } : {}),
     ...(live?.status === "claimed" && boughtOnClaim(live) ? { unsavedLabel: { labelUrl: boughtOnClaim(live)!.labelUrl } } : {}),
     ...(notice ? { notice } : {}),
   };
@@ -833,8 +868,8 @@ export async function buyBagLabel(
   if (input.replace) {
     const current = liveShipmentOf(c.shipments, c.bag.id);
     if (current && current.id === input.replace.shipmentId && REPLACEABLE_SHIPMENT_STATUSES.includes(current.status)) {
-      const block = replaceStatusBlock(c.order.status) ?? (wholeOrderLabel(c.order, c.shipments) ? ORDER_LABEL_ERROR : null)
-        ?? shipCheckBlock(bagCheck(c)) ?? (returnAddress(c.order)?.street1 ? null : noAddress(c.order));
+      const block = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true }) ?? (wholeOrderLabel(c.order, c.shipments) ? ORDER_LABEL_ERROR : null)
+        ?? shipCheckBlock(bagCheck(c), { refundedOrder: c.refundedOrder }) ?? (returnAddress(c.order)?.street1 ? null : noAddress(c.order));
       if (block) return refuse(409, block);
       const done = await replaceShipment(admin, c, current, { by: input.by, reason: input.replace.reason, note: input.replace.note, now });
       if (!done.ok) return refuse(done.status, done.error);
@@ -891,10 +926,10 @@ export async function buyBagLabel(
 
   const orderLabel = wholeOrderLabel(order, ctx.shipments);
   if (orderLabel) return refuse(409, ORDER_LABEL_ERROR, { orderLabel });
-  const statusBlock = orderStatusBlock(order.status);
+  const statusBlock = bagLabelStatusBlock(order.status, { refundedOrder: ctx.refundedOrder });
   if (statusBlock) return refuse(409, statusBlock);
   const check = bagCheck(ctx);
-  const block = shipCheckBlock(check);
+  const block = shipCheckBlock(check, { refundedOrder: ctx.refundedOrder });
   if (block) return refuse(409, block, { check });
   if (!returnAddress(order)?.street1) return refuse(400, noAddress(order));
 
@@ -962,8 +997,9 @@ export async function buyBagLabel(
     await fail(msg);
     return refuse(500, msg);
   }
-  const liveCount = liveBags(ctx.bags, ctx.ctx.cards).bags.length;
-  const liveValueCards = valueCards.filter((x) => x.status !== "refunded");
+  // A refunded order's cards all go back (refunded ones too): they are what is in its packages
+  const liveCount = returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder).length;
+  const liveValueCards = valueCards.filter((x) => ctx.refundedOrder || x.status !== "refunded");
   const bagValueCards = liveValueCards.filter((x) => x.bag_id === bag.id);
   const wholeOrder = bagIsWholeOrder(ctx);
   const customsCards = async () => customsCardsFor(valueCards, bag.id, wholeOrder);
@@ -1035,7 +1071,7 @@ export async function markBagShipped(
   if (!c.shipmentsReady) return refuse(500, SHIPMENTS_MIGRATION_ERROR.replace("Nothing was bought.", "Nothing was changed."), { shipmentsReady: false });
   const ctx = c;
   const { bag, order } = ctx;
-  const packages = (rows: readonly BagShipmentRow[]) => packageSummaries(ctx.bags, ctx.ctx.cards, rows, tierNamer(ctx));
+  const packages = (rows: readonly BagShipmentRow[]) => packageSummaries(ctx.bags, ctx.ctx.cards, rows, tierNamer(ctx), ctx.refundedOrder);
 
   const live = liveShipmentOf(ctx.shipments, bag.id);
   if (!live) return refuse(409, "Buy this bag's return label first.");
@@ -1085,10 +1121,13 @@ export async function markBagShipped(
     ? fresh.rows.map((s) => (s.id === won1.id && s.status === "purchased" ? won1 : s))
     : ctx.shipments.map((s) => (s.id === won1.id ? won1 : s));
 
-  const { bags: liveBagList } = liveBags(ctx.bags, ctx.ctx.cards);
+  // A refunded order: its bags with cards, refunded ones too (its status moves only as shipBackIfDone allows: a cancelled one stays cancelled)
+  const liveBagList = returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder);
   const multi = liveBagList.length > 1;
-  const allShipped = everyBagShipped(ctx.bags, ctx.ctx.cards, shipments);
-  const bagCards = ctx.ctx.cards.filter((x) => x.bag_id === bag.id && x.status !== "refunded");
+  const allShipped = ctx.refundedOrder
+    ? liveBagList.every((b) => shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)))
+    : everyBagShipped(ctx.bags, ctx.ctx.cards, shipments);
+  const bagCards = ctx.ctx.cards.filter((x) => x.bag_id === bag.id && (ctx.refundedOrder || x.status !== "refunded"));
   const names = cardList(bagCards.map((x) => x.card_name ?? "").filter(Boolean));
   const tracking = shipment.tracking_number;
 

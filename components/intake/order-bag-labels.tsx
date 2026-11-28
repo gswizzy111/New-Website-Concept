@@ -21,7 +21,9 @@ import { REPLACE_NOTE_MAX, REPLACE_REASONS, type OrderBagLabel, type ReplaceReas
  * /api/admin/intake/bags/<id>/ship-label and /shipped): "Buy return label for
  * this bag", then Print label and Mark shipped; once it has a label, "Buy
  * another return label" (the package came back, was lost) asks why first.
- * Every answer is shown as the API words it; then the page reloads.
+ * Every answer is shown as the API words it; then the page reloads. A
+ * refunded order's bags are listed too (its cards still go back to the
+ * customer), each row saying "Refunded order".
  */
 
 const TONE: Record<PackageTone, string> = {
@@ -150,7 +152,9 @@ function BagRow({ row, customerEmail, paidService }: { row: OrderBagLabel; custo
           <span className="font-mono text-xs font-black">{row.bagCode}</span>
         </h3>
         <span className="text-xs text-muted-foreground">{row.cardCount === 1 ? "1 card" : `${row.cardCount} cards`}</span>
-        <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${TONE[status.tone]}`}>{status.text}</span>
+        {/* A refunded order's cards still go back to the customer, done or not: no "N of M done" before its label */}
+        {(!row.refundedOrder || s) && <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${TONE[status.tone]}`}>{status.text}</span>}
+        {row.refundedOrder && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-800">Refunded order</span>}
       </div>
       {s && (s.trackingNumber || facts) && (
         <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">

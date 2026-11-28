@@ -24,6 +24,7 @@ node tests/intake/e2e/scenarios.mjs --only 'bag-open-*'   # what a bag / order Q
 node tests/intake/e2e/scenarios.mjs --only 'labels-any-*'   # "Print labels" for any order (prepare-labels, one tap)
 node tests/intake/e2e/scenarios.mjs --only 'done-*'   # a finished card: back in its bag, Open bags box A-Z, Ready to ship, order auto-complete
 node tests/intake/e2e/scenarios.mjs --only 'pack-*'   # packing one bag (fake Shippo): buy, print, Mark shipped; split orders; pack-from-scan: "Pack and ship this bag" from the scan landing and the Bags board, "Shipped · <tracking>"; pack-order-page: the order page's row per bag (buy, Mark shipped, "Buy another return label", the label history); pack-another-whole: another whole-order label
+node tests/intake/e2e/inbound-labels.mjs    # "Buy another label to send cards in" (order page, Receiving; no real Shippo)
 node tests/intake/harness/start.mjs         # just start mock + app and keep them up (Ctrl+C stops both)
 ```
 

@@ -14,7 +14,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addBusinessDays } from "@/lib/intake/business-days";
 import { bagOrderCode, removedBagNote, removedBagPath } from "@/lib/intake/codes";
 import {
-  dueWords, labelLockText, moveNeededText, orderClosedText, orderScope, planRetier, retierEventText,
+  dueWords, followingTiers, labelLockText, moveNeededText, orderClosedText, orderScope, planRetier, retierEventText,
   type RetierBag, type RetierCard, type RetierOrder, type RetierPlace,
 } from "@/lib/intake/retier-plan";
 import { changeCardTier, changeOrderTier, movedAwayBagCodes, tierChangeResponse, type TierChangeResult } from "@/lib/intake/retier";
@@ -46,9 +46,18 @@ const plan = (over: Partial<Parameters<typeof planRetier>[0]>) => planRetier({
 
 test("orderScope: who has the order's new tier after the change", () => {
   const cards = [c("c1"), c("c2", { tier: "premium" }), c("c3", { tier: "ultra_premium" }), c("c4", { tier: "prep_standard" }), c("c5", { tier: " " }), c("c6", { tier: "elite" })];
-  assert.deepEqual(orderScope(cards, "premium", "elite"), ["c1", "c2", "c4", "c5", "c6"], "no tier, the old order tier, prep and own Diamond");
+  // A restoration order's prep card keeps prep (its own Prep bag: owner, Nov 28 2026, "when orders have preps and
+  // restorations it prints two labels for the baggys"); before, every prep card took the order's new tier
+  assert.deepEqual(orderScope(cards, "premium", "elite"), ["c1", "c2", "c5", "c6"], "no tier, the old order tier and own Diamond; prep stays prep");
   assert.deepEqual(orderScope(cards, "premium", "premium"), ["c1", "c2", "c5"], "no change: the cards that are Gold now (prep stays prep)");
-  assert.deepEqual(orderScope(cards, null, "ultra_premium"), ["c1", "c3", "c4", "c5"]);
+  assert.deepEqual(orderScope(cards, null, "ultra_premium"), ["c1", "c3", "c5"], "an order with no tier: its prep card stays prep");
+  // A prep order turned restoration: its prep cards follow, under either name of prep
+  const prepOrder = [c("p1"), c("p2", { tier: "prep" }), c("p3", { tier: "prep_standard" }), c("p4", { tier: "regular" })];
+  assert.deepEqual(orderScope(prepOrder, "prep", "premium"), ["p1", "p2", "p3"]);
+  assert.deepEqual(orderScope(prepOrder, "prep_standard", "premium"), ["p1", "p2", "p3"]);
+  assert.deepEqual(followingTiers("prep"), ["prep", "prep_standard"]);
+  assert.deepEqual(followingTiers("prep_standard"), ["prep_standard", "prep"]);
+  assert.deepEqual([followingTiers("premium"), followingTiers(null)], [["premium"], []]);
 });
 
 test("nothing to move: unbagged cards, or a bag of the new tier already", () => {
@@ -530,7 +539,7 @@ test("service: an order's tier moves its following bagged cards into one bag; ot
   assert.deepEqual(r.moves?.map((m) => [m.to.bagCode, m.to.isNew, m.from, m.reprint]), [["CD-9200-G", true, [{ bagId: BAG.op, bagCode: "CD-9200-P", removed: true }], [g.id]]]);
   assert.equal(table("orders").find((o) => o.id === O2)!.restoration_tier, "premium");
   assert.deepEqual([cardRow(CARD.e).bag_id, cardRow(CARD.f).bag_id, cardRow(CARD.s).bag_id], [g.id, g.id, BAG.os], "Silver keeps its own tier and bag");
-  assert.deepEqual([cardRow(CARD.s).tier, cardRow(CARD.h).tier, cardRow(CARD.e).tier], ["expedited", "premium", null], "prep follows the order, as before");
+  assert.deepEqual([cardRow(CARD.s).tier, cardRow(CARD.h).tier, cardRow(CARD.e).tier], ["expedited", "prep", null], "a restoration order's prep card keeps prep (its own Prep bag)");
   assert.equal(bagByCode("CD-9200-S")!.label_printed_at, PRINTED, "an untouched bag keeps its label");
   assert.deepEqual(tierEvents().map((e) => e.description), [
     "Tier changed from Platinum to Gold by gavin; 2 cards moved from bag CD-9200-P to CD-9200-G (new, due Tue Dec 15); bag CD-9200-P was left empty and removed",

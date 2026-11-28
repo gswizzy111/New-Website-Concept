@@ -10,7 +10,7 @@ import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
 import {
   buyOutcome, cardsText, checkMark, checkSummary, defaultRate, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
-  packState, rateText, readError, serviceName, shipOutcome, splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText,
+  packState, rateText, readError, refundedCheckSummary, serviceName, shipOutcome, splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText,
   type CheckTone, type PackExtras, type PackFix, type PackState, type PackageTone,
 } from "@/lib/intake/packing-view";
 import type { BagShipment, PackingResponse, ShipRate } from "@/lib/intake/shipping/types";
@@ -56,7 +56,8 @@ function Spinner() {
 // ─── Top: who and where ─────────────────────────────────────────────────
 
 function Person({ packing, extras }: { packing: PackingResponse; extras: PackExtras }) {
-  const live = splitCheck(packing.check.cards).live.length;
+  // A refunded order's cards all go back, refunded ones too
+  const live = packing.refundedOrder ? packing.check.cards.length : splitCheck(packing.check.cards).live.length;
   const multi = packing.packages.length > 1;
   const at = packing.packages.findIndex((p) => p.bagId === packing.bag.id);
   return (
@@ -69,6 +70,7 @@ function Person({ packing, extras }: { packing: PackingResponse; extras: PackExt
         <span className="break-all">{packing.order.orderNumber}</span>
         <TierBadge tier={packing.bag.tier} name={packing.bag.tierName} />
         <span className="font-mono text-base font-black break-all">{packing.bag.code}</span>
+        {packing.refundedOrder && <span className="rounded-full bg-red-100 px-2.5 py-0.5 text-sm font-bold text-red-800">Refunded order</span>}
       </p>
       <p className="mt-1 font-heading text-2xl font-black text-foreground">{cardsText(live)}</p>
 
@@ -156,13 +158,17 @@ function CheckRow({ card, extras }: { card: ShipCheckCard; extras: PackExtras })
 }
 
 function TheCheck({ packing, extras }: { packing: PackingResponse; extras: PackExtras }) {
-  const { live, refunded } = splitCheck(packing.check.cards);
-  const allOk = live.length > 0 && live.every((c) => c.status === "ok");
+  // A refunded order: every card goes back in the package as it is, refunded ones too
+  const split = splitCheck(packing.check.cards);
+  const { live, refunded } = packing.refundedOrder ? { live: packing.check.cards, refunded: [] } : split;
+  const summary = packing.refundedOrder
+    ? refundedCheckSummary(packing.check)
+    : { ok: live.length > 0 && live.every((c) => c.status === "ok"), text: checkSummary(packing.check) };
   return (
     <section aria-labelledby="pack-check" className={`${panel} lg:col-start-1 lg:row-start-2`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h2 id="pack-check" className="font-heading text-xl font-black text-foreground">Match the cards in the bag</h2>
-        <p className={`text-sm font-black ${allOk ? "text-green-700" : "text-red-700"}`}>{checkSummary(packing.check)}</p>
+        <p className={`text-sm font-black ${summary.ok ? "text-green-700" : "text-red-700"}`}>{summary.text}</p>
       </div>
       {live.length > 0 ? (
         <ul aria-label="Cards in this package" className="mt-2 flex flex-col divide-y divide-border">
