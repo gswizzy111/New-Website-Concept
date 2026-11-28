@@ -45,7 +45,7 @@ export async function loadOpen(admin: SupabaseClient, raw: string): Promise<Open
     const [ctx, extras, notes, shipments] = await Promise.all([
       loadOrdersContext(admin, [orderId]),
       fetchAll<ExtraRow>((from, to) => admin.from("cards").select(EXTRA_CARD_COLUMNS).eq("order_id", orderId).order("id").range(from, to)),
-      admin.from("orders").select("id, customer_notes").eq("id", orderId).maybeSingle(),
+      admin.from("orders").select("id, customer_notes, payment_status").eq("id", orderId).maybeSingle(),
       // Each bag's live label (never throws: none before the bag_shipments migration)
       loadBagShipStates(admin, { orderId }),
     ]);
@@ -71,7 +71,10 @@ export async function loadOpen(admin: SupabaseClient, raw: string): Promise<Open
         kind: found.kind,
         code: found.code,
         bagId: found.kind === "bag" ? found.id : null,
-        order: { id: order.id, orderNumber: order.order_number, customer: order.customer_name, customerNotes, status: order.status },
+        order: {
+          id: order.id, orderNumber: order.order_number, customer: order.customer_name, customerNotes, status: order.status,
+          paymentStatus: (notes.data?.payment_status as string | null | undefined) ?? null,
+        },
         bags,
         cards,
       },

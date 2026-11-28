@@ -11,6 +11,7 @@ import { isOurCardPhoto } from "@/lib/intake/photos";
 import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 import { getPrepCardCents } from "@/lib/show-dropoff-services";
+import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
 
 const TIER_IDS = ["regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"] as const;
 /**
@@ -456,8 +457,14 @@ export async function POST(request: Request) {
           </div>
         </div>`;
 
+    // The packing slip to put in the package: attached, with its link (lib/packing-slip; never stops the email)
+    const slip = await packingSlipForEmail(admin, { id: order.id, orderNumber: String(order.order_number) });
+
     try {
-      const { error: sendError } = await resend.emails.send({
+      const { error: sendError } = await sendWithSlip(async (payload) => {
+        const { error } = await resend.emails.send(payload);
+        return error ? error.message || "Resend refused the email" : null;
+      }, {
         from: fromEmail,
         to: d.customer_email,
         subject: `Order Confirmed — ${businessName} #${order.order_number}`,
@@ -472,6 +479,7 @@ export async function POST(request: Request) {
               <p style="margin:0 0 20px;font-size:22px;font-weight:900;color:#111">#${order.order_number}</p>
               <p style="margin:0 0 20px;font-size:15px;color:#333;line-height:1.6">Hi ${firstName}! 👋 Thank you for your order. Here's what to do next to get your cards to us.</p>
               ${shippingSection}
+              ${slip.html}
               ${accountInviteHtml(d.customer_email)}
               <div style="text-align:center;margin:24px 0">
                 <a href="${trackingUrl}" style="display:inline-block;background:#111;color:#fff;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">View Your Order Status →</a>
@@ -482,8 +490,9 @@ export async function POST(request: Request) {
             </div>
           </div>
         `,
-      });
-      if (sendError) await noteEmailFailed(sendError.message);
+        ...(slip.attachment ? { attachments: [slip.attachment] } : {}),
+      }, slip);
+      if (sendError) await noteEmailFailed(sendError);
     } catch (err) {
       await noteEmailFailed(err instanceof Error ? err.message : String(err));
     }

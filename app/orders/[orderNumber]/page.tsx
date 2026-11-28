@@ -14,13 +14,17 @@ import { ReportProblem } from "@/components/orders/report-problem";
 import { FileDown } from "lucide-react";
 import { trackingCarrier, trackingLink } from "@/lib/tracking-carrier";
 import { hasUnappliedUpgrade } from "@/lib/pending-upgrade";
-import { Download } from "lucide-react";
+import { Download, Printer } from "lucide-react";
 import { Eyebrow, PAGE_TITLE, PANEL, PANEL_TITLE, PORTAL_LINK, PortalHeader, StatusPill, StatusTrack, TrackingPanel } from "@/components/account/portal";
 import { cta } from "@/components/brand";
 import { labelHref } from "@/lib/label-link";
 import { replyToAddress } from "@/lib/resend";
 import { loadReturnPackages } from "@/lib/intake/shipping/return-packages";
 import { repaidCentsFromEvents } from "@/lib/order-repay";
+import { packingSlipPath } from "@/lib/packing-slip/token";
+import { SLIP_BUTTON_TEXT, SLIP_EMAIL_LINE } from "@/lib/packing-slip/email-html";
+import { slipQrData } from "@/lib/packing-slip/layout";
+import { qrMatrix, qrPath } from "@/lib/intake/labels/qr";
 
 // "Questions? Email us at …", as on thecarddoc1.com (CONTACT_EMAIL, else the business email)
 const QUESTIONS_EMAIL = process.env.CONTACT_EMAIL?.trim() || process.env.BUSINESS_SHIPPING_EMAIL?.trim() || replyToAddress;
@@ -52,6 +56,49 @@ function EmailMismatch() {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The packing slip while the cards are on their way (lib/packing-slip): the
+ * order's QR (what we scan when the package arrives) and the signed link to
+ * print the slip, letter or 4 x 6.
+ */
+function PackingSlipPanel({ orderNumber }: { orderNumber: string }) {
+  const letter = packingSlipPath(orderNumber);
+  if (!letter) return null;
+  const small = packingSlipPath(orderNumber, { size: "4x6" });
+  const data = slipQrData(orderNumber);
+  const m = data ? qrMatrix(data) : null;
+  return (
+    <section aria-labelledby="packing-slip-h" className={PANEL}>
+      <h2 id="packing-slip-h" className={`${PANEL_TITLE} mb-3`}>Your Packing Slip</h2>
+      <p className="mb-5 text-[15px] text-ink-soft">{SLIP_EMAIL_LINE}</p>
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+        {m && (
+          <svg
+            viewBox={`-2 -2 ${m.size + 4} ${m.size + 4}`}
+            role="img"
+            aria-label={`QR code for order ${orderNumber}`}
+            shapeRendering="crispEdges"
+            className="size-36 shrink-0 rounded-[12px] bg-white text-ink shadow-[0_0_0_1px_var(--line)]"
+          >
+            <path d={qrPath(m)} fill="currentColor" />
+          </svg>
+        )}
+        <div className="flex flex-col items-start gap-2">
+          <a href={letter} target="_blank" rel="noopener noreferrer" className={cta({ tone: "ink", size: "md" })}>
+            <Printer aria-hidden className="size-4" strokeWidth={2.25} />
+            {SLIP_BUTTON_TEXT}
+          </a>
+          {small && (
+            <a href={small} target="_blank" rel="noopener noreferrer" className={`${PORTAL_LINK} inline-flex min-h-11 items-center text-sm`}>
+              Printing on a 4 × 6 label? Use this size
+            </a>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -488,6 +535,9 @@ export default async function OrderDetailPage({
           </a>
         </div>
       )}
+
+      {/* The packing slip to put in the package, while we wait for the cards */}
+      {order.status === "awaiting_cards" && <PackingSlipPanel orderNumber={String(order.order_number)} />}
 
       {/* Restoration photos & notes */}
       {(order.restoration_photos?.length > 0 || order.completion_notes) && (

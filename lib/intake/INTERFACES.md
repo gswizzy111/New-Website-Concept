@@ -1445,6 +1445,74 @@ stay; no customer email, no order status change, no tier slot counting.
   card left in the wrong bag, return labels); e2e `retier-card`,
   `retier-new-bag`, `retier-order`.
 
+## Packing slip (the customer's QR, lib/packing-slip)
+
+Owner, Nov 28 2026: "when people order, they get an email telling them to
+ship it out ... but also add that they should print out a QR code which when
+we scan it on the scanning page, it brings up our page which marks it as
+[received] and also gives us the button to print out the label".
+
+- **The slip** (`layout.ts`, pure; drawn by `server.ts` `packingSlipPdf`
+  through the bag labels' engine `renderLabelPdf(pages, { actualSize: false })`):
+  one page, letter (612 x 792) or `4x6` (288 x 432): the shop's name, a black
+  band "Put this slip inside your package", the order number huge, the
+  customer's name and card count, the QR (3 in on letter, 2 in on 4x6) of
+  `slipQrData(order)` = `qrUrl(order number)` (`HTTPS://<SITE>/Q/CD-2549`, what
+  `/q` and the Scan page already read; none for an old numeric order number),
+  "We scan this when your package arrives", then "Cards on this order (N)":
+  `slipLines` (same name and tier once, "× 2", the card's tier else the
+  order's, refunded cards left out), "+ N more cards on this order" when they
+  don't fit (never a second page). `planPackingSlip` also answers the ink boxes
+  (tests check nothing overlaps or leaves the page).
+- **The link** (`token.ts`, server only): `GET /api/orders/<order number>/packing-slip?token=<t>[&size=4x6]`
+  (`app/api/orders/[orderNumber]/packing-slip/route.ts`, public). `t` =
+  HMAC-SHA256(`PACKING_SLIP_SECRET` else `SUPABASE_SERVICE_ROLE_KEY`,
+  `packing-slip:v1:<ORDER NUMBER>`), 32 base64url characters, checked in
+  constant time BEFORE any read: no token, a wrong one, another order's, or an
+  unknown order are the same 404. `no-store`, `noindex`, `no-referrer`.
+  `packingSlipPath` / `packingSlipUrl` (siteUrl) make it.
+- **Emails** (`server.ts` `packingSlipForEmail(admin, { id?, orderNumber })`
+  -> `{ html, htmlWithout, attachment }`, never throws; `email-html.ts`
+  `slipEmailBlock`: "Print this and put it inside your package so we can check
+  your cards in fast." and a "Print your packing slip" button):
+  `sendWithSlip(send, payload, slip)` sends with `packing-slip-<order>.pdf`
+  attached; when Resend refuses it, once more without the slip's PDF (the link
+  stays), so the attachment never stops the email. Added (only added, every
+  word kept) under the "send your cards" steps of: the webhook's restoration
+  and prep confirmations (`fulfilPaidOrder`, self-ship and prepaid label;
+  payment links that fulfil an unpaid order too), the admin's manual online
+  order confirmation, `sendOrderConfirmationEmail` (Resend Confirmation,
+  Regenerate label; not for a drop-off) and the extra inbound label email
+  (`sendExtraLabelEmail`). Drop-offs never get one.
+- **The customer's order page** (`/orders/[orderNumber]`, Awaiting Cards only):
+  "Your Packing Slip" with the order's QR (inline SVG) and the signed link,
+  letter and "Printing on a 4 × 6 label? Use this size".
+- **Scanning it** (`components/intake/receive-and-print.tsx` `ReceiveAndPrint`,
+  rules and words in `receive-print.ts`, pure): props `orderId`,
+  `orderNumber`, `status`, `paymentStatus` (required), `paper?` (the label
+  stock; else read from the settings), `onDone?(PrepareResponse)` (default
+  `router.refresh()`), `size?` "lg" | "md", `tone?` "primary" | "secondary",
+  `className?`. Awaiting Cards: "Cards arrived: receive and print bag label",
+  ONE tap = `POST prepare-labels { confirmReceive: true }` (an unpaid order
+  first ticks `UNPAID_CONFIRM`, then `allowUnpaid: true`), exactly the Receive
+  button (status, bags, the customer's email), then the labels print in the
+  same tap where the device allows it (`printRoute`: a computer opens the PDF
+  in the tab the tap opened, or prints through QZ Tray; a phone tries the
+  share sheet, else a Print button; the Katasymbol from its own button). In
+  the shop (received ... delivered): "Print baggy label" (GET the plan; bag
+  first with POST {} only when nothing needs asking; no status change, no
+  email). A tier question or cards added later hand over to `PrintOrderLabels`.
+  A scan alone never changes data. The scan landing shows it on top
+  (`receiveActionMode`: any Awaiting Cards code; "Print baggy label" for an
+  order code of a received / in progress order), "Move all" then outlined.
+- **Tests**: `tests/intake/packing-slip.test.ts` (token, lines, layout on both
+  sizes, PDF, email block, the send's fallback, the button's rules),
+  `packing-slip-emails.test.ts` (the webhook's confirmations, Resend
+  Confirmation, the extra label email, a refused attachment), e2e
+  `node tests/intake/e2e/packing-slip.mjs` (`slip-*`: the customer page and
+  PDF, the emails, the printed QR decoded and opened, one tap receives and
+  prints, "Print baggy label", an unpaid order at 390 px).
+
 ## Tests
 
 `node scripts/test-intake.mjs [filter]` bundles `tests/intake/*.test.ts` with

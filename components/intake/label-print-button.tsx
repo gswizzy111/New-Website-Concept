@@ -164,7 +164,7 @@ export function LabelPrinterChoice({
 
 // ---------------------------------------------------------------------------
 
-function toBase64(buf: ArrayBuffer): string {
+export function toBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -172,7 +172,7 @@ function toBase64(buf: ArrayBuffer): string {
 }
 
 /** Records a bag label print (label_printed_at) once the print request went out. */
-async function recordBagPrint(bagIds: string[], markPrinted: boolean, onPrinted?: (printedAt: string) => void) {
+export async function recordBagPrint(bagIds: string[], markPrinted: boolean, onPrinted?: (printedAt: string) => void) {
   if (!markPrinted || !bagIds.length) return;
   try {
     const res = await fetch("/api/admin/intake/labels/printed", {

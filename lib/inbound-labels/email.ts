@@ -1,14 +1,18 @@
 import { resend, fromEmail, businessName } from "@/lib/resend";
 import { siteUrl } from "@/lib/site-url";
 import { escapeHtml } from "@/lib/card-inquiries";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
 
 /**
  * The customer's email with another prepaid label (an extra inbound label,
  * lib/inbound-labels/server.ts). Same look and steps as the label part of the
  * order confirmation (lib/confirmation-email.ts), plus the label's tracking
- * number. The staff note never goes in it.
+ * number. The staff note never goes in it. `slipHtml`: the packing slip's
+ * block (lib/packing-slip: the line and "Print your packing slip"), under
+ * the label's steps; the send attaches the slip itself.
  */
-export function extraLabelEmail(p: { orderNumber: string; customerName: string | null; labelLink: string; trackingNumber: string | null }): { subject: string; html: string } {
+export function extraLabelEmail(p: { orderNumber: string; customerName: string | null; labelLink: string; trackingNumber: string | null; slipHtml?: string }): { subject: string; html: string } {
   const firstName = (p.customerName ?? "").trim().split(/\s+/)[0] || "there";
   const trackingUrl = `${siteUrl()}/orders/${encodeURIComponent(p.orderNumber)}`;
   const tracking = p.trackingNumber
@@ -41,6 +45,7 @@ export function extraLabelEmail(p: { orderNumber: string; customerName: string |
             <a href="${escapeHtml(p.labelLink)}" style="display:inline-block;background:#a23200;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">⬇ Download Shipping Label (PDF)</a>
             ${tracking}
           </div>
+          ${p.slipHtml ?? ""}
           <div style="text-align:center;margin:24px 0">
             <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;background:#111;color:#fff;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">View Your Order Status →</a>
           </div>
@@ -55,13 +60,22 @@ export function extraLabelEmail(p: { orderNumber: string; customerName: string |
   };
 }
 
-/** Sends it. Returns Resend's error message (it never throws for a refusal), or null when sent. */
+/**
+ * Sends it, with the packing slip attached (and its link). Returns Resend's
+ * error message (it never throws for a refusal), or null when sent; a slip
+ * attachment Resend refuses is dropped and the email sent again with the
+ * slip's link only.
+ */
 export async function sendExtraLabelEmail(p: { orderNumber: string; customerName: string | null; customerEmail: string; labelLink: string; trackingNumber: string | null }): Promise<string | null> {
-  const { subject, html } = extraLabelEmail(p);
-  try {
-    const { error } = await resend.emails.send({ from: fromEmail, to: p.customerEmail, subject, html });
-    return error ? error.message || "Resend refused the email" : null;
-  } catch (e) {
-    return e instanceof Error ? e.message : String(e);
-  }
+  const slip = await packingSlipForEmail(createAdminClient(), { orderNumber: p.orderNumber });
+  const { subject, html } = extraLabelEmail({ ...p, slipHtml: slip.html });
+  const { error } = await sendWithSlip(async (payload) => {
+    try {
+      const { error: sendError } = await resend.emails.send(payload);
+      return sendError ? sendError.message || "Resend refused the email" : null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  }, { from: fromEmail, to: p.customerEmail, subject, html, ...(slip.attachment ? { attachments: [slip.attachment] } : {}) }, slip);
+  return error;
 }

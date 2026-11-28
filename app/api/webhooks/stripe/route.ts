@@ -8,6 +8,7 @@ import { itemAmounts } from "@/lib/item-pricing";
 import { bulkPriceCents } from "@/lib/bulk-pricing";
 import { upgradeBaseCents } from "@/lib/upgrade-pricing";
 import { signedPdfAttachments } from "@/lib/signed-pdfs";
+import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
 import { escapeHtml } from "@/lib/card-inquiries";
 import { siteUrl } from "@/lib/site-url";
 import { logCheckoutError, getCheckoutErrors } from "@/lib/checkout-error-log";
@@ -752,6 +753,9 @@ async function fulfilPaidOrder(
       </div>
     </div>`;
 
+  // The packing slip to put in the package: attached, with its link (lib/packing-slip; never stops the email)
+  const slip = await packingSlipForEmail(admin, { id: orderId, orderNumber: String(order.order_number) });
+
   // Cards on several tiers come back in one package per tier, each paid for
   // at checkout (app/api/checkout/route.ts, lib/return-shipping.ts)
   const packagesBack = parseInt(session.metadata?.return_shipments ?? "", 10);
@@ -759,7 +763,8 @@ async function fulfilPaidOrder(
     ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your cards are on ${packagesBack} tiers, and each tier ships back to you in its own package${session.metadata?.return_bags ? ` (${esc(session.metadata.return_bags)})` : ""}. Return shipping for those ${packagesBack} packages is included in this order.</p>`
     : "";
 
-  const confirmationError = await sendEmail("Confirmation email", {
+  const attachments = [...signedDocs, ...(slip.attachment ? [slip.attachment] : [])];
+  const { error: confirmationError } = await sendWithSlip((payload) => sendEmail("Confirmation email", payload), {
     from: fromEmail,
     to: order.customer_email,
     subject: isPrep
@@ -776,6 +781,7 @@ async function fulfilPaidOrder(
           <p style="margin:0 0 20px;font-size:22px;font-weight:900;color:#111">#${esc(order.order_number)}</p>
           <p style="margin:0 0 20px;font-size:15px;color:#333;line-height:1.6">Hi ${esc(firstName)}! 👋 Thank you for your ${isPrep ? "prep" : "restoration"} order. Here's what to do next to get your cards to us.</p>
           ${shippingSection}
+          ${slip.html}
           ${packagesSection}
           ${signedDocs.length ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your signed copy of the Terms of Service${signedDocs.length > 1 ? " and slab removal authorizations are" : " is"} attached as PDF${signedDocs.length > 1 ? "s" : ""}. Please keep ${signedDocs.length > 1 ? "them" : "it"} for your records.</p>` : ""}
           <div style="text-align:center;margin:24px 0">
@@ -787,8 +793,8 @@ async function fulfilPaidOrder(
         </div>
       </div>
     `,
-    ...(signedDocs.length ? { attachments: signedDocs } : {}),
-  });
+    ...(attachments.length ? { attachments } : {}),
+  }, slip);
   if (confirmationError) {
     // Shown on the order's timeline, so the admin can send the details (and label) by hand
     const { error: emailEventError } = await admin.from("order_events").insert({
