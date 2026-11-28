@@ -5,6 +5,7 @@ import { requireAdmin, staffName } from "@/lib/admin-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { nyToday } from "@/lib/intake/business-days";
+import { removedBagNote } from "@/lib/intake/codes";
 import { TierBadge } from "../../bags/_components/bag-bits";
 import { missingTracking } from "../../shelf/_lib/places";
 import { OpenBoard } from "./_components/open-board";
@@ -132,9 +133,17 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
-export default async function OpenCodePage({ params }: { params: Promise<{ code: string }> }) {
+export default async function OpenCodePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ code: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   await requireAdmin();
   const { code } = await params;
+  // ?gone=<Bag ID>: a removed bag's QR (its cards moved to another tier's bag) landed on its order (app/q/[code])
+  const gone = (await searchParams).gone;
   const admin = createAdminClient();
   const loaded = await loadOpen(admin, code);
   if (!loaded.ok) {
@@ -152,8 +161,16 @@ export default async function OpenCodePage({ params }: { params: Promise<{ code:
   // The desk only once the code is known: an unknown code makes nothing
   const desks = await loadDeskChoice(admin, await staffName());
   const view = buildOpenView(loaded.input, nyToday());
+  const goneNote = loaded.input.kind === "order"
+    ? removedBagNote(Array.isArray(gone) ? gone[0] : gone, loaded.input.order.orderNumber, loaded.input.bags.map((b) => b.code))
+    : null;
   return (
     <Shell>
+      {goneNote && (
+        <p role="status" className="mb-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-950 break-words">
+          {goneNote}
+        </p>
+      )}
       <OpenBoard
         person={<PersonTop header={view.header} />}
         personMore={<PersonMore header={view.header} />}

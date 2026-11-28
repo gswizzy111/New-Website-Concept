@@ -182,6 +182,38 @@ export function codeTargetPath(kind: CodeKind, id: string, orderId?: string | nu
   return `/admin/receiving/card/${encodeURIComponent(id)}`;
 }
 
+/**
+ * The order code inside a Bag ID: "CD-2549-P" -> "CD-2549", "CD-2549-G2" ->
+ * "CD-2549" (null for any other code). A Bag ID is its order number, a dash,
+ * the tier letter and the batch.
+ */
+export function bagOrderCode(code: string): string | null {
+  const c = normalizeCode(code);
+  if (!c || codeKind(c) !== "bag") return null;
+  return c.slice(0, c.lastIndexOf("-"));
+}
+
+/**
+ * Where a scanned Bag ID goes once that bag no longer exists (its cards moved
+ * to another tier's bag, lib/intake/retier.ts) but its order does: the
+ * order's scan landing with a note, /admin/receiving/open/CD-2549?gone=CD-2549-P.
+ */
+export function removedBagPath(orderCode: string, bagCode: string): string {
+  return `${openCodePath(orderCode)}?gone=${encodeURIComponent(normalizeCode(bagCode) || bagCode.trim().toUpperCase())}`;
+}
+
+/**
+ * The note on an order's scan landing opened from a removed bag's QR
+ * (`?gone=`): "Bag CD-2549-P no longer exists: its cards moved." Only for a
+ * Bag ID of that order that the order no longer has; null otherwise.
+ */
+export function removedBagNote(gone: string | null | undefined, orderNumber: string, bagCodes: readonly string[]): string | null {
+  const code = normalizeCode(gone);
+  if (!code || bagOrderCode(code) !== normalizeCode(orderNumber)) return null;
+  if (bagCodes.some((b) => normalizeCode(b) === code)) return null;
+  return `Bag ${code} no longer exists: its cards moved.`;
+}
+
 /** The Scan page ready to move things to a place: /admin/scan?loc=LOC-HUMIDOR. */
 export function scanPathForLocation(code: string): string {
   return `/admin/scan?loc=${encodeURIComponent(normalizeCode(code) || code.trim().toUpperCase())}`;
