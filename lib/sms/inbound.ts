@@ -16,7 +16,7 @@ import { escapeHtml } from "@/lib/card-inquiries";
 import { siteUrl } from "@/lib/site-url";
 import { isMissingTable } from "@/lib/sms/db";
 import { formatPhone, maskPhone, toE164 } from "@/lib/sms/phone";
-import { recordOptEvent } from "@/lib/sms/opt-outs";
+import { latestOptEvent, recordOptEvent } from "@/lib/sms/opt-outs";
 import { sendOneOffSms } from "@/lib/sms/outbox";
 import { SMS_HELP_TEXT } from "@/lib/sms/templates";
 import type { InboundDecision, TelnyxEvent } from "@/lib/sms/webhook";
@@ -112,16 +112,68 @@ export async function storeInbound(e: InboundText, decision: InboundDecision): P
 }
 
 /**
- * Records STOP / START in sms_opt_events (source 'keyword') before Telnyx
- * gets its answer, so the send job sees an opt-out at once. An opt-out is
- * recorded even when the text couldn't be saved (the safe direction); an
- * opt-in only for a saved, first-time message.
+ * A repeated delivery of a STOP / START text (Telnyx sends it again after a
+ * 500 or a slow answer): record its opt event again only when it's missing,
+ * that is when the phone's latest event is a different one and nothing
+ * newer than this text happened since (a later START must not be undone by
+ * an old STOP's retry, nor the reverse). With no time on the text, only an
+ * opt-out is re-recorded (the safe direction). No events at all: an opt-in
+ * changes nothing. Pure.
  */
-export async function applyInboundOptEvent(e: InboundText, decision: InboundDecision, stored: StoredInbound): Promise<void> {
-  if (!decision.optEvent || stored.duplicate || stored.notSetUp) return;
-  if (decision.optEvent === "opt_in" && !stored.id) return;
-  const { error } = await recordOptEvent(inboundPhone(e.from), decision.optEvent, decision.keyword, "keyword");
-  if (error) console.error(`[sms] ${decision.optEvent} from ${maskPhone(inboundPhone(e.from))} not recorded:`, error);
+export function needsOptEventOnRetry(
+  latest: { event: string; at: string } | null,
+  want: "opt_out" | "opt_in",
+  textSentAt: string | null,
+): boolean {
+  if (!latest) return want === "opt_out";
+  if (latest.event === want) return false;
+  const sent = textSentAt ? Date.parse(textSentAt) : NaN;
+  const latestAt = Date.parse(latest.at);
+  if (!Number.isFinite(sent)) return want === "opt_out";
+  return !(Number.isFinite(latestAt) && latestAt > sent);
+}
+
+/**
+ * Records STOP / START in sms_opt_events (source 'keyword') before Telnyx
+ * gets its answer, so the send job sees an opt-out at once. Answers
+ * { error } when the event should have been saved and wasn't: the webhook
+ * then answers 500 so Telnyx sends it again, and the retry (a duplicate
+ * text) records it (needsOptEventOnRetry). An opt-out is recorded even when
+ * the text couldn't be saved (the safe direction); an opt-in waits for a
+ * saved text, so an unsaved START is an error too (Telnyx retries).
+ */
+export async function applyInboundOptEvent(e: InboundText, decision: InboundDecision, stored: StoredInbound): Promise<{ error: string | null }> {
+  if (!decision.optEvent || stored.notSetUp) return { error: null };
+  const phone = inboundPhone(e.from);
+  if (stored.duplicate) {
+    try {
+      if (!needsOptEventOnRetry(await latestOptEvent(phone), decision.optEvent, e.occurredAt)) return { error: null };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[sms] ${decision.optEvent} from ${maskPhone(phone)}: couldn't check it was recorded:`, message);
+      return { error: message };
+    }
+  } else if (decision.optEvent === "opt_in" && !stored.id) {
+    return { error: stored.error ?? "The text wasn't saved, so the opt-in waits for Telnyx's retry." };
+  }
+  const { error } = await recordOptEvent(phone, decision.optEvent, decision.keyword, "keyword");
+  if (error) {
+    console.error(`[sms] ${decision.optEvent} from ${maskPhone(phone)} not recorded:`, error);
+    return { error };
+  }
+  return { error: null };
+}
+
+/**
+ * The webhook's answer to a received text. An opt event that wasn't saved
+ * answers 500, so Telnyx sends the webhook again. The slow part (HELP reply,
+ * email to the shop) runs once: now for a first-time text that was saved, or
+ * that has no opt event problem; never for a duplicate. Pure.
+ */
+export function inboundAnswer(stored: StoredInbound, optError: string | null): { status: 200 | 500; body: Record<string, unknown>; finishNow: boolean } {
+  if (optError) return { status: 500, body: { error: "The opt-out or opt-in wasn't saved. Send it again." }, finishNow: !stored.duplicate && !!stored.id };
+  if (stored.duplicate) return { status: 200, body: { ok: true, duplicate: true }, finishNow: false };
+  return { status: 200, body: { ok: true }, finishNow: true };
 }
 
 /** Who the number belongs to: the best text consent and its order or waitlist row. */

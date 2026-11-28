@@ -60,6 +60,28 @@ export async function isOptedOut(phoneE164: string): Promise<boolean> {
   return data?.[0]?.event === "opt_out";
 }
 
+/**
+ * The phone's latest opt event, or null when it has none (or the migration
+ * isn't applied). Throws when it can't be read, so a caller can ask Telnyx
+ * to send the webhook again.
+ */
+export async function latestOptEvent(phoneE164: string): Promise<{ event: "opt_out" | "opt_in"; at: string } | null> {
+  const { data, error } = await createAdminClient()
+    .from("sms_opt_events")
+    .select("event, created_at")
+    .eq("phone_e164", phoneE164)
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1);
+  if (error) {
+    if (isMissingTable(error)) return null;
+    throw new Error(`opt-out check failed: ${error.message}`);
+  }
+  const row = data?.[0] as { event?: string; created_at?: string } | undefined;
+  if (row?.event !== "opt_out" && row?.event !== "opt_in") return null;
+  return { event: row.event, at: String(row.created_at ?? "") };
+}
+
 /** Saves a STOP / START (or a carrier's opt-out). Never throws; preview mode writes nothing. */
 export async function recordOptEvent(
   phoneE164: string,

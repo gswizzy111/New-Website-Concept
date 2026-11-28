@@ -2,7 +2,7 @@ import { after } from "next/server";
 import { PREVIEW_MODE, PREVIEW_MESSAGE } from "@/lib/preview";
 import { smsPublicKey } from "@/lib/sms/config";
 import { decideInbound, parseTelnyxEvent, verifyTelnyxSignature } from "@/lib/sms/webhook";
-import { applyInboundOptEvent, finishInbound, inboundPhone, storeInbound } from "@/lib/sms/inbound";
+import { applyInboundOptEvent, finishInbound, inboundAnswer, inboundPhone, storeInbound } from "@/lib/sms/inbound";
 import { markDelivery } from "@/lib/sms/messages";
 import { recordOptEvent } from "@/lib/sms/opt-outs";
 import { maskPhone, toE164 } from "@/lib/sms/phone";
@@ -17,10 +17,12 @@ import { maskPhone, toE164 } from "@/lib/sms/phone";
  * "timestamp|body", at most 5 minutes old) before anything is read.
  *
  * Telnyx wants a 2xx within 2 seconds and retries anything else (3 times,
- * then the failover URL), so once the signature is good the answer is
- * always 200: the text is saved and STOP / START recorded first, and the
- * slow part (HELP reply, email to the shop) runs after the answer. A retry
- * of the same message is recognised by its Telnyx message ID and skipped.
+ * then the failover URL), so once the signature is good the answer is 200:
+ * the text is saved and STOP / START recorded first, and the slow part
+ * (HELP reply, email to the shop) runs after the answer. A retry of the same
+ * message is recognised by its Telnyx message ID and not handled twice. The
+ * one exception: an opt-out or opt-in that couldn't be saved (a database
+ * blip) answers 500, so Telnyx sends it again and the retry records it.
  * STOP / START / HELP replies come from Telnyx itself (the profile's
  * opt-in/out settings); we answer HELP only when Telnyx didn't (lib/sms/webhook.ts).
  */
@@ -63,11 +65,15 @@ export async function POST(request: Request) {
   if (event.type !== "message.received") {
     try {
       await markDelivery(event.messageId, event.status, event.error);
-      // A carrier-side STOP block found on delivery: never text that number again
+      // A carrier-side STOP block found on delivery: never text that number again.
+      // Not saved: 500, so Telnyx sends it again (an extra opt-out row is harmless)
       if (event.status === "failed" && event.blockedByOptOut && event.to) {
         const phone = toE164(event.to) ?? event.to;
         const { error } = await recordOptEvent(phone, "opt_out", null, "carrier");
-        if (error) console.error(`[sms] carrier opt-out for ${maskPhone(phone)} not recorded:`, error);
+        if (error) {
+          console.error(`[sms] carrier opt-out for ${maskPhone(phone)} not recorded:`, error);
+          return Response.json({ error: "The opt-out wasn't saved. Send it again." }, { status: 500 });
+        }
       }
     } catch (err) {
       console.error("[sms] delivery update failed:", err instanceof Error ? err.message : err);
@@ -78,12 +84,15 @@ export async function POST(request: Request) {
   // message.received: a customer texted us
   const decision = decideInbound({ text: event.text, autoresponseType: event.autoresponseType });
   const stored = await storeInbound(event, decision);
-  if (stored.duplicate) return Response.json({ ok: true, duplicate: true });
+  // Also on a duplicate: a retry after a 500 records what the first try couldn't
+  let optError: string | null = null;
   try {
-    await applyInboundOptEvent(event, decision, stored);
+    optError = (await applyInboundOptEvent(event, decision, stored)).error;
   } catch (err) {
-    console.error(`[sms] opt event from ${maskPhone(inboundPhone(event.from))} failed:`, err instanceof Error ? err.message : err);
+    optError = err instanceof Error ? err.message : String(err);
+    console.error(`[sms] opt event from ${maskPhone(inboundPhone(event.from))} failed:`, optError);
   }
-  after(() => finishInbound(event, decision, stored));
-  return Response.json({ ok: true });
+  const answer = inboundAnswer(stored, optError);
+  if (answer.finishNow) after(() => finishInbound(event, decision, stored));
+  return Response.json(answer.body, { status: answer.status });
 }
