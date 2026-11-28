@@ -24,7 +24,7 @@ import { ReferencePhoto } from "./reference-photo";
 import { RefundButton } from "./refund-button";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
-import { currentStages } from "@/lib/restoration-stages";
+import { currentStepsOf } from "@/lib/intake/stage-plan";
 import { PREGRADE_SERVICE_IDS, pregradeCount } from "@/lib/pregrade";
 import { trackingCarrier } from "@/lib/tracking-carrier";
 import { ResendConfirmationButton } from "./resend-confirmation-button";
@@ -79,9 +79,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   let order = orderRes.data;
   if (!order) notFound();
 
-  // Each card's current restoration stage in its current round (events are newest first)
-  const roundByCard: Record<string, number> = Object.fromEntries((cards ?? []).map((c) => [c.id, c.current_round ?? 1]));
-  const stageByCard = currentStages(events ?? [], roundByCard);
+  // Each card's step now in its current round (events are newest first); a done card is at no step
+  // (currentStepsOf: it shows as Done, never as the step it was at when it was marked done)
+  const stageByCard = currentStepsOf(cards ?? [], events ?? []);
 
   // Pre-grades paid for on this order, and how many have been sent (lib/pregrade.ts)
   const pregradesPaidFor = (services ?? []).filter((s) => PREGRADE_SERVICE_IDS.includes(s.service_id)).reduce((n, s) => n + (s.quantity ?? 1), 0);

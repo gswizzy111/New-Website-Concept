@@ -6,7 +6,8 @@ import { cachedTrackingStatus, type TrackingSnapshot } from "@/lib/tracking-cach
 import { thumbnail } from "@/lib/thumbnail";
 import { STATUS_TIMELINE } from "@/lib/constants";
 import { orderLabel } from "@/lib/card-inquiries";
-import { currentStages, friendlyStage, parseStageEvent } from "@/lib/restoration-stages";
+import { friendlyStage, parseStageEvent } from "@/lib/restoration-stages";
+import { currentStepsOf } from "@/lib/intake/stage-plan";
 import { openProblemsFor } from "@/lib/email-problems";
 import { PROBLEM_LABELS, problemAdvice } from "@/lib/email-problem-labels";
 import { MONEY_EVENT_TYPES, etDate, statusLabel, tierLabel, withoutAmounts } from "@/lib/support-view";
@@ -97,8 +98,8 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
   const cards = (cardRows ?? []) as unknown as Card[];
   const events = (eventRows ?? []) as unknown as Event[];
 
-  const roundByCard = Object.fromEntries(cards.map((c) => [c.id, c.current_round ?? 1]));
-  const stageByCard = currentStages(events, roundByCard);
+  // Each card's step now; a done card is at no step (it shows as Done)
+  const stageByCard = currentStepsOf(cards, events);
   const cardName = new Map(cards.map((c) => [c.id, c.card_name]));
 
   const returnTracking = order.tracking_number;

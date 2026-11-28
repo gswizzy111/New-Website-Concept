@@ -153,19 +153,21 @@ test("into a slot: the step jumps to the slot's step, the old slot frees up; a n
   assert.deepEqual(plan.moves.map((m) => m.email), [true, true]);
 });
 
-test("backwards too: a card past the slot's step takes the slot's step, with no email; a done card stays done", () => {
+test("backwards too: a card past the slot's step takes the slot's step, with no email; a done card goes in no holder", () => {
   const plan = planCards({
     action: "move", target: HEAT, cardIds: ["c01", "c02"],
     cards: [card("c01", { current: "Book with Weights", locationId: "loc-clamp-07" }), card("c02", { completed: true, locationId: "loc-clamp-07" })],
   });
   assert.deepEqual(plan.moves.map((m) => [m.stageEvent, m.stageBefore, m.stageAfter, m.locationChanges, m.complete, m.email, m.action]), [
     [{ stage: "Heat Press", round: 1 }, "Book with Weights", "Heat Press", true, false, false, "move"],
-    [null, "done", "done", true, false, false, "move"],
   ]);
   assert.equal(plan.results[0].message, "In HEAT PRESS 03. Step: Heat Press.");
   assert.equal(plan.results[0].stage, "Heat Press");
-  assert.equal(plan.results[1].message, "In HEAT PRESS 03. It's done, so the step wasn't changed.");
-  assert.equal(plan.message, "2 cards in HEAT PRESS 03. Step: Heat Press for 1 card. 1 card already done.");
+  // Owner, Nov 28 2026: a done card is at no step and in no holder (it goes back in its bag)
+  assert.deepEqual([plan.results[1].ok, plan.results[1].changed, plan.results[1].message], [
+    false, false, "CD-2549-02 is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.",
+  ]);
+  assert.equal(plan.message, "1 card in HEAT PRESS 03. Step: Heat Press. Not moved: 1 done.");
 });
 
 test("email rule in a slot: past the furthest step this round emails; going back or coming back doesn't", () => {
@@ -220,15 +222,28 @@ test("refunded and not-received cards are refused, the others still go in", () =
   assert.equal(plan.message, "1 card in CLAMP 07. Step: Clamp Work. Not moved: 1 refunded, 1 not received yet, 1 not found.");
 });
 
-test("done: marked done and put at the Done place; already done and there = nothing", () => {
+test("done (or into the Done place): marked done and back in its bag, no place; already done and in its bag = nothing", () => {
   const plan = planCards({
     action: "done", target: DONE, cardIds: ["c01", "c02"],
-    cards: [card("c01", { current: "Final Dry", locationId: "loc-final-1" }), card("c02", { completed: true, locationId: "loc-done" })],
+    cards: [card("c01", { current: "Final Dry", locationId: "loc-final-1" }), card("c02", { completed: true })],
   });
   assert.deepEqual(plan.moves.map((m) => [m.cardId, m.complete, m.stageBefore, m.stageAfter, m.toLocationId, m.action]), [
-    ["c01", true, "Final Dry", "done", "loc-done", "done"],
+    ["c01", true, "Final Dry", "done", null, "done"],
   ]);
-  assert.deepEqual(plan.results.map((r) => r.message), ["Done. In Done.", "Already done."]);
+  assert.deepEqual(plan.results.map((r) => r.message), ["Done.", "Already done."]);
+  // Assign / move to the Done place is that same Done: the place never keeps a card (a card left there
+  // from before goes back in its bag)
+  for (const action of ["assign", "move"] as const) {
+    const into = planCards({
+      action, target: DONE, cardIds: ["c01", "c02"],
+      cards: [card("c01", { current: "Clamp Work", locationId: "loc-clamp-07" }), card("c02", { completed: true, locationId: "loc-done" })],
+    });
+    assert.deepEqual(into.moves.map((m) => [m.cardId, m.complete, m.stageBefore, m.stageAfter, m.fromLocationId, m.toLocationId, m.stageEvent, m.action]), [
+      ["c01", true, "Clamp Work", "done", "loc-clamp-07", null, null, "done"],
+      ["c02", false, "done", "done", "loc-done", null, null, "done"],
+    ], action);
+    assert.deepEqual(into.results.map((r) => r.message), ["Done.", "Already done. Taken out of its slot."], action);
+  }
   // Without a Done place the card just leaves its slot
   const bare = planCards({ action: "done", target: null, cardIds: ["c01"], cards: [card("c01", { locationId: "loc-clamp-07" })] });
   assert.deepEqual(bare.moves.map((m) => [m.complete, m.toLocationId]), [[true, null]]);
