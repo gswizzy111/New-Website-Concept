@@ -33,6 +33,16 @@
  *   the live rule only (refreshBagCompletion), whatever the order's status.
  * Never: order status, cards.completed, stage events, awaiting_arrival, or
  * any field that already has a value.
+ *
+ * A refunded order (`refundedOrder`, lib/intake/refunded-order.ts: "Print
+ * labels" for an order refunded while its cards are still here) is planned in
+ * any status but Awaiting Payment (a full refund cancels it), with every card
+ * that is here, refunded ones included (they go back to the customer in that
+ * bag), and nothing left for Receiving (Receiving takes neither cancelled
+ * orders nor refunded cards). Its bags finish by the same rule as any other
+ * (all non-refunded cards done), so a bag of refunded cards only never shows
+ * as completed. The writes are the same guarded fills: still no status, no
+ * email, no stage events, no awaiting flags.
  */
 
 import { bagCode, cardCode, effectiveTier, nextCardSeqs, normalizeTier, tierLetter, tierRank } from "@/lib/intake/codes";
@@ -121,6 +131,9 @@ export type PlanInput = {
   /** restoration_settings.turnaround_max_days by tier (prep has none). */
   turnaroundMaxDays: Readonly<Record<string, number | null | undefined>>;
 };
+
+/** How planOrderSetup plans: `refundedOrder` for a refunded order's bag labels (see above). */
+export type SetupOptions = { refundedOrder?: boolean };
 
 export type CardRef = { cardId: string; code: string | null; seq: number | null; name: string };
 
@@ -249,8 +262,9 @@ export function recordedArrival(input: Pick<PlanInput, "order" | "receivedEventA
 }
 
 /** Exactly what setting up one order would write. Pure. */
-export function planOrderSetup(input: PlanInput): OrderPlan {
+export function planOrderSetup(input: PlanInput, opts: SetupOptions = {}): OrderPlan {
   const { order, cards, bags, holidays, turnaroundMaxDays } = input;
+  const refundedOrder = opts.refundedOrder === true;
 
   const plan: OrderPlan = {
     orderId: order.id,
@@ -278,7 +292,9 @@ export function planOrderSetup(input: PlanInput): OrderPlan {
     alreadySetUp: true,
   };
 
-  if (!(SETUP_STATUSES as readonly string[]).includes(order.status)) {
+  // A refunded order: any status but Awaiting Payment (its cards may be here whatever the status says)
+  const settable = (SETUP_STATUSES as readonly string[]).includes(order.status) || (refundedOrder && order.status !== "awaiting_payment");
+  if (!settable) {
     plan.ineligibleReason = order.status === "awaiting_cards"
       ? "Cards haven't arrived yet: use Receiving."
       : "Only received, in progress and finished orders are set up here.";
@@ -334,16 +350,18 @@ export function planOrderSetup(input: PlanInput): OrderPlan {
   });
   const bySeq = (a: CardRef, b: CardRef) => (a.seq ?? 1e9) - (b.seq ?? 1e9);
 
-  // Cards that are physically here and part of the work
-  const present = cards.filter((c) => !c.awaiting_arrival && c.status !== "refunded");
+  // Cards that are physically here and part of the work; on a refunded order its refunded cards too
+  // (they are here, and go back to the customer in their bag)
+  const present = cards.filter((c) => !c.awaiting_arrival && (refundedOrder || c.status !== "refunded"));
 
   plan.missingImages = present.filter((c) => !hasImage(c)).map(ref).sort(bySeq);
 
   // An open order's cards added after it was received (an add-cards checkout,
   // say) may still be on their way: Receiving takes them when they arrive.
-  // A finished order's were worked and shipped, so they are bagged.
+  // A finished order's were worked and shipped, so they are bagged; a
+  // refunded order's too (Receiving never takes them: they'd never be bagged).
   const leftForReceiving = new Set(
-    isFinished(order.status) ? [] : present.filter((c) => !c.bag_id && !c.received_at && addedAfter(c)).map((c) => c.id),
+    isFinished(order.status) || refundedOrder ? [] : present.filter((c) => !c.bag_id && !c.received_at && addedAfter(c)).map((c) => c.id),
   );
   plan.addedLater = present.filter((c) => leftForReceiving.has(c.id)).map(ref).sort(bySeq);
 

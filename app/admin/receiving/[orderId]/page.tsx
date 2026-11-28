@@ -21,6 +21,7 @@ import { getLabelSettings } from "@/lib/intake/labels/data";
 import { LABEL_STOCKS } from "@/lib/intake/labels/stock";
 import type { WorkspaceCard } from "./types";
 import { paymentState } from "../_components/payment";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { loadOrderShelves, type ShelfGroup } from "../shelf/_lib/order-shelves";
 import { missingTracking } from "../shelf/_lib/places";
 import { PutInShelf } from "../shelf/_components/put-in-shelf";
@@ -168,9 +169,13 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
   const bagsMissingDate = bags.filter((b) => !b.receivedOn);
   const bagsNeedReview = bags.filter((b) => b.dueStatus === "needs_review");
   const payment = paymentState(order.paymentStatus);
+  // A refunded order (payment, or every card) may still have its cards here, to ship back: its labels
+  // list every card in the bag, refunded ones too, and say REFUNDED (lib/intake/refunded-order.ts)
+  const refundedOrder = isRefundedOrder({ payment_status: order.paymentStatus }, cards);
   // Labels print without waiting for photos (the owner's call, Nov 23 2026)
-  // One label per tier bag; a bag whose cards were all refunded gets none
-  const labelBags = bags.filter((b) => b.cardCount > 0);
+  // One label per tier bag; a bag whose cards were all refunded gets none (unless the order is refunded)
+  const labelBags = (refundedOrder ? bags.map((b) => ({ ...b, cardCount: cards.filter((c) => c.bagId === b.id).length })) : bags)
+    .filter((b) => b.cardCount > 0);
   const stock = LABEL_STOCKS[(await getLabelSettings(admin)).stock];
   const paper = { widthIn: stock.widthIn, heightIn: stock.heightIn };
   // One "Print labels" at the top, no ticking (owner, Nov 24 2026): cards in the shop but in no bag yet
@@ -178,7 +183,8 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
   // Cards order is received all at once ("Cards arrived?"). What it covers is the server's own plan
   // (cards added after the order arrived are only asked about in its dialog, "Are they here with you?",
   // and otherwise stay for the ticks below), so the box says what the tap does.
-  const printBox = ["awaiting_cards", "received", "in_progress", "completed", "shipped_back", "delivered"].includes(order.status) && payment !== "refunded";
+  const printBox = (refundedOrder && order.status !== "awaiting_payment")
+    || (["awaiting_cards", "received", "in_progress", "completed", "shipped_back", "delivered"].includes(order.status) && payment !== "refunded");
   let prepare: PreparePlan | null = null;
   if (printBox) {
     const r = await loadPreparePlan(admin, orderId, { intake }).catch((e: unknown) => ({ ok: false as const, status: 500, error: e instanceof Error ? e.message : String(e) }));
@@ -262,6 +268,7 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
             orderNumber={order.orderNumber}
             status={order.status}
             paymentStatus={order.paymentStatus}
+            refunded={refundedOrder}
             paper={paper}
             variant="primary"
             refreshAfterBagging

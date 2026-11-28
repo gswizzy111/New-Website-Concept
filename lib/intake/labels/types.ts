@@ -63,6 +63,12 @@ export type LabelBag = {
   qrUrl?: string | null;
   /** The order's other bags that hold cards, in tier order ("Also in this order"). */
   otherBags?: LabelOtherBag[];
+  /**
+   * A refunded order's bag (lib/intake/refunded-order.ts isRefundedOrder): its
+   * `cards` are every card in the bag, refunded ones too, and the label says
+   * REFUNDED by the tier. False or absent: an ordinary bag.
+   */
+  refunded?: boolean;
 };
 
 /** The label stock loaded in the printer, and the printed content width. */

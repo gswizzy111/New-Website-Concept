@@ -17,6 +17,14 @@
  *   Receive button receives them (receiveCards: Card IDs, their tier bag, no
  *   status change or email on an order already in the shop), the rest stay
  *   for Receiving.
+ * - Refunded orders (owner, Nov 28 2026: "can you make it so i can still print
+ *   baggy labels even if refunded"; lib/intake/refunded-order.ts): payment
+ *   refunded (a full refund cancels the order) or every card refunded. Their
+ *   cards may still be here, to ship back: every card that is here, refunded
+ *   ones too, is bagged like an in-shop order's (planOrderSetup with
+ *   `refundedOrder`, any status but Awaiting Payment; never through Receiving,
+ *   so no status change, no customer email, no tier slot), and the labels list
+ *   them all and say REFUNDED. Cancelled without a refund: still no labels.
  *
  * Client components may import the TYPES only (`import type`): the functions
  * below reach server-only modules. Routes: app/api/admin/intake/orders/
@@ -42,6 +50,7 @@ import { shelvesFor, type BagShelf } from "@/lib/intake/tracking/shelf";
 import type { OrderIntake } from "@/lib/intake/types";
 import { loadSetupData, supabaseSetupStore } from "@/app/api/admin/intake/setup/_lib/store";
 import { UNPAID_ERROR, paymentState, type PaymentState } from "@/app/admin/receiving/_components/payment";
+import { REFUNDED_LABELS_NOTE, isRefundedOrder } from "@/lib/intake/refunded-order";
 
 export type { TierConfidence, TierGuessSource, BagShelf, PaymentState };
 
@@ -49,12 +58,13 @@ export type { TierConfidence, TierGuessSource, BagShelf, PaymentState };
  * What the button does for this order:
  * - `ready`: every live, arrived card is already in a bag; just print.
  * - `bag_in_shop`: cards are (or were) in the shop (received, in progress,
- *   completed, shipped back, delivered): one tap bags the unbagged cards, no
+ *   completed, shipped back, delivered), or the order was refunded (`refunded`,
+ *   any status but awaiting payment): one tap bags the unbagged cards, no
  *   status change, no customer email, then print.
  * - `receive_first`: Awaiting Cards: "Cards arrived? Receive all and print"
  *   (POST with confirmReceive: true = the Receive button: status -> Cards
  *   Received + the usual customer email), then print.
- * - `not_allowed`: awaiting payment, cancelled, refunded or not paid; `reason` says why
+ * - `not_allowed`: awaiting payment, cancelled without a refund, no cards; `reason` says why
  *   (no button, or a disabled one with the reason).
  */
 export type PrepareMode = "ready" | "bag_in_shop" | "receive_first" | "not_allowed";
@@ -100,9 +110,18 @@ export type PreparePlan = {
    */
   payment: PaymentState;
   mode: PrepareMode;
+  /**
+   * A refunded order (lib/intake/refunded-order.ts isRefundedOrder: payment refunded, or every card refunded):
+   * every card that is here is bagged, refunded ones too, nothing changes on the order, and its labels list
+   * every card and say REFUNDED.
+   */
+  refunded: boolean;
   /** Why the button is disabled (not_allowed), or a note for staff. */
   reason?: string;
-  /** The order's existing tier bags (fastest tier first), as the label panel shows them. */
+  /**
+   * The order's existing tier bags (fastest tier first), as the label panel shows them. On a refunded order
+   * `cardCount` counts every card in the bag, refunded ones too: what its label lists.
+   */
   bags: BagSummary[];
   /** How many cards the POST will put in bags now (live, arrived, unbagged). */
   toBag: number;
@@ -124,7 +143,7 @@ export type PreparePlan = {
    * produced (a day on the order's bags is never taken as the arrival day of later cards).
    */
   receivedOnSource: "event" | "dropoff" | "bag" | "today";
-  /** Cards left alone: refunded ones, and ones flagged as not arrived yet (awaiting_arrival). */
+  /** Cards left alone: refunded ones (none on a refunded order: they are bagged), and ones flagged as not arrived yet (awaiting_arrival). */
   skipped: { refunded: number; awaitingArrival: number };
   /**
    * An open order's cards created after its cards were known to be here (an add-cards checkout, a card
@@ -174,7 +193,7 @@ export type PreparedBag = { id: string; code: string; tier: string; tierName: st
 /** POST 200. Then print every bag: GET /api/admin/intake/labels/order/<orderId> (PDF) or ?format=json. */
 export type PrepareResponse = {
   ok: true;
-  /** Every bag of the order with live cards (fastest tier first): the labels to print. */
+  /** Every bag of the order with live cards (fastest tier first): the labels to print. A refunded order's count every card (its labels list them all). */
   bags: PreparedBag[];
   /** Cards put in a bag by this request (0 when pressed again), added-later cards received now included. */
   newlyBagged: number;
@@ -209,7 +228,7 @@ export type PrepareConflict = PreparePlan & {
   unanswered: string[];
 };
 
-/** Any other refusal: { error } with the HTTP status (400 bad body or tier, 401, 404, 409 cancelled/refunded/unpaid, 500). */
+/** Any other refusal: { error } with the HTTP status (400 bad body or tier, 401, 404, 409 cancelled (not refunded) / awaiting payment, 500). */
 export type PrepareRefusal = { error: string };
 
 // ── Planning (pure) ─────────────────────────────────────────────────────────
@@ -264,15 +283,20 @@ export function buildPreparePlan(input: {
   dueDatesToFill?: number;
 }): BuiltPlan {
   const { order, cards, guesses, tierNames, today } = input;
-  const refunded = cards.filter((c) => c.status === "refunded").length;
-  const awaiting = cards.filter((c) => c.status !== "refunded" && !!c.awaiting_arrival && !c.bag_id).length;
+  // A refunded order's cards are bagged and labelled all together, refunded ones too (lib/intake/refunded-order.ts)
+  const refundedOrder = isRefundedOrder(order, cards);
+  const refunded = refundedOrder ? 0 : cards.filter((c) => c.status === "refunded").length;
+  const awaiting = cards.filter((c) => (refundedOrder || c.status !== "refunded") && !!c.awaiting_arrival && !c.bag_id).length;
+  // Its bags are counted as their labels list them: every card in the bag
+  const bags = refundedOrder ? input.bags.map((b) => ({ ...b, cardCount: cards.filter((c) => c.bag_id === b.id).length })) : input.bags;
   const base: PreparePlan = {
     orderId: order.id,
     orderNumber: order.order_number,
     status: order.status,
     payment: paymentState(order.payment_status),
     mode: "not_allowed",
-    bags: input.bags,
+    refunded: refundedOrder,
+    bags,
     toBag: 0,
     tierQuestions: [],
     needsAnswers: false,
@@ -285,21 +309,22 @@ export function buildPreparePlan(input: {
   };
   const refuse = (reason: string): BuiltPlan => ({ plan: { ...base, reason, dueDatesToFill: 0 }, toBagIds: [] });
   const payment = paymentState(order.payment_status);
-  if (order.status === "cancelled") return refuse("This order is cancelled.");
-  if (payment === "refunded") return refuse("This order was refunded.");
+  // Refunded (a full refund cancels the order): its cards may still be here, so it gets labels; cancelled without one doesn't
+  if (order.status === "cancelled" && !refundedOrder) return refuse("This order is cancelled.");
   if (order.status === "awaiting_payment") return refuse("This order hasn't been paid yet.");
 
-  const notes: string[] = [];
+  const notes: string[] = refundedOrder ? [REFUNDED_LABELS_NOTE] : [];
   let toBagIds: string[];
   let addedLater: AddedLaterCard[] = [];
   let receivedOn = today;
   let receivedOnSource: PreparePlan["receivedOnSource"] = "today";
   const tierOf = (c: { id: string; tier: string | null }) => effectiveTier(c.tier, order.restoration_tier);
 
-  if (order.status === "awaiting_cards") {
+  if (order.status === "awaiting_cards" && !refundedOrder) {
     // Not paid: the dialog asks UNPAID_CONFIRM (plan.payment), as the Receive button does
     toBagIds = cards.filter((c) => c.status !== "refunded" && !c.bag_id && !c.received_at && !c.awaiting_arrival).map((c) => c.id);
-  } else if (IN_SHOP_STATUSES.includes(order.status)) {
+  } else if (refundedOrder || IN_SHOP_STATUSES.includes(order.status)) {
+    // (a refunded order in any status: bagged in the shop, never received through Receiving)
     const setup = input.setupInput;
     if (!setup) return refuse("The order's records couldn't be read.");
     // The tiers the questions will settle, so the plan counts every card it would bag
@@ -308,7 +333,7 @@ export function buildPreparePlan(input: {
       cards: setup.cards.map((c) => (tierOf(c) ? c : { ...c, tier: guesses[c.id]?.tier ?? "regular" })),
     };
     // The same rule the POST bags with (inShopSetupPlan)
-    const { plan: setupPlan, source, late } = inShopSetupPlan(filled, { now: input.now, firstBagAt: firstBagAt(input.bags) });
+    const { plan: setupPlan, source, late } = inShopSetupPlan(filled, { now: input.now, firstBagAt: firstBagAt(input.bags), refundedOrder });
     // In the order's card order (the questions list cards that way)
     const linked = new Set(setupPlan.links.map((l) => l.cardId));
     toBagIds = cards.filter((c) => linked.has(c.id)).map((c) => c.id);
@@ -343,7 +368,12 @@ export function buildPreparePlan(input: {
   } else {
     return refuse("Labels can't be made for an order in this status.");
   }
-  if (awaiting) notes.push(`${plural(awaiting, "card hasn't", "cards haven't")} arrived yet: receive ${awaiting === 1 ? "it" : "them"} on the Receiving page.`);
+  if (awaiting) {
+    // (Receiving takes no cancelled order or refunded card, so a refunded order's are only named)
+    notes.push(refundedOrder
+      ? `${plural(awaiting, "card is", "cards are")} marked as still on the way, so ${awaiting === 1 ? "it stays" : "they stay"} out of the bags.`
+      : `${plural(awaiting, "card hasn't", "cards haven't")} arrived yet: receive ${awaiting === 1 ? "it" : "them"} on the Receiving page.`);
+  }
 
   // One question per guess (most orders: one)
   const byId = new Map(cards.map((c) => [c.id, c]));
@@ -368,20 +398,21 @@ export function buildPreparePlan(input: {
   const tierQuestions = questionsFor(toBagIds);
   const later = { addedLater, addedLaterQuestions: questionsFor(addedLater.map((c) => c.id)) };
 
-  const hasLabels = input.bags.some((b) => b.cardCount > 0);
+  const hasLabels = bags.some((b) => b.cardCount > 0);
   if (!toBagIds.length) {
     // The bags there are always print; cards added later are asked about (never a refusal)
     if (hasLabels || addedLater.length) {
       return { plan: { ...base, ...later, mode: "ready", receivedOn, receivedOnSource, ...(notes.length ? { reason: notes.join(" ") } : {}) }, toBagIds };
     }
     // Cards still on the way: say so
-    return refuse(awaiting > 0 ? notes.join(" ") : order.status === "awaiting_cards" ? "This order has no cards to receive." : "This order has no cards to bag.");
+    return refuse(awaiting > 0 ? notes.join(" ") : order.status === "awaiting_cards" && !refundedOrder ? "This order has no cards to receive." : "This order has no cards to bag.");
   }
   return {
     plan: {
       ...base,
       ...later,
-      mode: order.status === "awaiting_cards" ? "receive_first" : "bag_in_shop",
+      // (a refunded order is never received through Receiving: no status change, no email)
+      mode: order.status === "awaiting_cards" && !refundedOrder ? "receive_first" : "bag_in_shop",
       ...(notes.length ? { reason: notes.join(" ") } : {}),
       toBag: toBagIds.length,
       tierQuestions,
@@ -433,15 +464,19 @@ export function arrivedBy(setup: PlanInput, firstBag: string | null): string | n
  *   now: bags already missing their received date keep asking for it, and a
  *   day put on a bag by an earlier tap never becomes the arrival day of
  *   later cards.
+ * - `refundedOrder` (lib/intake/refunded-order.ts): every card that is here is
+ *   bagged, refunded ones too, in any status but Awaiting Payment, and none is
+ *   left for Receiving (it takes no cancelled order or refunded card).
  */
 export function inShopSetupPlan(
   setup: PlanInput,
-  opts: { now?: Date; firstBagAt?: string | null } = {},
+  opts: { now?: Date; firstBagAt?: string | null; refundedOrder?: boolean } = {},
 ): { plan: OrderPlan; source: "event" | "dropoff" | "today"; late: string[] } {
   const now = opts.now ?? new Date();
   const cutoff = arrivedBy(setup, opts.firstBagAt ?? null);
   const finished = (FINISHED_STATUSES as readonly string[]).includes(setup.order.status);
-  const late = finished || !cutoff
+  const setupOpts = { refundedOrder: opts.refundedOrder === true };
+  const late = finished || setupOpts.refundedOrder || !cutoff
     ? []
     : setup.cards
         .filter((c) => !c.bag_id && !c.received_at && !c.awaiting_arrival && c.status !== "refunded" && Date.parse(c.created_at) > Date.parse(cutoff))
@@ -449,9 +484,9 @@ export function inShopSetupPlan(
   const lateSet = new Set(late);
   const input: PlanInput = late.length ? { ...setup, cards: setup.cards.filter((c) => !lateSet.has(c.id)) } : setup;
 
-  const own = planOrderSetup(input);
+  const own = planOrderSetup(input, setupOpts);
   if (own.receivedOn && (own.receivedSource === "event" || own.receivedSource === "dropoff")) return { plan: own, source: own.receivedSource, late };
-  const plan = planOrderSetup({ ...input, receivedEventAt: now.toISOString() });
+  const plan = planOrderSetup({ ...input, receivedEventAt: now.toISOString() }, setupOpts);
   const linked = new Set(plan.links.map((l) => l.cardId));
   plan.bagFills = plan.bagFills
     .map((f) => ({ bagId: f.bagId, bagCode: f.bagCode, ...(f.completedAt ? { completedAt: f.completedAt } : {}) }))
@@ -555,7 +590,8 @@ async function loadContext(admin: SupabaseClient, orderId: string, preloaded?: O
   const names: Record<string, string> = { ...TIER_NAMES, ...settingsNames };
 
   let setupInput: PlanInput | null = null;
-  if (IN_SHOP_STATUSES.includes(order.status as string)) {
+  // A refunded order is bagged as one in the shop, whatever its status (cancelled, after a full refund)
+  if (IN_SHOP_STATUSES.includes(order.status as string) || isRefundedOrder(order as OrderRow, cards)) {
     try {
       setupInput = (await loadSetupData(admin, { orderIds: [orderId] })).inputs.get(orderId) ?? null;
     } catch (e) {
@@ -616,13 +652,15 @@ async function writeTiers(admin: SupabaseClient, orderId: string, answers: Map<s
   return null;
 }
 
-/** The Setup store, with this action's own activity line. */
-function labelStore(admin: SupabaseClient, source: string): SetupStore {
+/** The Setup store, with this action's own activity line (staff only; `refunded`: a refunded order's cards, refunded ones included). */
+function labelStore(admin: SupabaseClient, source: string, refunded = false): SetupStore {
   const base = supabaseSetupStore(admin);
   return {
     ...base,
     logSetup: (orderId, description, metadata) =>
-      base.logSetup(orderId, description.replace(/^Historical setup:/, "Bagged for labels:"), { ...metadata, via: "prepare_labels", received_source: source }),
+      base.logSetup(orderId, description.replace(/^Historical setup:/, "Bagged for labels:"), {
+        ...metadata, via: "prepare_labels", received_source: source, ...(refunded ? { refunded_order: true } : {}),
+      }),
   };
 }
 
@@ -693,7 +731,7 @@ export async function prepareLabels(
   const check = plan.mode === "receive_first"
     ? await receiveCheck(admin, ctx, answers, ctx.built.toBagIds)
     : plan.mode === "bag_in_shop"
-      ? await setupCheck(admin, input.orderId, answers, first)
+      ? await setupCheck(admin, input.orderId, answers, first, plan.refunded)
       : null;
   if (check) return check;
   // The added-later cards too: refused here (nothing written) when the Receive button would refuse them
@@ -740,9 +778,9 @@ export async function prepareLabels(
       return { ok: false, status: 500, error: `Couldn't read the order's records: ${e instanceof Error ? e.message : String(e)}` };
     }
     if (!setup) return { ok: false, status: 404, error: "Order not found" };
-    const { plan: setupPlan, source } = inShopSetupPlan(setup, { firstBagAt: first });
+    const { plan: setupPlan, source } = inShopSetupPlan(setup, { firstBagAt: first, refundedOrder: plan.refunded });
     try {
-      const done = await applyOrderSetup(setupPlan, labelStore(admin, source), input.by);
+      const done = await applyOrderSetup(setupPlan, labelStore(admin, source, plan.refunded), input.by);
       newlyBagged = done.cardsLinked;
     } catch (e) {
       return { ok: false, status: 500, error: `Couldn't bag the cards: ${e instanceof Error ? e.message : String(e)}` };
@@ -778,12 +816,13 @@ export async function prepareLabels(
   // Bags saved without a due date whose tier has a turnaround now (Prep once it is set): dated, so the label shows it
   const { filled } = await fillMissingDueDates(admin, { orderId: input.orderId, by: input.by });
 
-  // Every bag of the order with live cards: the labels to print
+  // Every bag of the order with live cards: the labels to print (a refunded order's: every card in the bag, as its label lists them)
   const after = await loadOrderIntake(admin, input.orderId);
   if (!after.ok) return after;
+  const cardsIn = (bagId: string) => after.intake.cards.filter((c) => c.bagId === bagId).length;
   const bags: PreparedBag[] = after.intake.bags
-    .filter((b) => b.cardCount > 0)
-    .map((b) => ({ id: b.id, code: b.code, tier: b.tier, tierName: b.tierName, cardCount: b.cardCount }));
+    .map((b) => ({ id: b.id, code: b.code, tier: b.tier, tierName: b.tierName, cardCount: plan.refunded ? cardsIn(b.id) : b.cardCount }))
+    .filter((b) => b.cardCount > 0);
   const labels = bags.length ? `${plural(bags.length, "label")} to print.` : "No labels to print.";
   const bagged = newlyBagged - laterReceived.cardIds.length;
   const head = plan.mode === "receive_first"
@@ -916,8 +955,8 @@ async function receiveCheck(admin: SupabaseClient, ctx: Context, answers: Readon
   return planned.ok ? null : { ok: false, status: planned.status, error: `${planned.error} Nothing was changed.` };
 }
 
-/** In the shop: can the order be bagged with the answers as tiers (every card it bags has one)? A refusal, or null to go ahead. */
-async function setupCheck(admin: SupabaseClient, orderId: string, answers: ReadonlyMap<string, string>, first: string | null): Promise<Fail | null> {
+/** In the shop (or refunded): can the order be bagged with the answers as tiers (every card it bags has one)? A refusal, or null to go ahead. */
+async function setupCheck(admin: SupabaseClient, orderId: string, answers: ReadonlyMap<string, string>, first: string | null, refundedOrder = false): Promise<Fail | null> {
   let setup: PlanInput | undefined;
   try {
     setup = (await loadSetupData(admin, { orderIds: [orderId] })).inputs.get(orderId);
@@ -925,7 +964,7 @@ async function setupCheck(admin: SupabaseClient, orderId: string, answers: Reado
     return { ok: false, status: 500, error: `Couldn't read the order's records. Nothing was changed. (${e instanceof Error ? e.message : String(e)})` };
   }
   if (!setup) return { ok: false, status: 404, error: "Order not found" };
-  const { plan } = inShopSetupPlan({ ...setup, cards: withAnswers(setup.cards, answers) }, { firstBagAt: first });
+  const { plan } = inShopSetupPlan({ ...setup, cards: withAnswers(setup.cards, answers) }, { firstBagAt: first, refundedOrder });
   if (!plan.eligible) return { ok: false, status: 409, error: `${plan.ineligibleReason ?? "This order can't be bagged."} Nothing was changed.` };
   if (plan.missingTiers.length) {
     const names = plan.missingTiers.map((c) => c.name).join(", ");

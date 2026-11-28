@@ -25,6 +25,7 @@ import { fitLine, printable, textWidth, wrapLines } from "@/lib/intake/labels/te
 import { FONT_METRICS } from "@/lib/intake/labels/fonts/metrics";
 import type { LabelBag, LabelLine, LabelPage, LabelQr, LabelRect, LabelStock, LabelText } from "@/lib/intake/labels/types";
 import { pregradeOnLabel } from "@/lib/pregrade";
+import { REFUNDED_MARK } from "@/lib/intake/refunded-order";
 
 // The QR address is the business domain here, whatever the shell has set
 delete process.env.NEXT_PUBLIC_APP_URL;
@@ -272,10 +273,12 @@ function overlaps(p: LabelPage): string[] {
     : e.kind === "rect" ? { kind: e.fill === "paper" ? "tab" : e.h > 30 ? "banner" : "rule", what: `${e.fill === "paper" ? "tab" : "rect"} at ${e.y.toFixed(1)}`, x1: e.x, x2: e.x + e.w, y1: e.y, y2: e.y + e.h }
     : { kind: "rule", what: `rule at ${e.y1.toFixed(1)}`, x1: Math.min(e.x1, e.x2), x2: Math.max(e.x1, e.x2), y1: e.y1 - e.width / 2, y2: e.y1 + e.width / 2 });
   const hit = (a: Box, b: Box) => a.x1 < b.x2 - 0.2 && b.x1 < a.x2 - 0.2 && a.y1 < b.y2 - 0.2 && b.y1 < a.y2 - 0.2;
-  // The tab's own letter stands on it
+  // The tab's own letter stands on it, and the REFUNDED word on its pill
   const { letter } = tabOf(p);
   const li = letter ? p.elements.indexOf(letter) : -1;
-  const own = (i: number, j: number) => (boxes[i].kind === "tab" && j === li) || (boxes[j].kind === "tab" && i === li);
+  const { word, pill } = refundedMarkOf(p);
+  const [wi, pi] = [word ? p.elements.indexOf(word) : -2, pill ? p.elements.indexOf(pill) : -2];
+  const own = (i: number, j: number) => (boxes[i].kind === "tab" && j === li) || (boxes[j].kind === "tab" && i === li) || (i === wi && j === pi) || (i === pi && j === wi);
   const out: string[] = [];
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
@@ -285,6 +288,16 @@ function overlaps(p: LabelPage): string[] {
     }
   }
   return out;
+}
+
+/** A refunded order's REFUNDED mark: its word and the black pill it stands on (the filled ink rect around it). */
+function refundedMarkOf(p: LabelPage): { word?: LabelText; pill?: LabelRect } {
+  const word = texts(p).find((t) => t.text === REFUNDED_MARK);
+  if (!word) return {};
+  const cap = capBox(word);
+  const pill = p.elements.find((e): e is LabelRect => e.kind === "rect" && e.fill === "ink" && e.h <= 30
+    && e.x <= cap.x1 + 1e-6 && e.x + e.w >= cap.x2 - 1e-6 && e.y <= cap.y1 + 1e-6 && e.y + e.h >= cap.y2 - 1e-6);
+  return { word, pill };
 }
 
 test("short and narrow stock, a long name and other bags: nothing overlaps or goes below the minimum", () => {
@@ -1206,6 +1219,96 @@ test("text fitting never goes below its minimum and wraps to the line limit", ()
   assert.deepEqual(wrapLines("Tom Brady", "body700", 9, 120, 2), ["Tom Brady"]);
 });
 
+// ── Refunded orders (owner, Nov 28 2026: "can you make it so i can still print baggy labels even if refunded") ──
+
+test("a refunded order's bag says REFUNDED by the tier, white on a black pill (4x6, 50 x 80 mm and the other stocks): the name keeps its size, nothing overlaps", () => {
+  const stocks: [string, LabelStock, "beside" | "below" | null][] = [
+    ["4x6 at 3.2 in", DEFAULT, "beside"], ["50 x 80 mm", MM50, "beside"], ["4x6 at 2 in", stockPoints("4x6", 2), null], ["4x6 at 4 in", stockPoints("4x6", 4), null],
+    ["3x5 at 2.6 in", stockPoints("3x5", 2.6), null], ["4x3 at 3.2 in", stockPoints("4x3", 3.2), null], ["4x3 at 2 in", stockPoints("4x3", 2), null],
+  ];
+  const bags: [string, LabelBag][] = [
+    ["1 card", bag(1)], ["4 cards", bag(4)], ["16 cards", bag(16)], ["40 cards", bag(40)],
+    ["Diamond", bag(3, { tierName: "Diamond", bagCode: "CD-2549-D", orderNumber: "CD-2549" })],
+    ["Fast Pass, long Bag ID", bag(4, { tierName: "Fast Pass", bagCode: "CD-12345-F12", orderNumber: "CD-12345" })],
+    ["long name, other bags", bag(12, { customerName: "Maria de los Angeles Gutierrez-Fernandez", bagCode: "CD-12345-P12", orderNumber: "CD-12345", otherBags: [{ bagCode: "CD-12345-G", tierName: "Gold", cardCount: 12 }] })],
+    ["pre-grades", withPg(bag(4), [0, 2], { 2: "PSA 9" })],
+  ];
+  for (const [where, stock, expected] of stocks) {
+    for (const [what, plain] of bags) {
+      const label = `${where}, ${what}`;
+      const b = { ...plain, refunded: true };
+      const was = planBagLabel(plain, stock);
+      const { page, fit } = planBagLabel(b, stock);
+      checkLabel(b, stock, page, label);
+      // Nothing new on top of anything (the plain label's own overlaps, if any, are not this change's)
+      if (!overlaps(was.page).length) assert.deepEqual(overlaps(page), [], `${label}: nothing printed on top of something else`);
+      // The name keeps its size and lines, the QR its size and place
+      assert.deepEqual([fit.nameSize, fit.nameLines], [was.fit.nameSize, was.fit.nameLines], `${label}: the customer's name as without the mark`);
+      assert.deepEqual(qrs(page), qrs(was.page), `${label}: the QR as without the mark`);
+      // Exactly one REFUNDED: the tier's face, white, at least the smallest type, on a black pill
+      const { word, pill } = refundedMarkOf(page);
+      assert.equal(words(page).filter((t) => t === REFUNDED_MARK).length, 1, `${label}: one REFUNDED`);
+      assert.ok(word && pill, `${label}: REFUNDED on its pill`);
+      assert.deepEqual([word.font, word.color], ["display900", "paper"], `${label}: white, the tier's face`);
+      assert.ok(word.size >= LABEL_LIMITS.minTextPt - 1e-9, `${label}: REFUNDED is ${word.size}pt`);
+      assert.ok(near(pill.radius ?? 0, pill.h / 2), `${label}: a pill`);
+      // In the tier row: under the banner, above the heavy rule under the tier, inside the printed width
+      const banner = bannerOf(page) as LabelRect;
+      const rule = listFrame(page);
+      assert.ok(pill.y >= banner.y + banner.h && pill.y + pill.h <= rule.top - 1 - 1e-6, `${label}: in the tier row (${pill.y.toFixed(1)}..${(pill.y + pill.h).toFixed(1)}, rule at ${rule.top.toFixed(1)})`);
+      assert.ok(pill.x >= rule.xi - 1e-6 && pill.x + pill.w <= rule.xi + rule.Wi + 1e-6, `${label}: inside the printed width`);
+      // Beside the tier: after the tier name, before the Bag ID, on its line; else under the tier, at the list's left
+      const tier = texts(page).find((t) => t.font === "display900" && t.color === "ink" && t.y > banner.y + banner.h && t !== tabOf(page).letter)!;
+      const id = texts(page).find((t) => t.font === "mono600" && t.text === b.bagCode && Math.abs(t.y - tier.y) < 0.01)!;
+      assert.ok(tier && id, `${label}: the tier row`);
+      // (a Bag ID of today's length: CD-2549-P, CD-10482-P; a longer one may need the line under the tier)
+      if (expected && b.bagCode.length <= 10) assert.equal(fit.refundedMark, expected, `${label}: where the mark is`);
+      if (fit.refundedMark === "beside") {
+        assert.ok(pill.x >= tier.x + tier.width + 1 && pill.x + pill.w <= id.x - 1, `${label}: between the tier and the Bag ID`);
+        assert.ok(pill.y <= capBox(tier).y1 + 1 && pill.y + pill.h >= tier.y - 1, `${label}: on the tier's line`);
+      } else {
+        assert.equal(fit.refundedMark, "below", label);
+        assert.ok(pill.y >= tier.y && near(pill.x, rule.xi), `${label}: under the tier`);
+        assert.equal(tier.text, printable(b.tierName.toUpperCase(), "display900"), `${label}: under it, the tier name stays whole`);
+      }
+      // The tier keeps its size; the Bag ID its size and text
+      const wasBanner = bannerOf(was.page) as LabelRect;
+      const wasTier = texts(was.page).find((t) => t.font === "display900" && t.color === "ink" && Math.abs(t.y - tier.y) < 30 && t.y > wasBanner.y + wasBanner.h && t !== tabOf(was.page).letter)!;
+      const wasId = texts(was.page).find((t) => t.font === "mono600" && t.text === b.bagCode && Math.abs(t.y - wasTier.y) < 0.01)!;
+      assert.ok(tier.size <= wasTier.size + 1e-9 && near(id.size, wasId.size), `${label}: the tier row's type`);
+      // Beside the tier, the row keeps its height: every card listed as before
+      if (fit.refundedMark === "beside") {
+        assert.equal(fit.shown, was.fit.shown, `${label}: the same cards listed`);
+        assert.deepEqual(page.cardCodes, was.page.cardCodes, `${label}: the same cards listed`);
+      }
+      // The same bag not refunded: no mark at all
+      assert.equal(was.fit.refundedMark, null);
+      assert.ok(!words(was.page).includes(REFUNDED_MARK), `${label}: no REFUNDED on an ordinary bag`);
+      assert.deepEqual(planBagLabel({ ...plain, refunded: false }, stock).page, was.page, `${label}: refunded: false is the ordinary label`);
+    }
+  }
+  // On the owner's 4x6 at 3.2 in the tier stays whole beside it; a tier and Bag ID too long for the 50 x 80 mm row
+  // put it under the tier only when that costs no card: here the tier name is cut instead and every card still shows
+  const fast = bag(4, { tierName: "Fast Pass", bagCode: "CD-12345-F12", orderNumber: "CD-12345", refunded: true });
+  const narrow = planBagLabel(fast, MM50);
+  assert.equal(narrow.fit.refundedMark, "beside");
+  assert.equal(narrow.fit.shown, planBagLabel({ ...fast, refunded: false }, MM50).fit.shown);
+  const roomy = bag(1, { customerName: "Maria de los Angeles Gutierrez-Fernandez", bagCode: "CD-12345-P12", orderNumber: "CD-12345", refunded: true });
+  assert.equal(planBagLabel(roomy, MM50).fit.refundedMark, "below", "a whole tier name under the mark when nothing is lost");
+});
+
+test("refunded labels print: the PDF has the page, the JSON route answer lays REFUNDED out", async () => {
+  const b = { ...bag(4), refunded: true };
+  const { bytes } = await renderLabelPdf(layoutBagLabels(b, DEFAULT), { title: "Bag label CD-10482-P" });
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
+  const out = path.join(process.cwd(), "tests", "intake", "out");
+  mkdirSync(out, { recursive: true });
+  writeFileSync(path.join(out, "sample-refunded.pdf"), bytes);
+  writeFileSync(path.join(out, "sample-refunded-50x80.pdf"), (await renderLabelPdf(layoutBagLabels(b, MM50), { title: "Bag label CD-10482-P" })).bytes);
+  const json = (await (await labelResponse(new Request("http://x/api?format=json"), [{ ...b, id: "b1", orderId: "o1", labelPrintedAt: null }], { stock: "4x6", contentWidthIn: 3.2 }, "CD-10482")).json()) as LabelPreviewResponse;
+  assert.ok(json.bags[0].labels[0].elements.some((e) => e.kind === "text" && e.text === REFUNDED_MARK));
+});
+
 // ── The loader, against a tiny in-memory stand-in for the Supabase client ──
 
 type Row = Record<string, unknown>;
@@ -1216,6 +1319,9 @@ function fakeAdmin(tables: Record<string, Row[]>): SupabaseClient {
       select: () => q,
       eq: (col: string, v: unknown) => ((out = out.filter((r) => r[col] === v)), q),
       in: (col: string, vs: unknown[]) => ((out = out.filter((r) => vs.includes(r[col]))), q),
+      // Paged reads (fetchAll): by the column, then the requested rows
+      order: (col: string) => ((out = [...out].sort((a, b) => String(a[col]).localeCompare(String(b[col])))), q),
+      range: (from: number, to: number) => ((out = out.slice(from, to + 1)), q),
       then: (resolve: (v: { data: Row[]; error: null }) => unknown) => resolve({ data: out, error: null }),
     };
     return q;
@@ -1296,6 +1402,23 @@ test("loader: an order that paid for more pre-grades than it has cards flagged g
   const other = "00000000-0000-4000-8000-000000000002";
   const elsewhere = { ...TABLES, order_services: [{ order_id: other, service_id: "pregrade", quantity: 9 }] };
   assert.deepEqual(await pg(elsewhere), [[false, true, true, false], [false, false]]);
+});
+
+test("loader: a refunded order's bags list every card in them, refunded ones too, and are marked refunded; so does an order whose every card was refunded", async () => {
+  // Payment refunded (a full refund also cancels the order)
+  const refundedOrder = { ...TABLES, orders: [{ ...TABLES.orders[0], payment_status: "refunded" }] };
+  const { bags, error } = await loadLabelBags(fakeAdmin(refundedOrder), { orderId: ORDER });
+  assert.equal(error, null);
+  assert.deepEqual(bags.map((b) => [b.bagCode, b.refunded, b.cards.map((c) => c.seq)]), [["CD-10482-P", true, [1, 2, 3, 4]], ["CD-10482-G", true, [5, 6, 7]]], "c7 (refunded) listed; c8 (no bag) not");
+  assert.deepEqual(bags[0].otherBags, [{ bagCode: "CD-10482-G", tierName: "Gold", cardCount: 3 }]);
+  for (const b of bags) checkLabel(b, DEFAULT, layoutBagLabel(b, DEFAULT), `refunded ${b.bagCode}`);
+  assert.ok(words(layoutBagLabel(bags[1], DEFAULT)).includes(REFUNDED_MARK));
+  assert.deepEqual((await loadLabelBags(fakeAdmin(refundedOrder), { bagId: BAG_G })).bags.map((b) => [b.refunded, b.cards.length]), [[true, 3]]);
+  // Every card refunded, the order still paid
+  const allRefunded = { ...TABLES, cards: TABLES.cards.map((c) => ({ ...c, status: "refunded" })) };
+  assert.deepEqual((await loadLabelBags(fakeAdmin(allRefunded), { orderId: ORDER })).bags.map((b) => [b.refunded, b.cards.length]), [[true, 4], [true, 3]]);
+  // One card refunded on an order still paid: not a refunded order (the first loader test: c7 left out, no mark)
+  assert.deepEqual((await loadLabelBags(fakeAdmin(TABLES), { orderId: ORDER })).bags.map((b) => [b.refunded ?? false, b.cards.length]), [[false, 4], [false, 2]]);
 });
 
 test("routes' response: a two-tier order is 2 one-page labels; JSON has labels[1] per bag and no tag; ?tag=1 is ignored", async () => {

@@ -28,6 +28,12 @@ import { LabelPrintButton } from "./label-print-button";
  *      label shows the due date.
  *    - `not_allowed`: the server's reason shows under the button; a tap
  *      asks again (a card may have been added since).
+ *    - A refunded order (`refunded` in the plan; owner, Nov 28 2026: "can you
+ *      make it so i can still print baggy labels even if refunded"): its cards
+ *      that are here are bagged as `bag_in_shop` (refunded ones too, no status
+ *      change, no email) and its labels list every card and say REFUNDED.
+ *      Only an order cancelled without a refund, or awaiting payment, is
+ *      blocked up front.
  *    - Cards added after the order arrived (`addedLater`, any mode): the
  *      dialog asks "3 cards were added after the order arrived. Are they
  *      here with you?", each card ticked by default. "Yes, add them and
@@ -177,11 +183,15 @@ const RECEIVED_FROM: Record<PreparePlan["receivedOnSource"], string> = {
   today: "today",
 };
 
-/** Known before asking the server: orders that can never have labels. */
-function knownBlock(status: string | null | undefined, paymentStatus: string | null | undefined): string | null {
-  if (paymentStatus === "refunded") return "Refunded order: no labels.";
-  if (status === "cancelled") return "Cancelled order: no labels.";
+/**
+ * Known before asking the server: orders that can never have labels. A
+ * refunded order can (its cards may still be here, to ship back: payment
+ * refunded, which also cancels it, or `cardsRefunded`, every card refunded).
+ */
+function knownBlock(status: string | null | undefined, paymentStatus: string | null | undefined, cardsRefunded = false): string | null {
   if (status === "awaiting_payment") return "Not paid yet: no labels until it is.";
+  if (paymentStatus === "refunded" || cardsRefunded) return null;
+  if (status === "cancelled") return "Cancelled order: no labels.";
   return null;
 }
 
@@ -193,6 +203,11 @@ type Props = {
   /** orders.status and payment_status: an order that can't have labels shows no button, or a disabled one (`whenBlocked`). */
   status?: string | null;
   paymentStatus?: string | null;
+  /**
+   * Every card on the order is refunded (lib/intake/refunded-order.ts isRefundedOrder, when the page knows the
+   * cards): a refunded order, so its labels print even when it was cancelled without the payment refunded.
+   */
+  refunded?: boolean;
   /** Print just these bags (no bagging): the Bags board and the "Bags missing labels" queue. */
   bags?: BagRef[];
   /** The label stock when the page knows it (skips reading the settings). */
@@ -202,7 +217,7 @@ type Props = {
   variant?: "primary" | "secondary";
   /** "sm": smaller type, for a row of small buttons (still 44 px tall). */
   size?: "md" | "sm";
-  /** An order that can't have labels (refunded, cancelled, awaiting payment): no button, or a disabled one with the reason. */
+  /** An order that can't have labels (cancelled without a refund, awaiting payment): no button, or a disabled one with the reason. */
   whenBlocked?: "hide" | "disable";
   /**
    * Reload the page as soon as cards are bagged (pages where this button
@@ -231,6 +246,7 @@ export function PrintOrderLabels({
   orderNumber,
   status,
   paymentStatus,
+  refunded = false,
   bags: onlyBags,
   paper,
   children,
@@ -272,7 +288,7 @@ export function PrintOrderLabels({
   const single = !!onlyBags && onlyBags.length === 1;
   const buttonText = children ?? (single ? "Print label" : "Print labels");
   // Known from the order itself: the button is disabled with this reason
-  const reason = onlyBags ? null : knownBlock(status, paymentStatus);
+  const reason = onlyBags ? null : knownBlock(status, paymentStatus, refunded);
 
   function setAsk(next: Ask | null) {
     askRef.current = next;

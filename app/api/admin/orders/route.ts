@@ -10,8 +10,17 @@ import { MAX_CARD_PHOTOS } from "@/lib/site-config";
 import { isOurCardPhoto } from "@/lib/intake/photos";
 import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
+import { getPrepCardCents } from "@/lib/show-dropoff-services";
 
 const TIER_IDS = ["regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"] as const;
+/**
+ * A card's service: a restoration tier, or PSA Prep ("prep": its own Prep bag
+ * and label, never the order's restoration tier; owner, Nov 28 2026: "make it
+ * so when orders have preps and restorations it prints two labels for the
+ * baggys"). Prep is priced at the card's custom price, else the order's,
+ * else the admin's Prep price.
+ */
+const CARD_TIER_IDS = [...TIER_IDS, "prep"] as const;
 
 const BodySchema = z.object({
   order_type: z.enum(["online", "dropoff"]).default("dropoff"),
@@ -38,7 +47,7 @@ const BodySchema = z.object({
     card_set: z.string().optional(),
     card_year: z.string().optional(),
     card_number: z.string().max(40).optional(),
-    tier: z.enum(TIER_IDS).optional(),
+    tier: z.enum(CARD_TIER_IDS).optional(),
     price_per_card_cents: z.number().int().positive().optional(),
     // Picked from the card catalog (lib/card-catalog-pick.ts checks them)
     catalog_card_id: z.string().max(120).optional(),
@@ -95,7 +104,7 @@ export async function POST(request: Request) {
 
   // Tier prices as the admin set them (restoration_settings over the
   // defaults), like checkout. Never priced without them.
-  const usedTiers = [...new Set([d.restoration_tier, ...d.cards.map((c) => c.tier)].filter(Boolean))] as RestorationTierId[];
+  const usedTiers = [...new Set([d.restoration_tier, ...d.cards.map((c) => c.tier)].filter((t) => !!t && t !== "prep"))] as RestorationTierId[];
   const liveTiers: Partial<Record<RestorationTierId, RestorationTier>> = {};
   if (usedTiers.length > 0) {
     const { data: tierSettings, error: tierSettingsError } = await admin
@@ -112,8 +121,12 @@ export async function POST(request: Request) {
   }
   // A manual order has no declared values, so Diamond (a share of value) is $0, as before
   const tierPriceCents = (id: RestorationTierId) => getCardPriceCents(liveTiers[id] ?? RESTORATION_TIERS[id]);
+  // PSA Prep's price, for a Prep card with no price of its own or the order's
+  const prepCents = d.cards.some((c) => c.tier === "prep") ? await getPrepCardCents() : 0;
 
   function cardPriceCents(card: typeof d.cards[number]): number {
+    // A Prep card is never priced at the order's restoration tier
+    if (card.tier === "prep") return card.price_per_card_cents ?? d.price_per_card_cents ?? prepCents;
     if (card.tier) return tierPriceCents(card.tier);
     if (card.price_per_card_cents) return card.price_per_card_cents;
     if (d.restoration_tier) return tierPriceCents(d.restoration_tier);
@@ -359,7 +372,8 @@ export async function POST(request: Request) {
     catalog_image_url: picks.fields[i]?.catalog_image_url ?? null,
   }));
   // cards.tier is optional: the live database has no such column, and inserting
-  // it made the whole insert fail, so manual orders were saved with no cards
+  // it made the whole insert fail, so manual orders were saved with no cards.
+  // A Prep card keeps 'prep' (its own Prep bag), whatever the order's tier.
   const { error: cardsErr } = await admin.from("cards").insert(
     (hasCatalog ? withCatalog : cardRows).map((row, i) => ({ ...row, tier: d.cards[i].tier ?? d.restoration_tier ?? null }))
   );
