@@ -18,6 +18,8 @@ import { siteUrl } from "@/lib/site-url";
 import { findCode } from "@/lib/creator-portal";
 import { withRefusalTracking } from "@/lib/checkout-funnel-server";
 import { CHECKOUT_SESSION_MINUTES } from "@/lib/tier-slots";
+import { orderSmsConsent } from "@/lib/sms-checkout";
+import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 
 const CardSchema = z.object({
   card_name: z.string().trim().min(1).max(200),
@@ -508,6 +510,16 @@ async function createPrepCheckout(request: Request) {
   }
 
   await admin.from("orders").update({ stripe_session_id: session.id }).eq("id", order.id);
+
+  // Optional text updates (the box under the phone): saved after this answer
+  // goes out, never holding up or failing checkout (lib/sms-checkout.ts)
+  recordOrderSmsConsentLater(orderSmsConsent({
+    smsOptIn: body?.smsOptIn,
+    phone: d.customer_phone,
+    email: d.customer_email,
+    orderId: order.id,
+    source: "prep_checkout",
+  }));
 
   return Response.json({ url: session.url });
 }

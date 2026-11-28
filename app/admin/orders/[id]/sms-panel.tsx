@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/admin-ui/skeleton";
 import { smsConfigured } from "@/lib/sms/config";
 import { smsForOrder } from "@/lib/sms/messages";
 import { formatPhone } from "@/lib/sms/phone";
-import { consentSourceLabel, smsKindLabel, smsStatusBadge, smsWhen } from "@/app/admin/texts/_components/text-helpers";
+import { consentSourceLabel, heldUntil, smsKindLabel, smsStatusBadge, smsWhen } from "@/app/admin/texts/_components/text-helpers";
 
 /**
  * The order page's "Text updates" card (lib/sms): whether the customer agreed
@@ -103,7 +103,7 @@ async function SmsPanelBody({ orderId }: { orderId: string }) {
                 </div>
                 <p className="text-muted-foreground mt-0.5">
                   {smsWhen(when)}
-                  {m.status === "queued" && m.send_after && Date.parse(m.send_after) > Date.now() ? ` · goes out ${smsWhen(m.send_after)}` : ""}
+                  {heldUntil(m) ? ` · goes out ${smsWhen(heldUntil(m))}` : ""}
                 </p>
                 {m.skip_reason && <p className="text-muted-foreground mt-0.5">{m.skip_reason}</p>}
                 {m.error && <p className="text-red-700 mt-0.5 font-mono break-words">{m.error}</p>}

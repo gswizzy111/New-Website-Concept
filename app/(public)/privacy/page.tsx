@@ -745,6 +745,57 @@ export default function PrivacyPage() {
             </ul>
           </section>
 
+          {/* ─── 14. Text Messages ────────────────────────────────────────────── */}
+          <section id="text-messages">
+            <h2 className="caps mb-5 font-display text-[28px] font-black leading-[1] text-ink md:text-[36px] [text-wrap:balance]">14. Text Messages</h2>
+            <p>
+              This section covers <strong>The Card Doc text updates</strong>: order updates and
+              restoration-spot alerts by text, for people who sign up for them at checkout or on
+              the restoration waitlist. It applies from November 28, 2026. Our{" "}
+              <a href="/sms-terms" className="font-bold text-cobalt underline decoration-2 underline-offset-4 hover:text-ink">
+                SMS Terms
+              </a>{" "}
+              explain the program in full.
+            </p>
+            <p>When you sign up for texts, we collect:</p>
+            <ul className="list-disc space-y-2.5 pl-6">
+              <li>
+                <strong>Your mobile number</strong>, linked to your order or waitlist sign-up
+              </li>
+              <li>
+                <strong>A record of your consent:</strong> the exact words next to the box you
+                ticked, their version, and the date and time
+              </li>
+              <li>
+                <strong>Our texts to you:</strong> what each text said and whether it was delivered
+              </li>
+              <li>
+                <strong>Your texts to us:</strong> your replies, including STOP, START and HELP
+              </li>
+            </ul>
+            <p>
+              We use this only to send the texts you asked for, to read and answer your replies
+              (we forward them to our team by email), to honor STOP requests, and to show what you
+              agreed to and when. Telnyx delivers our texts and receives your phone number and the
+              words of each text.
+            </p>
+            <p className="font-semibold">
+              No mobile information will be shared with third parties or affiliates for marketing
+              or promotional purposes. Text messaging originator opt-in data and consent are not
+              shared with any third parties, except the service providers that deliver our texts
+              (Telnyx).
+            </p>
+            <p>
+              You can stop texts at any time by replying STOP, and get help by replying HELP. Msg
+              &amp; data rates may apply. Signing up for texts is never a condition of purchase.
+            </p>
+            <p>
+              We keep the record of your consent and of any STOP or START reply. These records
+              can&rsquo;t be changed, and we keep them even after a deletion request, because they
+              show what you agreed to and make sure we never text a number that has opted out.
+            </p>
+          </section>
+
           <div className="mt-12 rounded-[18px] bg-sun p-6 text-ink md:p-8 [&_a]:!text-ink [&_a:hover]:!decoration-cobalt">
             <p className="label-caps mb-3 text-[18px] text-ink">
               QUICK REFERENCE — DATA DELETION

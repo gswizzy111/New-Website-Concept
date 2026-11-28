@@ -53,6 +53,13 @@ export function smsWhen(iso: string | null | undefined): string {
   return `${d.toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} ET`;
 }
 
+/** When a waiting text is held for later (quiet hours, a busy moment at Telnyx), or null. */
+export function heldUntil(m: { status: string; send_after: string | null }, nowMs: number = Date.now()): string | null {
+  if (m.status !== "queued" || !m.send_after) return null;
+  const at = Date.parse(m.send_after);
+  return Number.isFinite(at) && at > nowMs ? m.send_after : null;
+}
+
 export type SmsSetupStatus = {
   apiKey: boolean;
   fromNumber: string | null;

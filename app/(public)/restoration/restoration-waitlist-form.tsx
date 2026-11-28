@@ -2,7 +2,10 @@
 
 import { useId, useState } from "react";
 import { SMS_WAITLIST_CONSENT_TEXT } from "@/lib/sms/consent-text";
-import { consentParts, waitlistSmsProblem } from "@/lib/sms-public";
+import { waitlistSmsProblem } from "@/lib/sms-public";
+import { SmsConsentWords } from "@/components/checkout/sms-opt-in";
+import { CHOICE, CHOICE_FOCUS, CHOICE_ON } from "@/components/checkout/form-styles";
+import { cn } from "@/lib/utils";
 
 export function RestorationWaitlistForm({ onSuccess }: { onSuccess?: () => void } = {}) {
   const [form, setForm] = useState({ name: "", email: "", phone: "" });
@@ -68,9 +71,15 @@ export function RestorationWaitlistForm({ onSuccess }: { onSuccess?: () => void 
         className={inp}
       />
       {showSms && (
+        // The checkout's optional-box tile; the links open a new tab, so the form keeps what's typed
         <label
           htmlFor={smsId}
-          className="-mx-2 flex min-h-11 animate-[fade-in_220ms_ease-out_both] cursor-pointer items-start gap-3 rounded-[10px] px-2 py-2 text-left text-[14px] leading-[1.5] text-ink transition-colors duration-150 hover:bg-chalk motion-reduce:animate-none"
+          className={cn(
+            "flex min-h-11 animate-[fade-in_220ms_ease-out_both] cursor-pointer items-start gap-3 px-3.5 py-3 text-left text-[14px] leading-[1.5] text-ink-soft motion-reduce:animate-none",
+            CHOICE,
+            CHOICE_FOCUS,
+            smsOptIn && CHOICE_ON
+          )}
         >
           <input
             id={smsId}
@@ -80,23 +89,7 @@ export function RestorationWaitlistForm({ onSuccess }: { onSuccess?: () => void 
             onChange={(e) => setSmsOptIn(e.target.checked)}
           />
           <span>
-            {consentParts(SMS_WAITLIST_CONSENT_TEXT).map((p, i) =>
-              p.href ? (
-                // A new tab, so the half-filled form stays as it is
-                <a
-                  key={i}
-                  href={p.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-bold text-cobalt underline decoration-2 underline-offset-2 hover:text-ink"
-                >
-                  {p.text}
-                  <span className="sr-only"> (opens in a new tab)</span>
-                </a>
-              ) : (
-                <span key={i}>{p.text}</span>
-              )
-            )}
+            <SmsConsentWords text={SMS_WAITLIST_CONSENT_TEXT} />
           </span>
         </label>
       )}

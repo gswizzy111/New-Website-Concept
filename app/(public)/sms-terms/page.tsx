@@ -113,7 +113,7 @@ export default function SmsTermsPage() {
             <h2 className={H2}>Overview</h2>
             <p>
               These SMS Terms cover <strong>The Card Doc text updates</strong>, the text message
-              (SMS) program run by <strong>The Card Doc LLC</strong> (&ldquo;The Card Doc,&rdquo;
+              (SMS) program run by <strong>The Card Doc LLC</strong>{" "}(&ldquo;The Card Doc,&rdquo;
               &ldquo;we,&rdquo; &ldquo;our,&rdquo; or &ldquo;us&rdquo;). They explain which texts we
               send, how you sign up, how often we text and how to stop. They apply along with our{" "}
               <Link href="/terms" className={LINK}>Terms of Service</Link> and{" "}
@@ -184,7 +184,7 @@ export default function SmsTermsPage() {
           <section id="cost">
             <h2 className={H2}>4. Cost</h2>
             <p>
-              <strong>Msg &amp; data rates may apply.</strong> We don&rsquo;t charge for our texts,
+              <strong>Msg &amp; data rates may apply.</strong>{" "}We don&rsquo;t charge for our texts,
               but your mobile carrier may charge you for texts you send and receive, depending on
               your plan.
             </p>
@@ -219,7 +219,7 @@ export default function SmsTermsPage() {
           <section id="delivery">
             <h2 className={H2}>6. Delivery</h2>
             <p>
-              <strong>Carriers are not liable for delayed or undelivered messages.</strong> Texts
+              <strong>Carriers are not liable for delayed or undelivered messages.</strong>{" "}Texts
               depend on your carrier and your phone&rsquo;s signal, so a text can arrive late or
               not at all. You can always check an order on our{" "}
               <Link href="/track" className={LINK}>Track Order</Link> page.
@@ -290,7 +290,7 @@ export default function SmsTermsPage() {
             <p className="label-caps mb-3 text-[18px] text-ink">Quick reference</p>
             <p className="text-[16px] leading-relaxed text-ink">
               Reply <strong>STOP</strong> to cancel. Reply <strong>HELP</strong> for help. Reply{" "}
-              <strong>START</strong> to rejoin. Msg frequency varies. Msg &amp; data rates may
+              <strong>START</strong>{" "}to rejoin. Msg frequency varies. Msg &amp; data rates may
               apply.
             </p>
           </div>

@@ -25,6 +25,8 @@ import {
   GIFT_CARD_IN_USE_MESSAGE, attachGiftCardHold, giftCardExpiry, holdGiftCard, releaseGiftCardHold,
 } from "@/lib/gift-card-holds";
 import { withRefusalTracking } from "@/lib/checkout-funnel-server";
+import { orderSmsConsent } from "@/lib/sms-checkout";
+import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 
 const AddressSchema = z.object({
   street1: z.string().min(1),
@@ -812,6 +814,16 @@ async function createRestorationCheckout(request: Request) {
   // Save Stripe session ID (on the order, and on the gift card hold)
   await admin.from("orders").update({ stripe_session_id: session.id }).eq("id", order.id);
   await attachGiftCardHold(admin, holdId, { sessionId: session.id });
+
+  // Optional text updates (the box under the phone): saved after this answer
+  // goes out, never holding up or failing checkout (lib/sms-checkout.ts)
+  recordOrderSmsConsentLater(orderSmsConsent({
+    smsOptIn: body?.smsOptIn,
+    phone: data.customer.phone,
+    email: data.customer.email,
+    orderId: order.id,
+    source: "restoration_checkout",
+  }));
 
   return Response.json({ url: session.url });
 }

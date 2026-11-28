@@ -44,8 +44,9 @@ const MAX_PER_REQUEST = 25;
 // Texts sent at once, and how long one may take
 const TEXT_CONCURRENCY = 10;
 const TEXT_TIMEOUT_MS = 6_000;
-// Telnyx texts sent at once (10DLC numbers have a per-second limit)
-const TELNYX_CONCURRENCY = 5;
+// Telnyx texts handed over at once (Telnyx queues them to the number's 10DLC
+// rate itself); two rounds per part keep the request inside its time limit
+const TELNYX_CONCURRENCY = 10;
 
 function personalize(template: string, firstName: string): string {
   return mergeFirstName(template, firstName);

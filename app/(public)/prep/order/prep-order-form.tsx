@@ -18,6 +18,7 @@ import { US_STATES } from "@/lib/constants";
 import { bulkDiscountCentsOf, bulkDiscountPercent } from "@/lib/bulk-pricing";
 import { FIELD_MESSAGES, isUSState, isValidEmail, isValidPhone } from "@/lib/checkout-validation";
 import { FieldNote } from "@/components/checkout/field-note";
+import { SmsOptIn } from "@/components/checkout/sms-opt-in";
 
 type CardRow = CardIdentity & {
   id: string;
@@ -79,6 +80,8 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   // Email and phone are checked once the customer has typed in them and moved on
   const [leftEmail, setLeftEmail] = useState(false);
   const [leftPhone, setLeftPhone] = useState(false);
+  // Optional text updates (unchecked until ticked)
+  const [smsOptIn, setSmsOptIn] = useState(false);
 
   // Cards
   const [cards, setCards] = useState<CardRow[]>([emptyCard()]);
@@ -414,6 +417,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
           affiliate_code: appliedCode || undefined,
           customer_notes: notes.trim() || undefined,
           ...submittedSigning(signing, slabCards),
+          smsOptIn: smsOptIn || undefined,
         }),
       });
       const data = await res.json();
@@ -503,6 +507,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
               <FieldNote id="prep-phone-note" text={phoneNote} />
             </Need>
           </div>
+          <SmsOptIn checked={smsOptIn} onChange={setSmsOptIn} phone={phone} />
         </div>
 
         {/* Cards */}
