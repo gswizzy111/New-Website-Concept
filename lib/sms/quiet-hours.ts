@@ -3,8 +3,9 @@
  * time zone, taken from the state on the order's address. A state that
  * spans two zones (Florida's panhandle, West Texas ...) must be inside the
  * window in both, so nobody is texted before 9 or after 8 wherever they are
- * in it. Unknown or missing state: New York time, 10:00 to 20:00 (an hour
- * later, so the Pacific coast isn't texted at 6). Pure.
+ * in it. Unknown or missing state (drop-off orders, waitlist texts): 12:00
+ * to 20:00 New York time, which is 9:00 to 17:00 on the Pacific coast, so
+ * it's inside 9:00-20:00 anywhere in the continental US. Pure.
  */
 
 export type SendWindow = { zones: string[]; openHour: number; closeHour: number; known: boolean };
@@ -51,13 +52,16 @@ const STATE_NAMES: Record<string, string> = {
   YUKON: "YT", "NORTHWEST TERRITORIES": "NT", NUNAVUT: "NU",
 };
 
+/** No state to go by: 12:00-20:00 Eastern (9:00-17:00 Pacific). */
+export const UNKNOWN_STATE_WINDOW: SendWindow = { zones: [ET], openHour: 12, closeHour: 20, known: false };
+
 /** The send window for a state ("TX", "Texas", " tx ") or null / unknown. */
 export function sendWindowForState(state: string | null | undefined): SendWindow {
   const raw = String(state ?? "").trim().toUpperCase().replace(/[.\s]+/g, " ").trim();
   const code = STATE_ZONES[raw] ? raw : STATE_NAMES[raw];
   const zones = code ? STATE_ZONES[code] : undefined;
   if (zones) return { zones, openHour: 9, closeHour: 20, known: true };
-  return { zones: [ET], openHour: 10, closeHour: 20, known: false };
+  return UNKNOWN_STATE_WINDOW;
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();

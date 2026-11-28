@@ -357,7 +357,9 @@ async function sendTelnyxTexts({ admin, people, matchWaitlistId, text, createdBy
   const phones = [...new Set(withPhone.map((p) => toE164(p.phone)).filter((p): p is string => !!p))];
   if (ids.length === 0) return { ...none, error: null };
 
-  const consentQuery = () => admin.from("sms_consents").select("phone_e164, waitlist_id").eq("source", "waitlist");
+  // Newest first: a person who signed up again is texted at their current number
+  const consentQuery = () => admin.from("sms_consents").select("phone_e164, waitlist_id, created_at").eq("source", "waitlist")
+    .order("created_at", { ascending: false }).order("id", { ascending: false });
   const [byRow, byPhone] = await Promise.all([
     matchWaitlistId ? consentQuery().in("waitlist_id", ids) : Promise.resolve({ data: [], error: null }),
     phones.length ? consentQuery().in("phone_e164", phones) : Promise.resolve({ data: [], error: null }),

@@ -8,7 +8,7 @@
 import { toE164 } from "@/lib/sms/phone";
 import { gsm, withStopLine } from "@/lib/sms/templates";
 
-export type WaitlistConsentRow = { phone_e164: string; waitlist_id: string | null };
+export type WaitlistConsentRow = { phone_e164: string; waitlist_id: string | null; created_at?: string | null };
 export type OptEventRow = { phone_e164: string; event: string; created_at: string };
 
 /** Phones whose latest opt event is an opt-out. Rows ordered oldest first (ties: the later row wins). */
@@ -34,7 +34,9 @@ export type TextPlan<P> = {
 /**
  * matchWaitlistId: consents carry the restoration_waitlist row's id, so it is
  * only matched on that list (the sold-out pop-up's list matches by phone).
- * A consent found by row id texts the number the person agreed with.
+ * A consent found by row id texts the number the person agreed with: when
+ * the row has several (they signed up again with another number), the one
+ * for the row's current phone, else the newest.
  */
 export function planWaitlistTexts<P extends { id: string; phone: string | null }>(
   people: P[],
@@ -42,12 +44,22 @@ export function planWaitlistTexts<P extends { id: string; phone: string | null }
   optedOut: Set<string>,
   { matchWaitlistId }: { matchWaitlistId: boolean },
 ): TextPlan<P> {
-  const byRow = new Map<string, string>();
+  // Newest first (rows without a time keep their order, after the dated ones)
+  const at = (c: WaitlistConsentRow) => {
+    const t = c.created_at ? Date.parse(c.created_at) : NaN;
+    return Number.isFinite(t) ? t : -Infinity;
+  };
+  const sorted = consents.map((c, n) => ({ c, n })).sort((a, b) => at(b.c) - at(a.c) || a.n - b.n).map((x) => x.c);
+  const byRow = new Map<string, string[]>();
   const phones = new Set<string>();
-  for (const c of consents) {
+  for (const c of sorted) {
     if (!c.phone_e164) continue;
     phones.add(c.phone_e164);
-    if (matchWaitlistId && c.waitlist_id && !byRow.has(c.waitlist_id)) byRow.set(c.waitlist_id, c.phone_e164);
+    if (matchWaitlistId && c.waitlist_id) {
+      const list = byRow.get(c.waitlist_id);
+      if (list) list.push(c.phone_e164);
+      else byRow.set(c.waitlist_id, [c.phone_e164]);
+    }
   }
 
   const texts = new Map<string, { phone: string; person: P; ids: string[] }>();
@@ -55,7 +67,10 @@ export function planWaitlistTexts<P extends { id: string; phone: string | null }
   const stopped = new Set<string>();
   for (const person of people) {
     const typed = toE164(person.phone);
-    const phone = byRow.get(person.id) ?? (typed && phones.has(typed) ? typed : null);
+    const rowPhones = byRow.get(person.id);
+    const phone = rowPhones
+      ? (typed && rowPhones.includes(typed) ? typed : rowPhones[0])
+      : (typed && phones.has(typed) ? typed : null);
     if (!phone) {
       const raw = (person.phone ?? "").trim();
       if (raw) noOptIn.add(typed ?? (raw.replace(/\D/g, "") || raw));

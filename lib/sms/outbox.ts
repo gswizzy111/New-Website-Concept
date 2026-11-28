@@ -3,7 +3,7 @@ import { PREVIEW_MODE } from "@/lib/preview";
 import { smsConfigured } from "@/lib/sms/config";
 import { isMissingTable } from "@/lib/sms/db";
 import { toE164, maskPhone } from "@/lib/sms/phone";
-import { nextSendTime, sendWindowForState, type SendWindow } from "@/lib/sms/quiet-hours";
+import { nextSendTime, sendWindowForState, UNKNOWN_STATE_WINDOW, type SendWindow } from "@/lib/sms/quiet-hours";
 import { sendSms, TELNYX_OPTED_OUT_CODE, type SendSmsResult } from "@/lib/sms/telnyx";
 import { gsm, orderSmsText, SMS_WAITLIST_CONFIRM_TEXT, type OrderSmsKind } from "@/lib/sms/templates";
 import { trackingLink } from "@/lib/tracking-carrier";
@@ -24,7 +24,7 @@ import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
  * 24 hours old, and it's 9:00-20:00 for the customer (else it waits for the
  * next opening). A waitlist confirmation needs a waitlist consent, no
  * opt-out and none sent to that phone in the last 24 hours; with no state
- * to go by it goes 10:00-20:00 Eastern.
+ * to go by it goes 12:00-20:00 Eastern, like every text without a state.
  *
  * Telnyx's answer decides the rest: taken -> 'sent' (the delivery webhook
  * later makes it 'delivered' or 'failed'); a clear refusal -> 'failed' (and
@@ -38,7 +38,9 @@ import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
  * sendOneOffSms() sends a reply or a waitlist text at once and logs it. A
  * waitlist text outside texting hours (12:00-20:00 Eastern) is queued with
  * its text for the next opening instead; the send job then sends it after
- * checking the opt-out, the consent and the 24-hour duplicate rule again
+ * checking the opt-out, the consent and the 24-hour rule again (one waitlist
+ * text of each kind per phone per 24 hours, whatever its wording: the text
+ * differs by first name, and one phone can be on several parts of a blast)
  * (and expires it after 24 hours, like order texts).
  */
 
@@ -182,15 +184,15 @@ export function waitlistRowText(row: Pick<OutboxRow, "kind" | "body">): string {
 }
 
 /**
- * What to do with a claimed waitlist text: the signup confirmation (sent
- * 10:00-20:00 Eastern, no state to go by) or a "we're open" text queued
- * outside texting hours (12:00-20:00 Eastern). Pure.
+ * What to do with a claimed waitlist text: the signup confirmation or a
+ * "we're open" text queued outside texting hours. Neither has a state to go
+ * by: both go 12:00-20:00 Eastern. Pure.
  */
 export function decideWaitlistText(i: {
   row: OutboxRow;
   optedOut: boolean;
   hasConsent: boolean;
-  /** The same text already went (or may have gone) to this phone in the last 24 hours. */
+  /** A waitlist text of this kind already went (or may have gone) to this phone in the last 24 hours. */
   duplicate: boolean;
   now: Date;
 }): OrderTextDecision {
@@ -205,7 +207,7 @@ export function decideWaitlistText(i: {
   if (i.duplicate) return { action: "skip", reason: "already_sent" };
   const created = Date.parse(row.created_at);
   if (!Number.isFinite(created) || now.getTime() - created > ORDER_TEXT_MAX_AGE_MS) return { action: "expire" };
-  const next = nextSendTime(now, row.kind === "waitlist_confirm" ? sendWindowForState(null) : WAITLIST_WINDOW);
+  const next = nextSendTime(now, WAITLIST_WINDOW);
   if (next) return { action: "hold", sendAfter: next };
   return { action: "send", to, text };
 }
@@ -255,8 +257,8 @@ export interface OutboxStore {
   otherKinds(orderId: string, exceptId: string): Promise<string[]>;
   /** The phone has a waitlist text consent. */
   waitlistConsent(phone: string): Promise<boolean>;
-  /** Another row sent (or maybe sent) the same text to the phone in the last 24 hours. */
-  sentRecently(phone: string, kind: string, body: string, exceptId: string): Promise<boolean>;
+  /** Another row of this kind went (or may have gone) to the phone in the last 24 hours, whatever its text. */
+  sentRecently(phone: string, kind: string, exceptId: string): Promise<boolean>;
   update(id: string, patch: Record<string, unknown>): Promise<void>;
   /** Claimed rows that weren't tried: back to 'queued' as they were. */
   release(ids: string[], patch?: Record<string, unknown>): Promise<void>;
@@ -310,7 +312,7 @@ export async function runOutbox(deps: {
           const body = waitlistRowText(row);
           const optedOut = phone ? await store.optedOut(phone) : false;
           const hasConsent = phone ? await store.waitlistConsent(phone) : false;
-          const duplicate = phone && body ? await store.sentRecently(phone, row.kind, body, row.id) : false;
+          const duplicate = phone && body ? await store.sentRecently(phone, row.kind, row.id) : false;
           d = decideWaitlistText({ row, optedOut, hasConsent, duplicate, now: now() });
         } else {
           order = row.order_id ? await store.order(row.order_id) : null;
@@ -433,13 +435,12 @@ export function supabaseOutboxStore(db: Db = createAdminClient()): OutboxStore {
       check(error, "waitlist consent");
       return (data?.length ?? 0) > 0;
     },
-    async sentRecently(phone, kind, body, exceptId) {
+    async sentRecently(phone, kind, exceptId) {
       const { data, error } = await db
         .from("sms_messages")
         .select("id")
         .eq("to_phone", phone)
         .eq("kind", kind)
-        .eq("body", body)
         .neq("id", exceptId)
         .in("status", ["sent", "delivered", "unknown", "sending"])
         .gte("created_at", new Date(Date.now() - 24 * 3_600_000).toISOString())
@@ -475,11 +476,11 @@ export async function processSmsOutbox(o?: { limit?: number; budgetMs?: number }
 // ── One-off texts (replies, waitlist) ────────────────────────────────────────
 
 /**
- * Texting hours for waitlist texts: 9:00-20:00 in both Eastern and Pacific
- * time, so 12:00-20:00 Eastern. Outside them a waitlist text waits for noon
- * Eastern in the queue.
+ * Texting hours for waitlist texts (no state to go by): 12:00-20:00
+ * Eastern, 9:00-17:00 Pacific, the same as any text without a state.
+ * Outside them a waitlist text waits for noon Eastern in the queue.
  */
-export const WAITLIST_WINDOW: SendWindow = { zones: ["America/New_York", "America/Los_Angeles"], openHour: 9, closeHour: 20, known: true };
+export const WAITLIST_WINDOW: SendWindow = UNKNOWN_STATE_WINDOW;
 
 export type OneOffInput = {
   to: string;
@@ -502,8 +503,12 @@ export interface OneOffStore {
   optedOut(phone: string): Promise<boolean>;
   /** reply: the phone texted us (last 60 days) or has any consent. waitlist_open: a waitlist consent. */
   hasConsent(phone: string, kind: OneOffInput["kind"]): Promise<boolean>;
-  /** The same text to the same phone in the last 24 hours that went, may have gone or is waiting to go out. */
-  sentRecently(phone: string, kind: OneOffInput["kind"], body: string): Promise<boolean>;
+  /**
+   * A text of this kind to this phone in the last 24 hours that went, may
+   * have gone or is waiting to go out, whatever its wording. Throws when it
+   * can't tell (nothing is sent then).
+   */
+  sentRecently(phone: string, kind: OneOffInput["kind"]): Promise<boolean>;
   insert(row: Record<string, unknown>): Promise<{ id: string } | { error: string; notSetUp: boolean }>;
   update(id: string, patch: Record<string, unknown>): Promise<void>;
   recordOptOut(phone: string): Promise<void>;
@@ -538,8 +543,8 @@ export async function runOneOff(
       ? "No waitlist text consent for this number."
       : "This number hasn't texted us or agreed to texts.");
   }
-  if (i.kind === "waitlist_open" && (await store.sentRecently(to, i.kind, text))) {
-    return logSkip("already_sent", "This number already got this text in the last 24 hours.");
+  if (i.kind === "waitlist_open" && (await store.sentRecently(to, i.kind))) {
+    return logSkip("already_sent", "This number already got a waitlist text in the last 24 hours.");
   }
 
   const nowIso = now().toISOString();
@@ -593,18 +598,18 @@ export function supabaseOneOffStore(db: Db = createAdminClient()): OneOffStore {
       ]);
       return (!inbound.error && (inbound.data?.length ?? 0) > 0) || (!consent.error && (consent.data?.length ?? 0) > 0);
     },
-    async sentRecently(phone, kind, body) {
+    async sentRecently(phone, kind) {
       const since = new Date(Date.now() - 24 * 3_600_000).toISOString();
       const { data, error } = await db
         .from("sms_messages")
         .select("id")
         .eq("to_phone", phone)
         .eq("kind", kind)
-        .eq("body", body)
         .in("status", ["queued", "sending", "sent", "delivered", "unknown"])
         .gte("created_at", since)
         .limit(1);
-      if (error) return false;
+      // Can't tell: send nothing (sendOneOffSms answers with the error)
+      check(error, "recent texts");
       return (data?.length ?? 0) > 0;
     },
     async insert(row) {
@@ -627,8 +632,8 @@ export function supabaseOneOffStore(db: Db = createAdminClient()): OneOffStore {
  * opted-out numbers (logged as skipped) and, unless allowWithoutConsent (the
  * admin test text), numbers without consent: a waitlist consent for
  * waitlist_open; for a reply, a text from that number in the last 60 days or
- * any consent. A waitlist text already sent to the number in the last 24
- * hours (or waiting to go) isn't sent again. Outside texting hours
+ * any consent. A number that got (or is waiting for) a waitlist text in the
+ * last 24 hours isn't sent another, whatever its wording. Outside texting hours
  * (12:00-20:00 Eastern) a waitlist text is queued for noon Eastern and the
  * answer is { ok: true, queued: true }. `error` carries Telnyx's own words
  * on a refusal.
