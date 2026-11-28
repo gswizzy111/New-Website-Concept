@@ -42,6 +42,7 @@ import { labelHref } from "@/lib/label-link";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
 import { loadPaymentLinkPanel } from "@/lib/payment-links";
 import { PaymentLinkPanel } from "./payment-link-panel";
@@ -189,6 +190,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   }
 
   const address = order.ship_from_address as Record<string, string> | null;
+  // Refunded (payment, or every card): its bag label still prints, marked REFUNDED (lib/intake/refunded-order.ts)
+  const refundedForLabels = isRefundedOrder(order, cards ?? []);
   const orderDueDate = (order as Record<string, unknown>).due_date as string | null ?? null;
 
   return (
@@ -207,7 +210,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               📥 Receiving &amp; labels
             </AdminLink>
             {/* One tap: fills missing tiers, bags the cards, prints every bag's label */}
-            <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} size="sm" refreshAfterBagging />
+            <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} size="sm" refreshAfterBagging />
             <ResendConfirmationButton orderId={order.id} />
             <AccountInviteButton orderId={order.id} customerEmail={order.customer_email} />
             <DeleteOrderButton orderId={order.id} orderNumber={order.order_number} />
@@ -903,9 +906,10 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 insuranceDeclaredValueCents={order.insurance_declared_value_cents}
               />
 
-              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels */}
+              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels;
+                  a refunded order's too (owner, Nov 28 2026), its label marked REFUNDED */}
               <div className="mt-3">
-                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} variant="primary" refreshAfterBagging>
+                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} variant="primary" refreshAfterBagging>
                   Print baggy label
                 </PrintOrderLabels>
               </div>

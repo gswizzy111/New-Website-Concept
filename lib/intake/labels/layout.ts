@@ -1,4 +1,5 @@
 import { filingLetter } from "../filing-letter";
+import { REFUNDED_MARK } from "../refunded-order";
 import { FONT_METRICS } from "./fonts/metrics";
 import { labelQrData, qrMatrix } from "./qr";
 import { baselineIn, fitLine, printable, textWidth, truncate, wrapLines } from "./text";
@@ -36,6 +37,13 @@ import type { FontRole, LabelBag, LabelCard, LabelColor, LabelElement, LabelPage
 // its 1 in and the words go beside it in a narrow column (card count,
 // received date, "SCAN TO OPEN THE ORDER"; the Bag ID is on the tier
 // row), and "Also in this order" gives way when it would hide cards.
+//
+// A refunded order's bag (LabelBag.refunded, lib/intake/refunded-order.ts;
+// owner, Nov 28 2026: "can you make it so i can still print baggy labels even
+// if refunded") says REFUNDED in white on a small black pill right after the
+// tier, or on its own line under the tier where the tier name would be cut
+// beside it (50 x 80 mm). The banner is laid out first and never knows about
+// it, so the customer's name keeps its size.
 
 export const PT = 72;
 /** The words beside the bag QR: what scanning it opens (the order, with its cards and "Move to my desk"). */
@@ -541,29 +549,81 @@ function banner(s: S, x0: number, W: number, xi: number, Wi: number, bag: LabelB
   };
 }
 
-/** The bag's tier, large, with its Bag ID in mono at the right, over a heavy rule. */
-function tierRow(s: S, xi: number, Wi: number, bag: LabelBag, cap: number): Block {
+/** The REFUNDED word's face: the tier's own (Big Shoulders, narrow), so it reads as part of the tier row. */
+const MARK_FONT: FontRole = "display900";
+
+/**
+ * The REFUNDED mark's sizes beside a tier of `tierSize` set in a line box
+ * `lineH` tall: the word at about 0.7 of the tier (never under the smallest
+ * legible type), lightly letter-spaced, white on a black pill that stands no
+ * taller than the tier's line box allows (its paper above and below the
+ * capitals never under 0.9 pt).
+ */
+export function refundedMarkBox(tierSize: number, lineH = tierSize * 1.1): { size: number; track: number; padX: number; w: number; h: number } {
+  const size = Math.max(LABEL_LIMITS.minTextPt, floor2(tierSize * 0.72));
+  const track = size * 0.06;
+  const cap = (FONT_METRICS[MARK_FONT].capHeight / 1000) * size;
+  const padY = Math.max(0.9, Math.min(size * 0.2, (lineH - cap) / 2));
+  const padX = Math.max(1.5, size * 0.35);
+  return { size, track, padX, w: textWidth(REFUNDED_MARK, MARK_FONT, size, track) + 2 * padX, h: cap + 2 * padY };
+}
+
+/** The REFUNDED pill with its top-left at (x, top): a black pill, the word white and centered on its capitals. */
+function refundedMarkElements(m: ReturnType<typeof refundedMarkBox>, x: number, top: number): LabelElement[] {
+  const word = text(REFUNDED_MARK, x + m.padX, top + (m.h + (FONT_METRICS[MARK_FONT].capHeight / 1000) * m.size) / 2, m.size, MARK_FONT, "paper", m.track);
+  return [{ kind: "rect", x, y: top, w: m.w, h: m.h, fill: "ink", radius: m.h / 2 }, word];
+}
+
+/**
+ * The bag's tier, large, with its Bag ID in mono at the right, over a heavy
+ * rule. A refunded order's bag (`bag.refunded`) has the REFUNDED pill right
+ * after the tier ("beside") when the whole tier name still fits before it,
+ * else on a line of its own under the tier ("below"); `markAt: "beside"`
+ * keeps it beside, the tier name cut to make room (planBagLabel's choice when
+ * the line under it would cost the name's size or a card). The pill never
+ * stands taller than the tier's line, so beside it the row keeps its height;
+ * the tier and the Bag ID keep their sizes either way.
+ */
+function tierRow(s: S, xi: number, Wi: number, bag: LabelBag, cap: number, markAt: "auto" | "beside" = "auto"): Block & { mark: "beside" | "below" | null } {
   const idSize = Math.max(8, s.fs(12));
   const id = printable(bag.bagCode, "mono600");
   const idW = textWidth(id, "mono600", idSize);
   const tTrack = s.px(1);
   const tierSize = Math.min(cap, s.fs(19, 0.8));
-  const tier = fitLine(printable(bag.tierName.toUpperCase(), "display900") || "NO TIER", "display900", tierSize, Wi - idW - s.px(8), 8, tTrack);
+  const tierText = printable(bag.tierName.toUpperCase(), "display900") || "NO TIER";
+  const room = Wi - idW - s.px(8);
+  const mark = bag.refunded ? refundedMarkBox(tierSize, tierSize * 1.1) : null;
+  const markGap = Math.max(4, s.px(8));
+  const besideFits = !!mark && textWidth(tierText, "display900", tierSize, tTrack) + markGap + mark.w <= room;
+  const place: "beside" | "below" | null = mark ? (besideFits || markAt === "beside" ? "beside" : "below") : null;
+  // (never set larger than the row's own size when it has to be cut)
+  const tier = fitLine(tierText, "display900", tierSize, place === "beside" ? room - markGap - mark!.w : room, Math.min(8, tierSize), tTrack);
   const rule = s.rule(2.5);
   const lineH = tierSize * 1.1;
   const gap = s.px(2);
-  const h = lineH + gap + rule;
+  // Beside: a pill taller than the tier's line box makes the row that much taller, the tier centered on it
+  const extra = mark && place === "beside" ? Math.max(0, (mark.h - lineH) / 2) : 0;
+  const belowGap = Math.max(1.5, s.px(3));
+  const markRow = mark && place === "below" ? belowGap + mark.h : 0;
+  const h = extra * 2 + lineH + markRow + gap + rule;
   return {
     h,
+    mark: place,
     draw: (y) => {
-      const base = baselineIn(y, "display900", tierSize, 1.1);
+      const base = baselineIn(y + extra, "display900", tierSize, 1.1);
       const idEl = text(id, 0, base, idSize, "mono600", "ink");
       idEl.x = xi + Wi - idEl.width;
-      return [
-        text(tier.text, xi, base, tier.size, "display900", "ink", tTrack),
-        idEl,
-        { kind: "rect", x: xi, y: y + lineH + gap, w: Wi, h: rule, fill: "ink" },
-      ];
+      const tierEl = text(tier.text, xi, base, tier.size, "display900", "ink", tTrack);
+      const out: LabelElement[] = [tierEl, idEl];
+      if (mark && place === "beside") {
+        // Centered on the tier's capitals
+        const capMid = base - ((FONT_METRICS.display900.capHeight / 1000) * tier.size) / 2;
+        out.push(...refundedMarkElements(mark, tierEl.x + tierEl.width + markGap, capMid - mark.h / 2));
+      } else if (mark) {
+        out.push(...refundedMarkElements(mark, xi, y + lineH + belowGap));
+      }
+      out.push({ kind: "rect", x: xi, y: y + h - rule, w: Wi, h: rule, fill: "ink" });
+      return out;
     },
   };
 }
@@ -1151,6 +1211,8 @@ export type LabelFit = {
   nameLines: number;
   /** The side of each card row's check box, in points (ROW_MARKS: 4 mm, 3 mm on 50 x 80 mm). */
   checkBox: number;
+  /** Where the REFUNDED mark of a refunded order's bag is: after the tier, or under it; null: not a refunded order. */
+  refundedMark: "beside" | "below" | null;
   /**
    * The filing tab: the Open bags box letter ("R"), the tab's side and the
    * letter's type size, in points. `inKicker`: no room for a tab without
@@ -1175,12 +1237,12 @@ export function planBagLabel(bag: LabelBag, stock: LabelStock, opts: { filingTab
   const dense = denseHeights(cards, Wi, colGap, marks);
 
   // The whole fit with the stock's tab (0: none; `letterInKicker`: the letter in the kicker instead)
-  const fitAll = (fullTab: number, letterInKicker: boolean) => {
+  const fitAll = (fullTab: number, letterInKicker: boolean, markAt: "auto" | "beside") => {
     // The banner first: nothing else on the label is as large as the name
     const place = (nameScale: number, withAlso: boolean, tab = fullTab) => {
       const top = banner(s, x0, W, xi, Wi, bag, nameScale, tab, letterInKicker);
       const cap = top.nameSize * 0.9;
-      const tier = tierRow(s, xi, Wi, bag, cap);
+      const tier = tierRow(s, xi, Wi, bag, cap, markAt);
       const bottom = bottomBlock(s, xi, Wi, bag, cap, narrow);
       const also = withAlso ? alsoBlock(s, xi, Wi, bag) : null;
       const tierY = padY + top.h + s.sp(10);
@@ -1222,12 +1284,22 @@ export function planBagLabel(bag: LabelBag, stock: LabelStock, opts: { filingTab
   };
   // The tab never makes the name smaller and never hides every card: where even its smallest size would
   // (4 x 3 in), the label is laid out as without it and the letter goes in the kicker
-  let best = fitAll(stockTab, false);
-  if (stockTab) {
-    const bare = fitAll(0, true);
-    const smaller = best.at.top.nameSize < bare.at.top.nameSize - 1e-9;
-    const hidesAll = cards.length > 0 && !best.fitted.shown.length && bare.fitted.shown.length > 0;
-    if (smaller || hidesAll) best = bare;
+  const layoutAll = (markAt: "auto" | "beside") => {
+    let pick = fitAll(stockTab, false, markAt);
+    if (stockTab) {
+      const bare = fitAll(0, true, markAt);
+      const smaller = pick.at.top.nameSize < bare.at.top.nameSize - 1e-9;
+      const hidesAll = cards.length > 0 && !pick.fitted.shown.length && bare.fitted.shown.length > 0;
+      if (smaller || hidesAll) pick = bare;
+    }
+    return pick;
+  };
+  let best = layoutAll("auto");
+  // A refunded bag's REFUNDED on a line of its own never costs the customer's name its size or a card: then it
+  // stands beside the tier, the tier name cut (the row then keeps the height it has without the mark)
+  if (best.at.tier.mark === "below") {
+    const beside = layoutAll("beside");
+    if (beside.at.top.nameSize > best.at.top.nameSize + 1e-9 || beside.fitted.shown.length > best.fitted.shown.length) best = beside;
   }
   const { at, fitted } = best;
   const { top, tier, bottom, also, tierY, listTop, bottomY, alsoY } = at;
@@ -1259,6 +1331,7 @@ export function planBagLabel(bag: LabelBag, stock: LabelStock, opts: { filingTab
       nameSize: top.nameSize,
       nameLines: top.nameLines,
       checkBox: marks.box,
+      refundedMark: tier.mark,
       filing: top.tab
         ? { letter: top.tab.letter, side: top.tab.side, size: top.tab.size }
         : top.kicker.text.startsWith("FILE UNDER ") ? { letter: filingLetter(bag.customerName), side: 0, size: top.kicker.size, inKicker: true } : null,

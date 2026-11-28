@@ -1,5 +1,5 @@
 import { isDay, toNyDate, weekday } from "@/lib/intake/business-days";
-import { bagCode, normalizeTier, tierDisplayName, tierLetter, tierRank } from "@/lib/intake/codes";
+import { bagCode, followingTiers, normalizeTier, tierDisplayName, tierLetter, tierRank } from "@/lib/intake/codes";
 import { computeDueDate } from "@/lib/intake/due-dates";
 import { isBagComplete, keepsHistoricalCompletion } from "@/lib/intake/stage-plan";
 import { isOpenBagsPlace, isReadyToShipPlace, isWithBag } from "@/lib/intake/tracking/bag-home";
@@ -109,17 +109,21 @@ export function cardLabel(c: Pick<RetierCard, "card_name" | "card_code">): strin
   return c.card_name?.trim() || c.card_code || "This card";
 }
 
+/** (lib/intake/codes.ts followingTiers: the tiers that follow the order's; a restoration order's prep cards keep prep) */
+export { followingTiers };
+
 /**
  * The cards whose tier is `to` once the order's tier changes from `from` to
  * `to`, as PATCH /api/admin/orders/[id]/tier writes it: cards with no tier of
  * their own follow the order; when the tier changes, so do cards carrying the
- * old order tier or a prep tier ('prep', 'prep_standard'); cards with their
- * own tier keep it (and count when it is `to` already).
+ * old order tier (`followingTiers`: a prep order's prep cards under either
+ * name); cards with their own tier keep it (and count when it is `to`
+ * already), prep cards of a restoration order included.
  */
 export function orderScope(cards: readonly Pick<RetierCard, "id" | "tier">[], from: string | null, to: string): string[] {
   const target = normalizeTier(to);
   const changes = from !== to;
-  const follows = new Set([from, "prep", "prep_standard"].filter((t): t is string => !!t));
+  const follows = new Set(followingTiers(from));
   return cards.filter((c) => {
     const own = c.tier?.trim() ? c.tier : null;
     const after = own === null || (changes && follows.has(own)) ? target : normalizeTier(own);

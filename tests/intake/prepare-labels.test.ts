@@ -14,6 +14,9 @@ import { addBusinessDays, nyToday } from "@/lib/intake/business-days";
 import type { PlanInput, SetupCard } from "@/lib/intake/migration";
 import type { BagSummary } from "@/lib/intake/types";
 import type { PrepareCard, PrepareConflict, PrepareOrder } from "@/lib/intake/prepare-labels";
+import { REFUNDED_LABELS_NOTE, isRefundedOrder } from "@/lib/intake/refunded-order";
+import { planOrderSetup } from "@/lib/intake/migration";
+import { loadLabelBags } from "@/lib/intake/labels/data";
 
 type Row = Record<string, unknown>;
 type Mock = { url: string; store: { table(name: string): Row[]; load(seed: { tables: Record<string, Row[]> }): void }; close(): Promise<void> };
@@ -34,11 +37,13 @@ before(async () => {
   pure = await import("@/lib/intake/prepare-labels");
 });
 
-test("plan: cancelled, refunded and awaiting payment orders get no button, with the reason", () => {
+test("plan: orders cancelled without a refund and awaiting payment orders get no button, with the reason", () => {
   const build = (o: Partial<PrepareOrder>) => pure.buildPreparePlan({ order: pOrder(o), cards: [pCard("a")], bags: [], guesses: {}, today: "2026-11-24" }).plan;
-  assert.deepEqual([build({ status: "cancelled" }).mode, build({ status: "cancelled" }).reason], ["not_allowed", "This order is cancelled."]);
-  assert.deepEqual([build({ status: "delivered", payment_status: "refunded" }).mode, build({ status: "delivered", payment_status: "refunded" }).reason], ["not_allowed", "This order was refunded."]);
+  assert.deepEqual([build({ status: "cancelled" }).mode, build({ status: "cancelled" }).reason, build({ status: "cancelled" }).refunded], ["not_allowed", "This order is cancelled.", false]);
   assert.equal(build({ status: "awaiting_payment", payment_status: "pending" }).reason, "This order hasn't been paid yet.");
+  // Refunded: no longer refused up front (bagged as in the shop: its records are read for that)
+  const refunded = build({ status: "cancelled", payment_status: "refunded" });
+  assert.deepEqual([refunded.mode, refunded.refunded, refunded.reason], ["not_allowed", true, "The order's records couldn't be read."]);
 });
 
 test("plan: Awaiting Cards receives every live card; refunded and not-arrived cards are skipped; one question per guess", () => {
@@ -71,8 +76,12 @@ test("plan: Awaiting Cards receives every live card; refunded and not-arrived ca
 test("plan: nothing left to bag but bags exist -> ready; nothing at all -> not allowed", () => {
   const ready = pure.buildPreparePlan({ order: pOrder(), cards: [pCard("a", { bag_id: "b1", received_at: "2026-11-20T15:00:00Z" })], bags: [bagSummary(1)], guesses: {}, today: "2026-11-24" });
   assert.equal(ready.plan.mode, "ready");
-  const none = pure.buildPreparePlan({ order: pOrder(), cards: [pCard("r", { status: "refunded" })], bags: [], guesses: {}, today: "2026-11-24" });
+  const none = pure.buildPreparePlan({ order: pOrder(), cards: [], bags: [], guesses: {}, today: "2026-11-24" });
   assert.deepEqual([none.plan.mode, none.plan.reason], ["not_allowed", "This order has no cards to receive."]);
+  // Only an awaiting card: nothing to receive yet, said so
+  const waiting = pure.buildPreparePlan({ order: pOrder(), cards: [pCard("r", { status: "refunded" }), pCard("w", { awaiting_arrival: true })], bags: [], guesses: {}, today: "2026-11-24" });
+  assert.deepEqual([waiting.plan.mode, waiting.plan.refunded], ["not_allowed", false]);
+  assert.match(waiting.plan.reason ?? "", /^1 card hasn't arrived yet: receive it on the Receiving page\.$/);
 });
 
 const setupCard = (id: string, over: Partial<SetupCard> = {}): SetupCard => ({
@@ -184,6 +193,73 @@ test("received by the 'Cards Received' event: a card created later that same day
   });
   const d = pure.inShopSetupPlan(drop, { now: new Date("2026-11-24T20:00:00Z") });
   assert.deepEqual([d.source, d.late, d.plan.links.map((l) => l.cardId)], ["dropoff", ["weekLater"], ["typed"]]);
+});
+
+// ── Refunded orders (owner, Nov 28 2026: "can you make it so i can still print baggy labels even if refunded") ──
+
+test("isRefundedOrder: the payment refunded, or every card refunded (none: not refunded)", () => {
+  assert.equal(isRefundedOrder({ payment_status: "refunded" }, []), true);
+  assert.equal(isRefundedOrder({ payment_status: "paid" }, [{ status: "refunded" }, { status: "refunded" }]), true);
+  assert.equal(isRefundedOrder({ payment_status: "paid" }, [{ status: "refunded" }, { status: "active" }]), false);
+  assert.equal(isRefundedOrder({ payment_status: "paid" }, [{ status: "refunded" }, { status: null }]), false);
+  assert.equal(isRefundedOrder({ payment_status: "paid" }, []), false);
+  assert.equal(isRefundedOrder({ payment_status: null }, [{}]), false);
+});
+
+test("plan: a refunded order is bagged like one in the shop, refunded cards too; a card on its way stays out; nothing is left for Receiving", () => {
+  const cards = [
+    setupCard("a", { tier: "premium", bag_id: "bag-g", received_at: "2026-11-05T16:00:00Z", card_seq: 1, card_code: "CD-2549-01" }),
+    setupCard("r2", { tier: "premium", status: "refunded", bag_id: "bag-g", received_at: "2026-11-05T16:00:00Z", card_seq: 2, card_code: "CD-2549-02" }),
+    setupCard("r", { tier: "premium", status: "refunded" }),
+    // Typed in after the order arrived: on an open order it would wait for Receiving, which takes no cancelled order
+    setupCard("late", { tier: "regular", created_at: "2026-11-20T15:00:00Z" }),
+    setupCard("w", { tier: "premium", awaiting_arrival: true }),
+  ];
+  const input = setupInput({ order: { ...setupInput().order, status: "cancelled" }, cards, bags: [setupBag("bag-g", "premium", "CD-2549-G", "2026-11-05")] });
+  const bag = { id: "bag-g", code: "CD-2549-G", cardCount: 1, tier: "premium", createdAt: "2026-11-05T16:00:00Z" } as unknown as BagSummary;
+  const prepareCards = cards.map((c) => pCard(c.id, { tier: c.tier, status: c.status, bag_id: c.bag_id, received_at: c.received_at, awaiting_arrival: c.awaiting_arrival }));
+  const build = (o: Partial<PrepareOrder>, status: string) => pure.buildPreparePlan({
+    order: pOrder(o), cards: prepareCards, bags: [bag], guesses: {}, today: "2026-11-24",
+    setupInput: { ...input, order: { ...input.order, status } },
+  });
+  const { plan, toBagIds } = build({ status: "cancelled", payment_status: "refunded" }, "cancelled");
+  assert.deepEqual([plan.mode, plan.refunded, plan.toBag, plan.status], ["bag_in_shop", true, 2, "cancelled"]);
+  assert.deepEqual([...toBagIds].sort(), ["late", "r"]);
+  assert.deepEqual([plan.skipped, plan.addedLater, plan.receivedOn, plan.receivedOnSource], [{ refunded: 0, awaitingArrival: 1 }, [], "2026-11-05", "event"]);
+  assert.equal(plan.reason, `${REFUNDED_LABELS_NOTE} 1 card is marked as still on the way, so it stays out of the bags.`);
+  // The bag is counted as its label lists it: the refunded card in it too
+  assert.deepEqual(plan.bags.map((b) => [b.code, b.cardCount]), [["CD-2549-G", 2]]);
+
+  // The same order before the refund (in progress, paid): the refunded card is left out and the late one waits for Receiving
+  const live = build({ status: "in_progress" }, "in_progress");
+  assert.deepEqual([live.plan.mode, live.plan.refunded, live.toBagIds, live.plan.skipped], ["ready", false, [], { refunded: 2, awaitingArrival: 1 }]);
+  assert.deepEqual(live.plan.addedLater.map((c) => c.id), ["late"]);
+  assert.deepEqual(live.plan.bags.map((b) => [b.code, b.cardCount]), [["CD-2549-G", 1]]);
+
+  // The Historical Order Setup plan behind it: the refunded card joins the order's bag, the late one gets its tier's bag
+  const setup = pure.inShopSetupPlan(input, { refundedOrder: true });
+  assert.deepEqual(setup.late, []);
+  assert.deepEqual(setup.plan.links.map((l) => [l.cardId, l.bagCode]).sort(), [["late", "CD-2549-B"], ["r", "CD-2549-G"]]);
+  assert.deepEqual(setup.plan.receivedAtFills, ["r"], "the late card's arrival day isn't on record");
+  assert.deepEqual(pure.inShopSetupPlan(input).plan.eligible, false, "without the option a cancelled order isn't set up");
+});
+
+test("plan: every card refunded (the order still paid) is a refunded order too; an Awaiting Cards one is bagged, never received through Receiving", () => {
+  const cards = [setupCard("x", { tier: "regular", status: "refunded" }), setupCard("y", { tier: "prep", status: "refunded" })];
+  const input = setupInput({ receivedEventAt: null, order: { ...setupInput().order, status: "awaiting_cards" }, cards });
+  const { plan, toBagIds } = pure.buildPreparePlan({
+    order: pOrder({ status: "awaiting_cards" }), cards: cards.map((c) => pCard(c.id, { tier: c.tier, status: c.status })), bags: [], guesses: {},
+    today: "2026-11-24", now: new Date("2026-11-24T20:00:00Z"), setupInput: input,
+  });
+  assert.deepEqual([plan.mode, plan.refunded, plan.payment, plan.receivedOnSource, plan.receivedOn], ["bag_in_shop", true, "paid", "today", "2026-11-24"]);
+  assert.deepEqual([...toBagIds].sort(), ["x", "y"]);
+  // Awaiting payment is still refused, refunded cards or not
+  const unpaid = pure.buildPreparePlan({ order: pOrder({ status: "awaiting_payment", payment_status: "pending" }), cards: [pCard("x", { status: "refunded" })], bags: [], guesses: {}, today: "2026-11-24", setupInput: input });
+  assert.deepEqual([unpaid.plan.mode, unpaid.plan.reason], ["not_allowed", "This order hasn't been paid yet."]);
+  // planOrderSetup's own rule
+  assert.equal(planOrderSetup({ ...input, order: { ...input.order, status: "awaiting_payment" } }, { refundedOrder: true }).eligible, false);
+  assert.equal(planOrderSetup({ ...input, order: { ...input.order, status: "cancelled" } }, { refundedOrder: true }).eligible, true);
+  assert.equal(planOrderSetup({ ...input, order: { ...input.order, status: "cancelled" } }).eligible, false);
 });
 
 // ── End to end (in-memory Supabase) ─────────────────────────────────────────
@@ -405,11 +481,127 @@ test("delivered: bagged as finished (completed and seen), status untouched", asy
   assert.equal(orderRow(O.D).status, "delivered");
 });
 
-test("cancelled: refused with the reason", async () => {
-  const p = await plan(O.E);
-  assert.deepEqual([p.mode, p.reason], ["not_allowed", "This order is cancelled."]);
-  const r = await pure.prepareLabels(admin, { orderId: O.E, by: "gavin" });
+test("cancelled without a refund: refused with the reason, nothing written", async () => {
+  const oid = id(20);
+  mock.store.table("orders").push(order(oid, "CD-4020", "cancelled", { restoration_tier: "premium" }));
+  mock.store.table("cards").push(card(oid, "Cancelled one"));
+  const p = await plan(oid);
+  assert.deepEqual([p.mode, p.reason, p.refunded], ["not_allowed", "This order is cancelled.", false]);
+  const r = await pure.prepareLabels(admin, { orderId: oid, by: "gavin" });
   assert.ok(!r.ok && r.status === 409 && !("conflict" in r && r.conflict));
+  if (!r.ok) assert.equal(r.error, "This order is cancelled.");
+  assert.deepEqual([bagsOf(oid).length, eventsOf(oid).length], [0, 0]);
+});
+
+/** What a refunded order's bagging must never touch: its status and payment, the backlog, emails, status / stage / customer-visible events, awaiting flags. */
+async function untouched(oid: string) {
+  const backlog = await admin.rpc("backlog_now");
+  return {
+    status: orderRow(oid).status,
+    payment: orderRow(oid).payment_status,
+    backlog: backlog.data ? { total: backlog.data.total, prep: backlog.data.prep, orders: backlog.data.orders } : backlog.error?.message,
+    emails: sent.length,
+    statusEvents: eventsOf(oid).filter((e) => e.event_type === "status_updated").length,
+    stageEvents: eventsOf(oid).filter((e) => e.event_type === "stage_update").length,
+    visible: eventsOf(oid).filter((e) => e.is_customer_visible).length,
+    awaiting: mock.store.table("cards").filter((c) => c.order_id === oid && c.awaiting_arrival).map((c) => c.id),
+    completed: mock.store.table("cards").filter((c) => c.order_id === oid && c.completed).map((c) => c.id),
+  };
+}
+
+test("refunded (a full refund cancelled it): asked for the tier, then every card here is bagged, refunded ones too; nothing else changes", async () => {
+  // CD-4005: cancelled + refunded, its one card (Onix) never tiered; plus a card refunded on its own, one on its way
+  const refundedCard = card(O.E, "Refunded Onix twin", { status: "refunded", tier: "premium" });
+  const onItsWay = card(O.E, "Still in the mail", { awaiting_arrival: true, tier: "premium" });
+  mock.store.table("cards").push(refundedCard, onItsWay);
+  const p = await plan(O.E);
+  assert.deepEqual([p.mode, p.refunded, p.toBag, p.needsAnswers, p.receivedOnSource], ["bag_in_shop", true, 2, true, "today"]);
+  assert.deepEqual(p.tierQuestions.map((q) => q.cardNames), [["Onix"]]);
+  assert.equal(p.reason, `${REFUNDED_LABELS_NOTE} 1 card is marked as still on the way, so it stays out of the bags.`);
+
+  const before = await untouched(O.E);
+  const ask = await pure.prepareLabels(admin, { orderId: O.E, by: "gavin" });
+  assert.ok(!ask.ok && ask.status === 409);
+  assert.deepEqual((ask as { conflict: PrepareConflict }).conflict.unanswered, [E[0].id]);
+  assert.equal(bagsOf(O.E).length, 0, "nothing bagged before the answer");
+
+  const r = await pure.prepareLabels(admin, { orderId: O.E, tiers: { [E[0].id as string]: "premium" }, by: "gavin" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  if (!r.ok) return;
+  assert.deepEqual(r.response.bags.map((b) => [b.code, b.cardCount]), [["CD-4005-G", 2]], "the label counts the refunded card too");
+  assert.deepEqual([r.response.newlyBagged, r.response.emailed, r.response.orderStatusChanged, r.response.shelves], [2, false, false, []]);
+  const [bag] = bagsOf(O.E);
+  assert.deepEqual([bag.source, bag.received_on, bag.completed_at ?? null, bag.location_id ?? null], ["migration", nyToday(), null, null]);
+  assert.deepEqual([E[0], refundedCard].map((c) => [cardRow(c.id).bag_id, !!cardRow(c.id).card_code, !!cardRow(c.id).received_at]), [[bag.id, true, true], [bag.id, true, true]]);
+  assert.deepEqual([cardRow(onItsWay.id).bag_id ?? null, cardRow(onItsWay.id).awaiting_arrival], [null, true]);
+  assert.deepEqual(await untouched(O.E), before, "status, payment, backlog, emails, events, flags");
+  const logged = eventsOf(O.E).find((e) => e.event_type === "intake_setup");
+  assert.ok(logged && !logged.is_customer_visible && (logged.metadata as Row).refunded_order === true);
+
+  // The labels: every card in the bag, the refunded one too, marked refunded
+  const labels = await loadLabelBags(admin, { orderId: O.E });
+  assert.equal(labels.error, null);
+  assert.deepEqual(labels.bags.map((b) => [b.bagCode, b.refunded, b.cards.map((c) => c.name)]), [["CD-4005-G", true, ["Onix", "Refunded Onix twin"]]]);
+
+  // Again: nothing new, the same label, still nothing else touched
+  const again = await pure.prepareLabels(admin, { orderId: O.E, by: "gavin" });
+  assert.ok(again.ok);
+  if (again.ok) assert.deepEqual([again.response.newlyBagged, again.response.bags.map((b) => [b.code, b.cardCount])], [0, [["CD-4005-G", 2]]]);
+  assert.deepEqual((await plan(O.E)).mode, "ready");
+  assert.deepEqual(await untouched(O.E), before);
+});
+
+test("refunded after receiving: its bag keeps every card, refunded ones included, and a card refunded before bagging joins it; the order's received day", async () => {
+  const oid = id(21);
+  mock.store.table("orders").push(order(oid, "CD-4021", "cancelled", { payment_status: "refunded", restoration_tier: "regular" }));
+  mock.store.table("order_events").push(ev(oid, "status_updated", "Status updated to: Cards Received", "2026-11-18T16:00:00+00:00"));
+  const bagId = id(921);
+  mock.store.table("tier_bags").push({
+    id: bagId, order_id: oid, tier: "regular", batch: 1, bag_code: "CD-4021-B", received_on: "2026-11-18", due_date: "2027-02-12", due_status: "calculated",
+    turnaround_days: 60, due_note: null, completed_at: null, completion_seen_at: null, label_printed_at: "2026-11-18T17:00:00.000Z", source: "receiving",
+    created_at: "2026-11-18T16:30:00.000Z", created_by: "gavin", location_id: null, located_at: null,
+  });
+  const inBag = [
+    card(oid, "Bagged live", { tier: "regular", bag_id: bagId, card_seq: 1, card_code: "CD-4021-01", received_at: "2026-11-18T16:30:00+00:00" }),
+    card(oid, "Bagged then refunded", { tier: "regular", status: "refunded", bag_id: bagId, card_seq: 2, card_code: "CD-4021-02", received_at: "2026-11-18T16:30:00+00:00" }),
+  ];
+  // Refunded before it was received (Receiving refuses refunded cards): here all the same
+  const loose = card(oid, "Refunded, never bagged", { tier: "regular", status: "refunded" });
+  for (const c of [...inBag, loose]) mock.store.table("cards").push(c);
+  const p = await plan(oid);
+  assert.deepEqual([p.mode, p.refunded, p.toBag, p.receivedOn, p.bags.map((b) => [b.code, b.cardCount])], ["bag_in_shop", true, 1, "2026-11-18", [["CD-4021-B", 2]]]);
+  const before = await untouched(oid);
+  const r = await pure.prepareLabels(admin, { orderId: oid, by: "gavin" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  if (r.ok) assert.deepEqual(r.response.bags.map((b) => [b.code, b.cardCount]), [["CD-4021-B", 3]]);
+  assert.equal(cardRow(loose.id).bag_id, bagId, "joins the order's open bag of its tier, received that day");
+  assert.equal(cardRow(loose.id).card_code, "CD-4021-03");
+  assert.equal(bagsOf(oid).length, 1);
+  assert.deepEqual(await untouched(oid), before);
+  const labels = await loadLabelBags(admin, { bagId });
+  assert.deepEqual(labels.bags.map((b) => [b.refunded, b.cards.map((c) => c.code)]), [[true, ["CD-4021-01", "CD-4021-02", "CD-4021-03"]]]);
+});
+
+test("every card refunded, the order still in progress and paid: bagged as a refunded order, out of the backlog as before, its labels say refunded", async () => {
+  const oid = id(22);
+  mock.store.table("orders").push(order(oid, "CD-4022", "in_progress", { restoration_tier: "premium" }));
+  mock.store.table("order_events").push(ev(oid, "status_updated", "Status updated to: Cards Received", "2026-11-19T16:00:00+00:00"));
+  const cs = [card(oid, "Refunded A", { status: "refunded" }), card(oid, "Refunded B", { status: "refunded", tier: "prep" })];
+  for (const c of cs) mock.store.table("cards").push(c);
+  const p = await plan(oid);
+  assert.deepEqual([p.mode, p.refunded, p.payment, p.toBag, p.needsAnswers], ["bag_in_shop", true, "paid", 2, false]);
+  const before = await untouched(oid);
+  const r = await pure.prepareLabels(admin, { orderId: oid, by: "gavin" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  if (r.ok) assert.deepEqual(r.response.bags.map((b) => [b.code, b.cardCount]), [["CD-4022-G", 1], ["CD-4022-R", 1]]);
+  assert.deepEqual(await untouched(oid), before);
+  assert.equal(orderRow(oid).status, "in_progress");
+  const labels = await loadLabelBags(admin, { orderId: oid });
+  assert.deepEqual(labels.bags.map((b) => [b.bagCode, b.refunded, b.cards.length]), [["CD-4022-G", true, 1], ["CD-4022-R", true, 1]]);
+  // An order with one live card left is not refunded: its labels leave the refunded cards out, as before
+  mock.store.table("cards").push(card(oid, "Live one", { tier: "premium" }));
+  const mixed = await loadLabelBags(admin, { orderId: oid });
+  assert.deepEqual(mixed.bags.map((b) => [b.bagCode, b.refunded ?? false, b.cards.length]), [["CD-4022-G", false, 0], ["CD-4022-R", false, 0]]);
 });
 
 test("no received day on record: today; unknown tiers are refused", async () => {
