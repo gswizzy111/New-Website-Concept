@@ -9,6 +9,7 @@ import { cleanSearch, etDate, orderNumberFrom, statusLabel, tierLabel } from "@/
 import { codeKind, normalizeCode } from "@/lib/intake/codes";
 import { RECEIVED_EVENT } from "@/lib/intake/migration";
 import { INTAKE_START } from "@/lib/intake/start";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { isMissingSchema, MIGRATION_NOTICE } from "./_components/schema";
 import { parseAdminSearch } from "@/lib/admin-search/parse";
 import { searchOrders } from "@/lib/admin-search/search";
@@ -39,7 +40,7 @@ type OrderRow = {
 };
 type BagRow = {
   id: string; bag_code: string; tier: string; received_on: string | null; due_date: string | null; created_at: string;
-  order_id: string; orders: { order_number: string; customer_name: string | null } | null;
+  order_id: string; orders: { order_number: string; customer_name: string | null; payment_status?: string | null } | null;
 };
 type Counts = { total: number; received: number; awaiting: number };
 type CodeMatch = { kind: "card" | "bag"; id: string; code: string; orderId: string };
@@ -86,7 +87,7 @@ async function loadQueue(admin: SupabaseClient, key: QueueKey, from: number, to:
       .order("created_at", { ascending: false }).order("id").range(f, t), from, to);
   }
   const { data, count, error } = await admin.from("tier_bags")
-    .select("id, bag_code, tier, received_on, due_date, created_at, order_id, orders!inner(order_number, customer_name, status)", { count: "exact" })
+    .select("id, bag_code, tier, received_on, due_date, created_at, order_id, orders!inner(order_number, customer_name, status, payment_status)", { count: "exact" })
     // Completed bags (historical ones included) and bags of finished orders don't need a label any more
     .is("label_printed_at", null).is("completed_at", null).not("orders.status", "in", CLOSED_STATUSES)
     // Soonest due first, no due date last
@@ -246,8 +247,19 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
   const bagIds = queueData.flatMap((q) => q.bags.map((b) => b.id));
   const bagSize = new Map<string, number>();
   if (bagIds.length) {
-    const { data } = await admin.from("cards").select("bag_id").in("bag_id", bagIds).neq("status", "refunded").limit(5000);
-    for (const c of (data ?? []) as { bag_id: string }[]) bagSize.set(c.bag_id, (bagSize.get(c.bag_id) ?? 0) + 1);
+    // A bag's size is what its label lists: its non-refunded cards, or on a refunded order (payment refunded, or
+    // every card: lib/intake/refunded-order.ts) every card in it, refunded ones too
+    const listedBags = queueData.flatMap((q) => q.bags);
+    const bagOrderIds = [...new Set(listedBags.map((b) => b.order_id))];
+    const { data } = await admin.from("cards").select("order_id, bag_id, status").in("order_id", bagOrderIds).limit(5000);
+    const rows = (data ?? []) as { order_id: string; bag_id: string | null; status: string | null }[];
+    const paymentOf = new Map(listedBags.map((b) => [b.order_id, b.orders?.payment_status ?? null]));
+    const refunded = new Set(bagOrderIds.filter((oid) => isRefundedOrder({ payment_status: paymentOf.get(oid) ?? null }, rows.filter((c) => c.order_id === oid))));
+    const listed = new Set(bagIds);
+    for (const c of rows) {
+      if (!c.bag_id || !listed.has(c.bag_id) || (c.status === "refunded" && !refunded.has(c.order_id))) continue;
+      bagSize.set(c.bag_id, (bagSize.get(c.bag_id) ?? 0) + 1);
+    }
   }
 
   const orderRow = (o: OrderRow, note?: string) => {
@@ -399,7 +411,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
                             {b.due_date && <span className="text-xs font-bold text-foreground">Due {etDay(b.due_date)}</span>}
                             <span className="text-xs text-muted-foreground">{b.received_on ? `Received ${etDay(b.received_on)}` : "No received date"}</span>
                           </AdminLink>
-                          {/* No label for a bag whose cards were all refunded */}
+                          {/* No label for a bag whose cards were all refunded (unless the order is refunded: its label lists them) */}
                           {(bagSize.get(b.id) ?? 0) > 0 && (
                             <div className="px-4 pb-3 sm:px-5 sm:py-2">
                               <PrintOrderLabels orderId={b.order_id} orderNumber={b.orders?.order_number ?? ""} bags={[{ id: b.id, code: b.bag_code }]} size="sm" />
