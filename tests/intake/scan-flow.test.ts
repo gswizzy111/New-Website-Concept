@@ -17,13 +17,15 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
-  MOVED_SHOW_MS, PENDING_MS, afterLookup, afterSave, afterScanProblem, backToList, bagCardList, cancelPending, canMove, cardActions,
-  clearShownMessage, expirePending, hideMessage, listOfOrder, panelOf, pickCard, pickedCard, planScan, quickRepeat, refreshCard, saveCall,
-  spotRole, startFlow, startSave, tapSave, type FlowState, type Found, type Panel, type SaveCall, type SaveOutcome, type Step,
+  MOVED_SHOW_MS, PENDING_MS, afterLookup, afterSave, afterScanProblem, autoPick, backToList, bagCardList, cancelPending, canMove, cardActions,
+  clearShownMessage, expirePending, hideMessage, listOfBag, listOfCard, listOfOrder, panelOf, pickCard, pickedCard, planScan, quickRepeat, refreshCard, refreshList, saveCall,
+  spotRole, startFlow, startSave, tapSave, tapStep, toDo, type FlowState, type Found, type Panel, type SaveCall, type SaveOutcome, type Step,
 } from "@/components/intake/scan/scan-flow";
 import {
-  NOTE_TITLES, PENDING_SUB, PICKED_SUB, READY_SUB, SAVE_BUSY_TEXT, SWITCHED_OFF_TEXT, addAnywayText, backLabel, holderFullTitle, cardDetails, cardNoteList, doneInBagLine, dueLine,
-  closeMatchesText, emptySpotText, hasCardNotes, inItNowText, movedTitle, noExactMatchText, outLine, searchHeading, takenOutText, whereText,
+  DONE_HINT, DONE_IN_BAG_HINT, DONE_OUT_HINT, NOTE_TITLES, PENDING_SUB, PICKED_SUB, READY_SUB, OPEN_ORDER_LABEL, SAVE_BUSY_TEXT, STEP_NOT_NOW_TEXT, SWITCHED_OFF_TEXT,
+  TAKE_OUT_HINT, addAnywayText, backLabel, bagGroupTitle, holderFullTitle, cardDetails, cardNoteList, dueLine, closeMatchesText, emptyListText, emptySpotText, hasCardNotes,
+  inItNowText, listCountText, moveHints, movedTitle, noExactMatchText, placeLine, rowStepLine, savingTitle, searchHeading, seeAllLabel, stationForStep, stepLine,
+  stepSetTitle, takenOutText, whereText,
 } from "@/components/intake/scan/flow-text";
 import { cardNotes } from "@/lib/intake/tracking/summaries";
 import { deskRefs } from "@/lib/intake/tracking/desk";
@@ -111,53 +113,126 @@ test("plain by default: 'Ready to scan' ('Getting ready…' until listening), no
   assert.deepEqual(planScan(s, "LOC-CLAMP-07", T0), { do: "lookup" });
 });
 
-test("a bag with one card still in it: picked at once; several: the list, tap one; cards out, done, refunded and not arrived are left out", () => {
-  const one = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1), card(2, at(CLAMP7)), card(3, at(DESK))]) }, T0);
-  assert.equal(one.step?.sound, null);
-  assert.equal(one.state.screen.kind, "card");
-  assert.equal(pickedCard(one.state)?.id, "card-1", "the one card in the bag is picked");
-  const from = one.state.screen.kind === "card" ? one.state.screen.from : null;
-  assert.equal(from && outLine(from.out, from.cards.length, from.total), "2 more cards are out: CLAMP 07, DESK");
-  assert.deepEqual(panelOf(one.state), { kind: "picked", title: "Picked: CD-2549-01", sub: PICKED_SUB, card: one.state.screen.kind === "card" ? one.state.screen.card : null });
+const HUMIDITY3 = place("LOC-HUMIDITY-PRESS-03", "HUMIDITY PRESS 03", "station", "Humidity Press");
+const HUMIDITY1 = place("LOC-HUMIDITY-PRESS-01", "HUMIDITY PRESS 01", "station", "Humidity Press");
+/** At a step on the website (the step buttons), in no spot. */
+const atStep = (stage: string, over: Partial<TrackCardSummary> = {}): Partial<TrackCardSummary> => ({ stage, stageLabel: stage === "Book" ? "Drying" : stage, ...over });
 
+test("a bag: EVERY card wherever it is (in the bag, in a holder, on a desk, at a step with no spot, done, refunded, not arrived); tap one", () => {
+  // Owner, Nov 28 2026: "it doesnt just have to be in the bag right now ... if something is in humidity press, I have to be able to do it"
   const cards = [
-    card(1), card(2, { location: SHELF }), card(3, at(CLAMP7)), card(4, { done: true, stageLabel: "Done" }),
-    card(5, { refunded: true }), card(6, { awaiting: true, received: false }), card(7, { location: OPEN_BAGS }),
+    card(1), card(2, { location: SHELF }), card(3, at(CLAMP7, atStep("Clamp Work"))), card(4, { done: true, stageLabel: "Done" }),
+    card(5, atStep("Humidity Press")), card(6, at(DESK, atStep("Heat Press"))), card(7, { location: OPEN_BAGS }),
+    card(8, { refunded: true }), card(9, { awaiting: true, received: false, bagId: null }),
   ];
   const several = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag(cards) }, T0);
+  assert.equal(several.step?.sound, null);
   assert.equal(several.state.screen.kind, "list");
   const list = several.state.screen.kind === "list" ? several.state.screen.list : null;
-  assert.deepEqual(list?.cards.map((c) => c.id), ["card-1", "card-2", "card-7"], "in the bag (no place, a shelf, the Open bags box), to do, arrived");
-  assert.deepEqual(list?.out.map((c) => c.id), ["card-3"]);
-  assert.equal(list?.doneInBag, 1);
-  assert.equal(list && outLine(list.out, list.cards.length, list.total), "1 more card is out: CLAMP 07");
-  assert.equal(list && doneInBagLine(list.doneInBag), "1 card is done.");
+  assert.deepEqual(list?.cards.map((c) => c.id), cards.map((c) => c.id), "every card, in the bag's order");
+  assert.deepEqual([list?.total, list?.done, list?.groups], [8, 1, undefined], "not refunded: 8, 1 done; a bag has no groups");
+  assert.equal(list && listCountText(list.done, list.total), "1 of 8 done");
+  assert.equal(list?.dueDate, "2026-12-07");
   assert.equal(pickedCard(several.state), null, "nothing picked until a card is tapped");
   assert.equal(panelOf(several.state).kind, "ready");
+  // Each says where it is and its step
+  assert.deepEqual(list!.cards.map((c) => [placeLine(c), rowStepLine(c)]), [
+    ["In the bag", "Step: Not started"], ["In the bag", "Step: Not started"], ["In CLAMP 07", "Step: Clamp Work"], ["Done, back in the bag", null],
+    ["No spot yet", "Step: Humidity Press"], ["On DESK", "Step: Heat Press"], ["In the bag", "Step: Not started"], ["Refunded", null], ["Not received yet", null],
+  ]);
 
-  // Tap one: picked, the list kept for "Back"
-  const tapped = pickCard(several.state, list!.cards[1]);
-  assert.equal(pickedCard(tapped)?.id, "card-2");
+  // Tap the Humidity Press card (no spot): picked, the list kept for "Back"
+  const tapped = pickCard(several.state, list!.cards[4]);
+  assert.equal(pickedCard(tapped)?.id, "card-5");
+  assert.equal(tapped.screen.kind === "card" && !!tapped.screen.direct, false, "tapped from the list it saw");
   assert.equal(tapped.screen.kind === "card" && tapped.screen.from && backLabel(tapped.screen.from.source, tapped.screen.from.title), "Back to bag CD-2549-G");
   assert.equal(backToList(tapped).screen.kind, "list");
   assert.equal(pickedCard(backToList(tapped)), null);
+  // Tap the card in CLAMP 07, or the one on the desk: picked, wherever they are
+  assert.equal(pickedCard(pickCard(several.state, list!.cards[2]))?.location?.code, CLAMP7.code);
+  assert.equal(pickedCard(pickCard(several.state, list!.cards[5]))?.location?.code, DESK.code);
+  assert.deepEqual(emptyListText("bag"), "No cards in this bag.");
 });
 
-test("an order with every card out: nothing to pick, one line says where they are", () => {
+test("a bag or order with ONE card to work on: picked at once (wherever it is), its list behind 'See all N cards'; none to work on: the list", () => {
+  // The others done or refunded: the one in CLAMP 07 is picked
+  const one = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1, { done: true, stageLabel: "Done" }), card(2, at(CLAMP7)), card(3, { refunded: true })]) }, T0);
+  assert.equal(one.step?.sound, null);
+  assert.equal(pickedCard(one.state)?.id, "card-2");
+  assert.equal(one.state.screen.kind === "card" && one.state.screen.direct, true, "its list wasn't shown");
+  const from = one.state.screen.kind === "card" ? one.state.screen.from : null;
+  assert.deepEqual(from?.cards.map((c) => c.id), ["card-1", "card-2", "card-3"]);
+  assert.equal(from && seeAllLabel("bag", from.title, from.cards.length), "See all 3 cards in bag CD-2549-G");
+  assert.deepEqual(panelOf(one.state), { kind: "picked", title: "Picked: CD-2549-02", sub: PICKED_SUB, card: one.state.screen.kind === "card" ? one.state.screen.card : null });
+  assert.equal(backToList(one.state).screen.kind, "list", "See all: the list");
+  // A bag of one card (done): that card
+  assert.equal(pickedCard(scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1, { done: true })]) }, T0).state)?.id, "card-1");
+  // All done: the list (and the finished bag's "Pack and ship")
+  const finished = { ...bag([card(1, { done: true }), card(2, { done: true })]), complete: true, doneCount: 2 };
+  const all = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: finished }, T0).state;
+  assert.deepEqual([all.screen.kind, all.screen.kind === "list" && all.screen.list.packHref], ["list", "/admin/receiving/pack/CD-2549-G"]);
+  assert.deepEqual([toDo(card(1)), toDo(card(1, at(CLAMP7))), toDo(card(1, { done: true })), toDo(card(1, { refunded: true })), toDo(card(1, { awaiting: true, received: false }))],
+    [true, true, false, false, false]);
+  assert.equal(autoPick(listOfBag(bag([card(1), card(2)]))), null, "two to work on: tap one");
+});
+
+test("an order: every card grouped by bag (fastest tier first), its cards not received yet last; Awaiting Cards: receive and print, and 'Open the order'", () => {
+  const platinum: TrackBagSummary = { ...bag([card(7, at(HUMIDITY3, atStep("Humidity Press"))), card(8)]), id: "bag-2", code: "CD-2549-P", tier: "ultra_premium", tierName: "Platinum", dueDate: "2026-12-01" };
   const order: TrackOrderSummary = {
-    id: "order-1", orderNumber: "CD-2549", customer: "Maria Reyes", status: "in_progress", photosUrl: "/p", looseCards: [card(9, { bagId: null, received: false })],
-    bags: [bag([card(1, at(CLAMP7)), card(2, at(PRESS2)), card(3, at(DESK))])],
+    id: "order-1", orderNumber: "CD-2549", customer: "Maria Reyes", status: "in_progress", paymentStatus: "paid", photosUrl: "/p",
+    looseCards: [card(9, { bagId: null, bagCode: null, received: false, code: null })],
+    bags: [platinum, bag([card(1, at(CLAMP7)), card(2, atStep("Humidity Press")), card(3, at(DESK)), card(4, { done: true })])],
   };
   const s = scan(startFlow(), "CD-2549", { kind: "order", order }, T0).state;
   assert.equal(s.screen.kind, "list");
   const list = listOfOrder(order);
-  assert.deepEqual([list.cards.length, list.out.length, list.total], [0, 3, 3], "cards not received yet are in no bag: left out");
-  assert.equal(outLine(list.out, 0, list.total), "All 3 cards are out: CLAMP 07, HEAT PRESS 02, DESK");
-  assert.equal(outLine(list.out.slice(0, 2), 0, 3), "2 cards are out: CLAMP 07, HEAT PRESS 02");
-  assert.equal(outLine([card(1, at(DESK)), card(2, at(DESK))], 1, 3), "2 more cards are out: DESK", "a place once");
-  assert.equal(outLine([], 2, 2), null);
-  assert.equal(doneInBagLine(0), null);
-  assert.equal(doneInBagLine(2), "2 cards are done.");
+  assert.deepEqual(list.groups?.map((g) => [g.key, g.title, g.dueDate, g.cards.map((c) => c.id)]), [
+    ["bag-2", "Platinum bag CD-2549-P", "2026-12-01", ["card-7", "card-8"]],
+    ["bag-1", "Gold bag CD-2549-G", "2026-12-07", ["card-1", "card-2", "card-3", "card-4"]],
+    ["loose", "Not received yet", null, ["card-9"]],
+  ]);
+  assert.deepEqual(list.cards.map((c) => c.id), ["card-7", "card-8", "card-1", "card-2", "card-3", "card-4", "card-9"]);
+  assert.deepEqual([list.total, list.done, list.awaiting], [7, 1, undefined], "an order in progress: no receive button");
+  assert.equal(bagGroupTitle({ tierName: "Gold", code: "CD-2549-G" }), "Gold bag CD-2549-G");
+  // An order still Awaiting Cards: every card is on its way; "Cards arrived: receive and print bag label"
+  // (ReceiveAndPrint, with these props) and "Open the order" (its scan landing)
+  const waiting: TrackOrderSummary = { ...order, status: "awaiting_cards", paymentStatus: "paid", bags: [], looseCards: [card(1, { awaiting: true, received: false, bagId: null }), card(2, { received: false, bagId: null })] };
+  const w = listOfOrder(waiting);
+  assert.deepEqual(w.awaiting, { orderId: "order-1", orderNumber: "CD-2549", status: "awaiting_cards", paymentStatus: "paid", href: "/admin/receiving/open/CD-2549" });
+  assert.equal(OPEN_ORDER_LABEL, "Open the order");
+  assert.deepEqual(w.cards.map(placeLine), ["Not received yet", "Not received yet"]);
+  assert.equal(autoPick(w), null, "nothing to work on: the list");
+  assert.equal(emptyListText("order"), "No cards on this order.");
+
+  // Received through the button: the list is read again (the cards in their bags), the button's panel stays
+  const shown = scan(startFlow(), "CD-2549", { kind: "order", order: waiting }, T0).state;
+  const received = listOfOrder({ ...waiting, status: "received", bags: [bag([card(1), card(2)])], looseCards: [] });
+  assert.equal(received.awaiting, undefined);
+  const after = refreshList(shown, received);
+  assert.equal(after.screen.kind, "list");
+  const l = after.screen.kind === "list" ? after.screen.list : null;
+  assert.deepEqual([l?.groups?.map((g) => g.title), l?.cards.map(placeLine), l?.awaiting?.status], [["Gold bag CD-2549-G"], ["In the bag", "In the bag"], "awaiting_cards"]);
+  // Something else on screen by then (another scan): left as it is
+  const other = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1), card(2)]) }, T0).state;
+  assert.equal(refreshList(other, received), other);
+  assert.equal(refreshList(picking(card(1)), received).screen.kind, "card");
+});
+
+test("a typed Card ID: that card, picked, with its bag's every card behind 'See all N cards' (its order's when it is in no bag)", () => {
+  const order: TrackOrderSummary = {
+    id: "order-1", orderNumber: "CD-2549", customer: "Maria Reyes", status: "in_progress", photosUrl: "/p", looseCards: [card(9, { bagId: null, received: false })],
+    bags: [bag([card(1), card(2, at(CLAMP7)), card(3, atStep("Humidity Press"))])],
+  };
+  const s = afterLookup(startFlow(), { kind: "card", card: card(3, atStep("Humidity Press")), order }, T0).state;
+  assert.equal(pickedCard(s)?.id, "card-3");
+  assert.ok(s.screen.kind === "card" && s.screen.direct);
+  const from = s.screen.kind === "card" ? s.screen.from : null;
+  assert.deepEqual([from?.source, from?.code, from?.cards.length], ["bag", "CD-2549-G", 3]);
+  assert.deepEqual(listOfCard(card(9, { bagId: null }), order)?.source, "order", "in no bag: its order");
+  assert.equal(listOfCard(card(3), null), null);
+  // An older answer without the order: the card alone, as before
+  const alone = afterLookup(startFlow(), { kind: "card", card: card(7) }, T0).state;
+  assert.deepEqual([pickedCard(alone)?.id, alone.screen.kind === "card" && alone.screen.from, alone.screen.kind === "card" && "direct" in alone.screen], ["card-7", null, false]);
 });
 
 // ─── Spots ──────────────────────────────────────────────────────────────
@@ -224,6 +299,85 @@ test("an empty spot scanned twice moves the picked card: from its bag an assign,
     }),
   }, T0);
   assert.equal(opened.state.message?.sub, "Step: Clamp Work. Put the bag in the Open bags box, under R. The customer got an email about the new step.");
+});
+
+test("a card at a step with no spot, tapped in its bag's list: an empty humidity press twice puts it there (an assign from its bag); the step after the move says what it was", () => {
+  // Staff tapped "Humidity Press" on the website and never used a spot (owner, Nov 28 2026)
+  const press = card(5, atStep("Humidity Press"));
+  const list = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1), press, card(3, at(CLAMP7))]) }, T0).state;
+  const picked = pickCard(list, press);
+  const first = scan(picked, HUMIDITY1.code, spotFound(spot(HUMIDITY1)), T0 + 1_000);
+  assert.equal(first.step?.sound, "pending", "nothing extra asked: the same two scans");
+  assert.equal(titleOf(panelOf(first.state)), "Scan HUMIDITY PRESS 01 again to move CD-2549-05 here");
+  const second = scan(first.state, HUMIDITY1.code, null, T0 + 2_000);
+  assert.equal(second.plan.do, "save");
+  const call = second.plan.do === "save" ? saveCall(second.plan.save) : null;
+  assert.deepEqual(call, { route: "assign", body: { locationCode: HUMIDITY1.code, cardIds: [press.id], fromBag: true } }, "from its bag: fromBag");
+  const ok = (stageLabel: string) => response({
+    cardId: press.id, location: HUMIDITY1,
+    results: [{ cardId: press.id, code: press.code, name: press.name, ok: true, changed: true, stage: "Humidity Press", stageLabel, message: "x" }],
+  });
+  const saved = afterSave(second.state, { ok: true, res: ok("Humidity Press") }, T0 + 3_000);
+  assert.deepEqual([saved.state.message?.title, saved.state.message?.sub], ["CD-2549-05 is in HUMIDITY PRESS 01 now", "Step: Humidity Press."], "the same step: just said");
+  // A card at Humidor put in a humidity press: its step follows the spot, and the line says what it was
+  const humidor = card(6, atStep("Humidor"));
+  const moved = afterSave(startSave(picking(humidor), { kind: "move", card: humidor, to: first.state.pending!.to }), { ok: true, res: ok("Humidity Press") }, T0);
+  assert.equal(moved.state.message?.sub, "Step: Humidity Press (was Humidor).");
+  assert.deepEqual([stepLine("Clamp Work"), stepLine("Clamp Work", "Clamp Work"), stepLine("Heat Press", "Clamp Work"), stepLine(null, "Humidor")],
+    ["Step: Clamp Work.", "Step: Clamp Work.", "Step: Heat Press (was Clamp Work).", null]);
+  // The card in CLAMP 07, tapped in the same list: a move out of its holder (fromCode)
+  const clamp = pickCard(list, card(3, at(CLAMP7)));
+  const w = scan(scan(clamp, HUMIDITY1.code, spotFound(spot(HUMIDITY1)), T0).state, HUMIDITY1.code, null, T0 + 1_000);
+  assert.deepEqual(w.plan.do === "save" && saveCall(w.plan.save), { route: "move", body: { fromCode: CLAMP7.code, toCode: HUMIDITY1.code, cardIds: ["card-3"] } });
+  // A done card from the list is still refused before asking (main's rule: a done card goes in no holder)
+  const done = pickCard(list, card(4, { done: true }));
+  const refused = scan(done, HUMIDITY1.code, spotFound(spot(HUMIDITY1)), T0);
+  assert.deepEqual([refused.step?.sound, refused.state.pending], ["refused", null]);
+  assert.match(refused.state.message?.title ?? "", /CD-2549-04 is done: it goes back in its bag, not in a holder or on a desk/);
+});
+
+test("the step on the picked card ('Change step'): the stages request with the step it was at; at the step now, it stays picked; left alone: the picker's line", () => {
+  const press = card(5, atStep("Humidity Press"));
+  const list = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1), press]) }, T0).state;
+  const s = pickCard(list, press);
+  const t = tapStep(s, "Book", false);
+  assert.ok(t.ok);
+  if (!t.ok) return;
+  assert.deepEqual(t.save, { kind: "step", card: press, target: "Book" });
+  assert.deepEqual(saveCall(t.save), { route: "stages", body: { orderId: "order-1", cardIds: [press.id], toStage: "Book", fromStages: { [press.id]: "Humidity Press" } } });
+  assert.deepEqual(saveCall({ kind: "step", card: card(1), target: "Humidor" }).body, { orderId: "order-1", cardIds: ["card-1"], toStage: "Humidor", fromStages: { "card-1": null } }, "not started: null");
+  // Refused before anything is sent
+  assert.deepEqual(tapStep(s, "Humidity Press", false), { ok: false, text: "Already at Humidity Press." });
+  assert.deepEqual(tapStep(s, "Book", true), { ok: false, text: SAVE_BUSY_TEXT });
+  assert.deepEqual(tapStep(picking(card(1, { done: true })), "Book", false), { ok: false, text: STEP_NOT_NOW_TEXT });
+  assert.deepEqual(tapStep(picking(card(1, { refunded: true })), "Book", false), { ok: false, text: STEP_NOT_NOW_TEXT });
+  assert.deepEqual(tapStep(startFlow(), "Book", false), { ok: false, text: STEP_NOT_NOW_TEXT });
+
+  const saving = startSave(s, t.save);
+  assert.deepEqual(panelOf(saving), { kind: "saving", title: "Setting CD-2549-05 to Drying…", card: press });
+  assert.equal(savingTitle("step", press, "Drying"), "Setting CD-2549-05 to Drying…");
+  // Saved: still picked, at Drying (and in its list), the line for 8 s; an email only when the step was new
+  const saved = afterSave(saving, { ok: true, stages: { moved: [press.id], newStep: [press.id], emailed: true, skipped: [] } }, T0);
+  assert.equal(saved.sound, "moved");
+  assert.equal(pickedCard(saved.state)?.id, press.id);
+  assert.deepEqual([pickedCard(saved.state)?.stage, pickedCard(saved.state)?.stageLabel, pickedCard(saved.state)?.location], ["Book", "Drying", null], "the step changed, the place didn't");
+  assert.equal(saved.state.screen.kind === "card" && saved.state.screen.from?.cards.find((c) => c.id === press.id)?.stageLabel, "Drying", "its list too");
+  assert.deepEqual([saved.state.message?.tone, saved.state.message?.title, saved.state.message?.sub], ["ok", "CD-2549-05 is at Drying now", "The customer got an email about the new step."]);
+  assert.equal(stepSetTitle(press, "Drying"), "CD-2549-05 is at Drying now");
+  assert.equal(saved.state.message?.until, T0 + MOVED_SHOW_MS);
+  const quiet = afterSave(saving, { ok: true, stages: { moved: [press.id], newStep: [], emailed: false, skipped: [] } }, T0);
+  assert.equal(quiet.state.message?.sub, undefined, "going back: no email, nothing said");
+  // Moved on another screen meanwhile: left alone, the picker's line, still picked
+  const stale = afterSave(saving, { ok: true, stages: { moved: [], newStep: [], skipped: [{ reason: "different_stage" }] } }, T0);
+  assert.deepEqual([stale.sound, stale.state.message?.tone, pickedCard(stale.state)?.stage], ["refused", "warn", "Humidity Press"]);
+  assert.match(stale.state.message?.title ?? "", /changed on another screen/);
+  // The route refused (a done card: 409)
+  const no = afterSave(saving, { ok: false, status: 409, error: "This card is done, so it isn't at any step." }, T0);
+  assert.deepEqual([no.state.message?.tone, no.state.message?.title, pickedCard(no.state)?.id], ["error", "This card is done, so it isn't at any step.", press.id]);
+  // Read again afterwards: the card and its copy in the list
+  const fresh = refreshCard(saved.state, { ...press, stage: "Book", stageLabel: "Drying", locatedAt: "x" });
+  assert.equal(pickedCard(fresh)?.locatedAt, "x");
+  assert.equal(fresh.screen.kind === "card" && fresh.screen.from?.cards.find((c) => c.id === press.id)?.locatedAt, "x");
 });
 
 test("a different scan cancels the waiting move and does its own thing", () => {
@@ -444,12 +598,14 @@ test("a holder filled meanwhile (409 with what's in it): no 'Add anyway?', the l
   assert.equal(holderFullTitle("CLAMP 09", [card(5, { name: null })]), "CLAMP 09 already has CD-2549-05");
 });
 
-test("the picked card's buttons: Done (asks first) and Take out (out of its bag only); taps", () => {
-  assert.deepEqual(cardActions(card(1)), { done: true, takeout: false }, "in its bag: Done only");
-  assert.deepEqual(cardActions(card(1, at(CLAMP7))), { done: true, takeout: true });
-  assert.deepEqual(cardActions(card(1, { ...at(CLAMP7), refunded: true })), { done: false, takeout: true });
-  assert.deepEqual(cardActions(card(1, { done: true })), { done: false, takeout: false }, "done and back in its bag: nothing to do");
-  assert.deepEqual(cardActions(card(1, { ...at(DESK), done: true })), { done: true, takeout: true }, "done but out: Done puts it back");
+test("the picked card's buttons: Done (asks first), Take out (out of its bag only) and the step (a card to work on); taps", () => {
+  assert.deepEqual(cardActions(card(1)), { done: true, takeout: false, step: true }, "in its bag: Done and the step");
+  assert.deepEqual(cardActions(card(1, at(CLAMP7))), { done: true, takeout: true, step: true });
+  assert.deepEqual(cardActions(card(1, atStep("Humidity Press"))), { done: true, takeout: false, step: true }, "at a step with no spot");
+  assert.deepEqual(cardActions(card(1, { ...at(CLAMP7), refunded: true })), { done: false, takeout: true, step: false });
+  assert.deepEqual(cardActions(card(1, { awaiting: true, received: false })), { done: false, takeout: false, step: false });
+  assert.deepEqual(cardActions(card(1, { done: true })), { done: false, takeout: false, step: false }, "done and back in its bag: nothing to do");
+  assert.deepEqual(cardActions(card(1, { ...at(DESK), done: true })), { done: true, takeout: true, step: false }, "done but out: Done puts it back");
 
   const c = card(3, at(CLAMP7));
   const t = tapSave(picking(c), "takeout", false);
@@ -471,7 +627,9 @@ test("a typed search: its list (one hit is picked at once); a typed Card ID: tha
   assert.equal(s.screen.kind === "list" && s.screen.list.source, "search");
   assert.equal(searchHeading("char", 2, true), "2+ cards for “char”");
   assert.equal(searchHeading("char", 1, false), "1 card for “char”");
-  assert.equal(pickedCard(afterLookup(startFlow(), { kind: "search", query: "char", cards: [card(1)], truncated: false }, T0).state)?.id, "card-1");
+  const hit = afterLookup(startFlow(), { kind: "search", query: "char", cards: [card(1)], truncated: false }, T0).state;
+  assert.equal(pickedCard(hit)?.id, "card-1");
+  assert.equal(hit.screen.kind === "card" && "direct" in hit.screen, false, "only a bag's or order's list is 'See all'");
   assert.equal(pickedCard(afterLookup(startFlow(), { kind: "card", card: card(7) }, T0).state)?.id, "card-7");
   assert.deepEqual(bagCardList("bag", "X", null, []).cards, []);
 });
@@ -510,6 +668,58 @@ test("the picked card's words: details with the variation, due, where it is and 
   assert.equal(whereText(card(1), now), "In its bag");
   assert.equal(whereText(card(1, { bagLocation: OPEN_BAGS }), now), "In its bag · Bag: Open bags box · R");
   assert.equal(whereText(card(1, { location: SHELF }), now), "In its bag · Bag: Shelf DUE MON DEC 7");
+  // At a step on the website, in no spot: it says so
+  assert.equal(whereText(card(1, atStep("Humidity Press")), now), "No spot yet");
+  assert.equal(whereText(card(1, atStep("Humidity Press", { bagLocation: OPEN_BAGS })), now), "No spot yet · Bag: Open bags box · R");
+  assert.equal(whereText(card(1, { stage: null, done: true, bagLocation: OPEN_BAGS }), now), "In its bag · Bag: Open bags box · R");
+});
+
+test("where a listed card is and its step, in a few words", () => {
+  assert.equal(placeLine(card(1)), "In the bag");
+  assert.equal(placeLine(card(1, { location: OPEN_BAGS })), "In the bag", "with its bag in the Open bags box");
+  assert.equal(placeLine(card(1, atStep("Humidity Press"))), "No spot yet");
+  assert.equal(placeLine(card(1, at(HUMIDITY3, atStep("Humidity Press")))), "In HUMIDITY PRESS 03");
+  assert.equal(placeLine(card(1, at(place("LOC-DESK-GAVIN", "DESK GAVIN", "other")))), "On DESK GAVIN");
+  assert.equal(placeLine(card(1, at(place("LOC-BENCH-2", "BENCH 2", "other")))), "At BENCH 2");
+  assert.equal(placeLine(card(1, { done: true })), "Done, back in the bag");
+  assert.equal(placeLine(card(1, { ...at(CLAMP7), done: true })), "Done · still in CLAMP 07");
+  assert.equal(placeLine(card(1, { ...at(DONE), done: true })), "Done · still on the Done shelf");
+  assert.equal(placeLine(card(1, { refunded: true })), "Refunded");
+  assert.equal(placeLine(card(1, { ...at(CLAMP7), refunded: true })), "Refunded · still in CLAMP 07");
+  assert.equal(placeLine(card(1, { awaiting: true, received: false })), "Not received yet");
+  assert.deepEqual([rowStepLine(card(1)), rowStepLine(card(1, atStep("Book"))), rowStepLine(card(1, { done: true })), rowStepLine(card(1, { refunded: true }))],
+    ["Step: Not started", "Step: Drying", null, null]);
+  assert.equal(listCountText(0, 4), "4 cards");
+  assert.equal(listCountText(3, 4), "3 of 4 done");
+});
+
+test("'Move to …' hints in plain words: its step's spot when it has none, the next step's from its own, Take out and Done", () => {
+  assert.deepEqual([stationForStep("Humidity Press")?.key, stationForStep("Book")?.key, stationForStep(null), stationForStep("Nope")], ["humidity-press", "drying", null, null]);
+  // In the bag, not started
+  assert.deepEqual(moveHints(card(1)), ["Move to a spot or desk: scan an empty one twice.", DONE_HINT]);
+  // At Humidity Press on the website, in no spot: a humidity press
+  assert.deepEqual(moveHints(card(1, atStep("Humidity Press"))), ["Move to a HUMIDITY PRESS spot (its step): scan an empty one twice.", DONE_HINT]);
+  // In its step's holder: the next step's (Drying, for Book)
+  assert.deepEqual(moveHints(card(1, at(HUMIDITY3, atStep("Humidity Press")))), [
+    "Move to a DRYING spot (next step): scan an empty one twice. It comes out of HUMIDITY PRESS 03.", TAKE_OUT_HINT, DONE_HINT,
+  ]);
+  // In a clamp but at Heat Press on the website: a heat press (its step)
+  assert.deepEqual(moveHints(card(1, at(CLAMP7, atStep("Heat Press")))), [
+    "Move to a HEAT PRESS spot (its step): scan an empty one twice. It comes out of CLAMP 07.", TAKE_OUT_HINT, DONE_HINT,
+  ]);
+  // On a desk at a step: that step's spot, off the desk
+  assert.deepEqual(moveHints(card(1, at(DESK, atStep("Clamp Work")))), [
+    "Move to a CLAMP spot (its step): scan an empty one twice. It comes off DESK.", TAKE_OUT_HINT, DONE_HINT,
+  ]);
+  // In a Final Dry spot: the last step, nothing after it but Done
+  const finalDry = place("LOC-FINAL-DRY-01", "FINAL DRY 01", "station", "Final Dry");
+  assert.deepEqual(moveHints(card(1, at(finalDry, atStep("Final Dry")))), ["Move to a spot or desk: scan an empty one twice. It comes out of FINAL DRY 01.", TAKE_OUT_HINT, DONE_HINT]);
+  // Done, refunded, not arrived
+  assert.deepEqual(moveHints(card(1, { done: true })), [DONE_IN_BAG_HINT]);
+  assert.deepEqual(moveHints(card(1, { ...at(CLAMP7), done: true })), [DONE_OUT_HINT]);
+  assert.deepEqual(moveHints(card(1, { refunded: true })), []);
+  assert.deepEqual(moveHints(card(1, { ...at(CLAMP7), refunded: true })), [TAKE_OUT_HINT]);
+  assert.deepEqual(moveHints(card(1, { awaiting: true, received: false })), []);
 });
 
 test("notes: the card's note, its known defects, the order's notes and the staff's notes, each in its labelled box, only when written", () => {
@@ -604,6 +814,7 @@ let svc: {
   moves: typeof import("@/lib/intake/tracking/moves");
   locations: typeof import("@/lib/intake/tracking/locations");
   resolve: typeof import("@/lib/intake/tracking/resolve");
+  stages: typeof import("@/lib/intake/stages");
 };
 const realFetch = globalThis.fetch;
 let emails = 0;
@@ -666,6 +877,7 @@ before(async () => {
     moves: await import("@/lib/intake/tracking/moves"),
     locations: await import("@/lib/intake/tracking/locations"),
     resolve: await import("@/lib/intake/tracking/resolve"),
+    stages: await import("@/lib/intake/stages"),
   };
   for (const station of ["clamp", "heat-press"]) {
     const made = await svc.locations.createSlots(admin, { station, count: 2, by: "gavin" });
@@ -680,9 +892,10 @@ after(async () => {
   await mock?.close();
 });
 
-/** What the page sends for a save, through the real services (as the routes call them). */
+/** What the page sends for a save, through the real services (as the routes call them); a step: sendStages. */
 function send(call: SaveCall) {
   const by = "gavin";
+  if (call.route === "stages") throw new Error("a step goes through sendStages");
   if (call.route === "assign") return svc.moves.assignCards(admin, { ...call.body, by });
   if (call.route === "move") return svc.moves.moveSlot(admin, { ...call.body, by });
   if (call.route === "done") return svc.moves.markCardsDone(admin, { ...call.body, by });
@@ -692,6 +905,23 @@ const outcomeOfResult = (r: Awaited<ReturnType<typeof send>>): SaveOutcome =>
   (r.ok ? { ok: true, res: r as TrackActionResponse }
     : { ok: false, status: r.status, error: r.error, ...(r.conflict ? { conflict: r.conflict } : {}), ...(r.full ? { full: r.full } : {}) });
 
+/** A step tapped on the Scan page: the stages route's body through advanceCards, answered as the route answers. */
+async function sendStages(call: SaveCall): Promise<SaveOutcome> {
+  if (call.route !== "stages") throw new Error("not a step");
+  const { body } = call;
+  const r = await svc.stages.advanceCards(admin, {
+    orderId: body.orderId, cardIds: body.cardIds, fromStages: body.fromStages, toStage: body.toStage === "done" ? "complete" : body.toStage, by: "gavin",
+  });
+  if (!r.ok) return { ok: false, status: r.status, error: r.error };
+  return {
+    ok: true,
+    stages: {
+      moved: [...r.moved.map((m) => m.cardId), ...r.completed], newStep: r.moved.filter((m) => m.email).map((m) => m.cardId),
+      skipped: r.skipped, emailed: r.emailed, ...(r.bagPlaces ? { bagPlaces: r.bagPlaces } : {}), ...(r.orderCompletion ? { orderCompletion: r.orderCompletion } : {}),
+    },
+  };
+}
+
 async function resolved(code: string): Promise<Found> {
   const r = await svc.resolve.resolveTrackCode(admin, code);
   if (!r.ok) throw new Error(r.error);
@@ -699,7 +929,7 @@ async function resolved(code: string): Promise<Found> {
   if (x.kind === "location") return { kind: "spot", spot: x.location };
   if (x.kind === "bag") return { kind: "bag", bag: x.bag };
   if (x.kind === "order") return { kind: "order", order: x.order };
-  return { kind: "card", card: x.card };
+  return { kind: "card", card: x.card, order: x.order ?? null };
 }
 
 /** One scan as the page runs it: the save goes to the services, the lookup to resolve. */
@@ -746,16 +976,20 @@ test("the Scan page's reads carry each card's notes: a bag, a spot, a typed Card
   }
 });
 
-test("live: bag -> its one card picked; empty clamp twice -> in it (assign); press twice -> moved (move with fromCode); a spot with it shows its notes", async () => {
-  // Three of the four cards are out first, so the bag has one left in it
+test("live: bag -> every card listed, tap the one in the bag; empty clamp twice -> in it (assign); press twice -> moved (move with fromCode); a spot with it shows its notes", async () => {
+  // Three of the four cards are out first: the bag still lists all four, each with where it is
   for (const n of [2, 3, 4]) {
     const r = await svc.moves.assignCards(admin, { locationCode: "LOC-DESK", cardIds: [C(n)], by: "gavin" });
     assert.ok(r.ok, r.ok ? "" : r.error);
   }
   await tick();
   let s = await scanLive(startFlow(), "CD-6101-G", T0);
-  assert.equal(pickedCard(s)?.id, C(1), "the one card still in the bag is picked at once");
-  assert.equal(s.screen.kind === "card" && s.screen.from && outLine(s.screen.from.out, s.screen.from.cards.length, s.screen.from.total), "3 more cards are out: Desk");
+  const list = s.screen.kind === "list" ? s.screen.list : null;
+  assert.deepEqual(list?.cards.map((c) => [c.code, placeLine(c)]), [
+    ["CD-6101-01", "In the bag"], ["CD-6101-02", "On Desk"], ["CD-6101-03", "On Desk"], ["CD-6101-04", "On Desk"],
+  ]);
+  s = pickCard(s, list!.cards[0]);
+  assert.equal(pickedCard(s)?.id, C(1));
 
   s = await scanLive(s, "LOC-CLAMP-01", T0 + 1_000);
   assert.equal(s.pending?.to.code, "LOC-CLAMP-01");
@@ -849,10 +1083,11 @@ test("live: Take out from a spot names it; the last cards done complete the orde
   assert.match(s.message?.title ?? "", /^Done\. Put it back in REYES's bag: Open bags box, under R\./);
   assert.deepEqual(s.message?.lines?.map((l) => l.tone), ["ok"]);
   assert.match(s.message?.lines?.[0].text ?? "", /^Order completed\./);
-  // The bag now: nothing waiting in it, every card done
+  // The bag now: every card done and back in it, listed (none to work on: nothing picked)
   s = await scanLive(startFlow(), "CD-6101-G", T0 + 4_000);
   const list = s.screen.kind === "list" ? s.screen.list : null;
-  assert.deepEqual([list?.cards.length, list?.out.length, list?.doneInBag], [0, 0, 4]);
+  assert.deepEqual([list?.cards.length, list?.total, list?.done], [4, 4, 4]);
+  assert.deepEqual(list?.cards.map(placeLine), Array(4).fill("Done, back in the bag"));
 });
 
 test("live: a card in a switched-off holder says so when picked and can still leave it (desk twice, DONE twice); a switched-off spot isn't a target", async () => {
@@ -1129,4 +1364,104 @@ test("live: a holder filled between the two scans (one card per holder: 409 Hold
   assert.deepEqual([dbCard(44).location_id, dbCard(45).location_id], [null, loc("LOC-HUMIDOR-01")!.id]);
   assert.equal(mock.store.table("card_moves").length - moves0, 0, "nothing written");
   assert.equal(emails, sent0, "no email");
+});
+
+test("live: every card of a bag wherever it is (owner, Nov 28 2026): the Humidity Press card with no spot into an empty humidity press; the holder's card Done; the bag's card to Humidor; a Card ID with its bag", async () => {
+  const order5 = "00000000-0000-4000-8000-00000ac00005";
+  const bag5 = "00000000-0000-4000-8000-00000ac0b005";
+  const base = mock.store.table("orders").find((o) => o.id === ORDER)!;
+  mock.store.table("orders").push({ ...base, id: order5, order_number: "CD-6105", customer_name: "Ana Ortiz", customer_email: "ana@example.com",
+    status: "in_progress", payment_status: "paid", customer_notes: null, internal_notes: null });
+  mock.store.table("tier_bags").push({ ...mock.store.table("tier_bags").find((b) => b.id === BAG)!, id: bag5, order_id: order5, bag_code: "CD-6105-G", location_id: null, completed_at: null });
+  for (const n of [1, 2, 3, 4]) mock.store.table("cards").push(row(50 + n, { order_id: order5, bag_id: bag5, card_code: `CD-6105-0${n}`, card_seq: n }));
+  // -01 tapped at Humidity Press on the website, never put in a spot (the stage event the order page's buttons write)
+  mock.store.table("order_events").push({
+    id: "00000000-0000-4000-8000-00000ac0e051", order_id: order5, event_type: "stage_update", description: `Stage: Humidity Press [card:${C(51)}]`,
+    metadata: { card_id: C(51), stage: "Humidity Press", round: 1, by: "gavin", bulk: false }, is_customer_visible: true, created_at: "2026-11-24T10:00:00+00:00",
+  });
+  const presses = await svc.locations.createSlots(admin, { station: "humidity-press", count: 2, by: "gavin" });
+  assert.ok(presses.ok, presses.ok ? "" : presses.error);
+  // -02 in HUMIDITY PRESS 02; -03 in its bag; -04 done
+  const into = await svc.moves.assignCards(admin, { locationCode: "LOC-HUMIDITY-PRESS-02", cardIds: [C(52)], by: "gavin" });
+  assert.ok(into.ok, into.ok ? "" : into.error);
+  const finished = await svc.moves.markCardsDone(admin, { cardIds: [C(54)], by: "gavin" });
+  assert.ok(finished.ok, finished.ok ? "" : finished.error);
+  await tick();
+
+  // The bag: all four, each with where it is and its step
+  let s = await scanLive(startFlow(), "CD-6105-G", T0);
+  assert.equal(s.screen.kind, "list", "three to work on: tap one");
+  const list = s.screen.kind === "list" ? s.screen.list : null;
+  assert.deepEqual(list?.cards.map((c) => [c.code, placeLine(c), rowStepLine(c)]), [
+    ["CD-6105-01", "No spot yet", "Step: Humidity Press"],
+    ["CD-6105-02", "In HUMIDITY PRESS 02", "Step: Humidity Press"],
+    ["CD-6105-03", "In the bag", "Step: Not started"],
+    ["CD-6105-04", "Done, back in the bag", null],
+  ]);
+  assert.deepEqual([list?.total, list?.done], [4, 1]);
+  // The order: the same cards under its one bag
+  const o = await scanLive(startFlow(), "CD-6105", T0);
+  assert.deepEqual(o.screen.kind === "list" && o.screen.list.groups?.map((g) => [g.title, g.cards.length]), [["Gold bag CD-6105-G", 4]]);
+
+  // Tap -01 (Humidity Press, no spot): its hint, then an empty humidity press twice
+  s = pickCard(s, list!.cards[0]);
+  assert.deepEqual(moveHints(pickedCard(s)!)[0], "Move to a HUMIDITY PRESS spot (its step): scan an empty one twice.");
+  s = await scanLive(s, "LOC-HUMIDITY-PRESS-01", T0 + 1_000);
+  assert.equal(s.pending?.to.code, "LOC-HUMIDITY-PRESS-01");
+  const moves0 = mock.store.table("card_moves").length;
+  const steps0 = mock.store.table("order_events").filter((e) => e.order_id === order5 && e.event_type === "stage_update").length;
+  const sent0 = emails;
+  s = await scanLive(s, "LOC-HUMIDITY-PRESS-01", T0 + 2_000);
+  assert.deepEqual([s.message?.title, s.message?.sub], ["CD-6105-01 is in HUMIDITY PRESS 01 now", "Step: Humidity Press."]);
+  assert.equal(dbCard(51).location_id, loc("LOC-HUMIDITY-PRESS-01")!.id);
+  const row51 = mock.store.table("card_moves").slice(moves0).filter((m) => m.card_id === C(51));
+  assert.deepEqual(row51.map((m) => [m.action, m.from_location_id ?? null, m.stage_before, m.stage_after]), [["assign", null, "Humidity Press", "Humidity Press"]]);
+  assert.equal(mock.store.table("order_events").filter((e) => e.order_id === order5 && e.event_type === "stage_update").length, steps0, "the same step: no new step event");
+  assert.equal(emails, sent0, "no email");
+  await tick();
+
+  // The bag again, tap -02 (in HUMIDITY PRESS 02): Done (asks first; the tap), out of the holder, back in its bag
+  s = await scanLive(startFlow(), "CD-6105-G", T0 + 3_000);
+  s = pickCard(s, s.screen.kind === "list" ? s.screen.list.cards.find((c) => c.id === C(52))! : card(0));
+  assert.equal(pickedCard(s)?.location?.code, "LOC-HUMIDITY-PRESS-02");
+  const t = tapSave(s, "done", false);
+  assert.ok(t.ok);
+  assert.deepEqual(t.ok && saveCall(t.save), { route: "done", body: { cardIds: [C(52)], fromCode: "LOC-HUMIDITY-PRESS-02" } });
+  s = afterSave(startSave(s, t.ok ? t.save : (null as never)), outcomeOfResult(await send(saveCall(t.ok ? t.save : (null as never)))), T0 + 4_000).state;
+  assert.match(s.message?.title ?? "", /^Done\. Put it back in ORTIZ's bag/);
+  assert.deepEqual([dbCard(52).completed, dbCard(52).location_id], [true, null]);
+  await tick();
+
+  // Tap -03 (in its bag): Change step -> Humidor (the stages route): at Humidor, still in its bag, still picked
+  s = await scanLive(startFlow(), "CD-6105-G", T0 + 5_000);
+  const again = s.screen.kind === "list" ? s.screen.list : null;
+  assert.deepEqual(again?.cards.map((c) => placeLine(c)), ["In HUMIDITY PRESS 01", "Done, back in the bag", "In the bag", "Done, back in the bag"]);
+  s = pickCard(s, again!.cards[2]);
+  const step = tapStep(s, "Humidor", false);
+  assert.ok(step.ok);
+  if (!step.ok) return;
+  assert.deepEqual(saveCall(step.save), { route: "stages", body: { orderId: order5, cardIds: [C(53)], toStage: "Humidor", fromStages: { [C(53)]: null } } });
+  const sent1 = emails;
+  s = afterSave(startSave(s, step.save), await sendStages(saveCall(step.save)), T0 + 6_000).state;
+  assert.deepEqual([s.message?.tone, s.message?.title, s.message?.sub], ["ok", "CD-6105-03 is at Humidor now", "The customer got an email about the new step."]);
+  assert.deepEqual([pickedCard(s)?.id, pickedCard(s)?.stageLabel, pickedCard(s)?.location], [C(53), "Humidor", null], "still picked, at Humidor, still in its bag");
+  assert.equal(dbCard(53).location_id, null);
+  const ev = mock.store.table("order_events").filter((e) => e.order_id === order5 && e.event_type === "stage_update" && (e.metadata as Row).card_id === C(53));
+  assert.deepEqual(ev.map((e) => (e.metadata as Row).stage), ["Humidor"]);
+  assert.equal(emails - sent1, 1, "one step email (a new step for the customer)");
+  // The same step again on another screen meanwhile: left alone, said
+  const stale = afterSave(startSave(s, { kind: "step", card: { ...pickedCard(s)!, stage: null, stageLabel: "Not started" }, target: "Clamp Work" }),
+    await sendStages({ route: "stages", body: { orderId: order5, cardIds: [C(53)], toStage: "Clamp Work", fromStages: { [C(53)]: null } } }), T0).state;
+  assert.equal(stale.message?.tone, "warn");
+  assert.match(stale.message?.title ?? "", /changed on another screen/);
+  await tick();
+
+  // A typed Card ID: the card, picked, its bag's 4 cards behind "See all 4 cards"
+  s = await scanLive(startFlow(), "CD-6105-03", T0 + 7_000);
+  assert.equal(pickedCard(s)?.id, C(53));
+  assert.equal(pickedCard(s)?.stageLabel, "Humidor");
+  assert.ok(s.screen.kind === "card" && s.screen.direct);
+  const from = s.screen.kind === "card" ? s.screen.from : null;
+  assert.equal(from && seeAllLabel("bag", from.title, from.cards.length), "See all 4 cards in bag CD-6105-G");
+  assert.equal(backToList(s).screen.kind, "list");
 });

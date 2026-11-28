@@ -1,7 +1,9 @@
 import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
+import { adminStageLabel } from "@/lib/restoration-stages";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
-import { packCodePath } from "@/lib/intake/codes";
+import { openCodePath, packCodePath } from "@/lib/intake/codes";
+import { pickerNothingToMove, pickerOutcome, type PickerRequest, type PickerResponse } from "@/lib/intake/step-picker";
 import type {
   AssignRequest, CapacityConflict, DoneRequest, HolderFull, LocationKind, LocationRef, MoveRequest, ReleaseRequest, TrackActionResponse,
   TrackBagSummary, TrackCardSummary, TrackOrderSummary, TrackSlotSummary,
@@ -11,7 +13,7 @@ import {
   REFUNDED_TEXT, SAVE_BUSY_TEXT, STARTING_TITLE, SWITCHED_OFF_TEXT, TAP_TO_PICK, DONE_ALREADY_SUB, addAnywayText, alreadyThereTitle,
   cardLabel, didntMoveText, doneAlreadyTitle, doneRefusal, expiredSub, holderFullTitle, inItNowText, movedTitle, notReceivedRefusal,
   pendingDoneTitle, pendingMoveTitle, pickedTitle, refundedRefusal, savingTitle, scanAgainText, spotTakenSub, spotTakenTitle,
-  stepLine, switchedOffText, takenOutText,
+  STEP_NOT_NOW_TEXT, NOT_RECEIVED_GROUP, bagGroupTitle, stepLine, stepSetTitle, switchedOffText, takenOutText,
 } from "./flow-text";
 
 /**
@@ -24,9 +26,13 @@ import {
  * tests: tests/intake/scan-flow.test.ts. Words: flow-text.ts.
  *
  *  - Plain by default ("Ready to scan"). Every scan replaces what's on screen.
- *  - A bag or order: its cards still IN THE BAG (not in a holder or on a
- *    desk; not done, not refunded, arrived), and one line for the cards
- *    that are out. Exactly one: it is picked at once; else tap one.
+ *  - A bag or order (owner, Nov 28 2026: "it doesnt just have to be in the
+ *    bag right now ... if something is in humidity press, I have to be able
+ *    to do it"): EVERY card of it, wherever it is (in the bag, in a holder,
+ *    on a desk, at a step with no spot yet, done), each with its place and
+ *    step; an order's grouped by bag, cards not received yet last. Exactly
+ *    one card to work on: it is picked at once; else tap one. A Card ID: that
+ *    card, picked, with its bag's list behind "See all N cards".
  *  - A spot with a card (a work-station slot, any other holder): that card,
  *    picked. 2+ cards (a desk, a holder from before the one-card rule): the
  *    list, tap one. A desk with one card: that card, picked.
@@ -43,7 +49,8 @@ import {
  *    picked card is in (the spot's answer lists it): nothing to move, it
  *    just shows. A card picked in a switched-off holder says so.
  *  - The DONE sign twice: Done for the picked card (back in its bag).
- *  - Done (asks first) and Take out are taps on the picked card.
+ *  - Done (asks first), Take out and the step (8 steps, "Change step") are
+ *    taps on the picked card, wherever it is.
  *  - Nothing changes on a single scan: only the double scan or a tap saves.
  *  - One save at a time: a tap while something runs says so and changes
  *    nothing on screen; a scan waits for the save before it (the page's
@@ -80,7 +87,25 @@ function spotRef(place: Pick<LocationRef, "code" | "name" | "kind">): SpotRef {
 
 export type ListSource = "bag" | "order" | "desk" | "holder" | "search";
 
-/** Cards to tap one of: a bag's or order's cards still in the bag, a desk's cards, a search. */
+/** An order's cards of one bag (or its cards not received yet), under a heading. */
+export type CardGroup = {
+  /** The bag's id, or "loose" (cards not received yet: in no bag). */
+  key: string;
+  /** "Gold bag CD-2549-G", "Not received yet". */
+  title: string;
+  /** The bag's due date ("YYYY-MM-DD"); null for none (and for cards not received yet). */
+  dueDate: string | null;
+  cards: TrackCardSummary[];
+};
+
+/**
+ * An order still Awaiting Cards: "Cards arrived: receive and print bag label"
+ * (ReceiveAndPrint, with these props), and `href`, its scan landing ("Open
+ * the order").
+ */
+export type AwaitingOrder = { orderId: string; orderNumber: string; status: string; paymentStatus: string | null; href: string };
+
+/** Cards to tap one of: every card of a bag or order, a desk's cards, a search. */
 export type CardList = {
   source: ListSource;
   /** Bag ID, order number, the place's code, or the search text. */
@@ -88,14 +113,18 @@ export type CardList = {
   /** What the list's heading says: "CD-2549-P", "CD-2549", "DESK", the search text. */
   title: string;
   customer: string | null;
-  /** The cards to pick from. */
+  /** The cards to pick from: a bag's or order's every card (in the bag or not, done, refunded, not arrived), in order. */
   cards: TrackCardSummary[];
-  /** Bag or order: cards out of the bag (in a holder, on a desk). */
-  out: TrackCardSummary[];
-  /** Bag or order: done cards back in the bag. */
-  doneInBag: number;
+  /** An order: its cards by bag (fastest tier first), then the ones not received yet. */
+  groups?: CardGroup[];
+  /** A bag: its due date. */
+  dueDate?: string | null;
   /** Bag or order: its cards (not refunded). */
   total: number;
+  /** Bag or order: how many of those are done. */
+  done: number;
+  /** An order still Awaiting Cards: "Cards arrived: receive and print bag label". */
+  awaiting?: AwaitingOrder;
   /** A search cut short. */
   truncated?: boolean;
   /** A search: cards spelled a little differently, shown under the exact ones (never picked on their own). */
@@ -110,10 +139,12 @@ export type CardList = {
 export type Screen =
   | { kind: "ready" }
   /**
-   * The picked card (`from`: the list it came from, for "Back"; `off`: it was
-   * picked in a switched-off holder or desk: SWITCHED_OFF_TEXT).
+   * The picked card (`from`: the list it came from, for "Back"; `direct`: the
+   * list wasn't shown (a Card ID, or the one card to work on picked at once):
+   * "See all N cards"; `off`: it was picked in a switched-off holder or desk:
+   * SWITCHED_OFF_TEXT).
    */
-  | { kind: "card"; card: TrackCardSummary; from: CardList | null; off?: boolean }
+  | { kind: "card"; card: TrackCardSummary; from: CardList | null; direct?: boolean; off?: boolean }
   | { kind: "list"; list: CardList }
   /** An empty holder or desk, or a place that holds bags (its bags). */
   | { kind: "place"; place: TrackSlotSummary };
@@ -121,11 +152,15 @@ export type Screen =
 /** The first scan of an empty spot (move) or of the DONE sign (done), waiting for the second. */
 export type Pending = { kind: "move" | "done"; card: TrackCardSummary; to: SpotRef; at: number };
 
-/** A save: the double scan's move or Done, a tap's Done or Take out, "Add anyway" (force, a desk with a limit set). */
+/**
+ * A save: the double scan's move or Done, a tap's Done, Take out or step
+ * (`target`: a stored stage name), "Add anyway" (force, a desk with a limit set).
+ */
 export type Save =
   | { kind: "move"; card: TrackCardSummary; to: SpotRef; force?: boolean }
   | { kind: "done"; card: TrackCardSummary }
-  | { kind: "takeout"; card: TrackCardSummary };
+  | { kind: "takeout"; card: TrackCardSummary }
+  | { kind: "step"; card: TrackCardSummary; target: string };
 
 export type Tone = "info" | "ok" | "warn" | "error";
 
@@ -177,46 +212,66 @@ export function inItsBag(card: Pick<TrackCardSummary, "location">): boolean {
   return isBackInBag(card.location);
 }
 
+/** A card to work on: not done, not refunded, arrived (wherever it is). */
+export function toDo(card: Pick<TrackCardSummary, "refunded" | "received" | "awaiting" | "done">): boolean {
+  return canMove(card) && !card.done;
+}
+
 /**
  * The picked card's buttons: Done unless it is refunded, not arrived, or done
  * and back in its bag; Take out when it is out of its bag (in a holder, on a
- * desk).
+ * desk); the step (the 8 steps) for a card to work on (a done card is at no
+ * step), wherever it is.
  */
-export function cardActions(card: TrackCardSummary): { done: boolean; takeout: boolean } {
+export function cardActions(card: TrackCardSummary): { done: boolean; takeout: boolean; step: boolean } {
   const inBag = inItsBag(card);
   return {
     done: canMove(card) && !(card.done && inBag),
     takeout: !inBag,
+    step: toDo(card),
   };
 }
 
 // ─── Lists ──────────────────────────────────────────────────────────────
 
-/** A bag's or order's cards as the page lists them: those still in the bag to pick, and the out / done counts. */
+/**
+ * A bag's or order's cards as the page lists them: every card, wherever it is
+ * (in the bag, in a holder, on a desk, done, refunded, not arrived), in the
+ * order given; `total` and `done` count the cards not refunded.
+ */
 export function bagCardList(source: "bag" | "order", code: string, customer: string | null, cards: readonly TrackCardSummary[]): CardList {
   const live = cards.filter((c) => !c.refunded);
-  const inBag = live.filter(inItsBag);
-  return {
-    source,
-    code,
-    title: code,
-    customer,
-    cards: inBag.filter((c) => !c.done && canMove(c)),
-    out: live.filter((c) => !inItsBag(c)),
-    doneInBag: inBag.filter((c) => c.done).length,
-    total: live.length,
-  };
+  return { source, code, title: code, customer, cards: [...cards], total: live.length, done: live.filter((c) => c.done).length };
 }
 
 export function listOfBag(bag: TrackBagSummary): CardList {
-  const list = bagCardList("bag", bag.code, bag.customer, bag.cards);
+  const list: CardList = { ...bagCardList("bag", bag.code, bag.customer, bag.cards), dueDate: bag.dueDate };
   // A finished bag ships on its own ("ship each bag when done"): "Pack and ship" opens its packing page
   return bag.complete && bag.cardCount > 0 ? { ...list, packHref: packCodePath(bag.code) } : list;
 }
 
-/** An order's cards in its bags (cards not received yet are in no bag: left out). */
+/**
+ * An order's every card, grouped by bag (fastest tier first, as the order
+ * answers them), then its cards not received yet (in no bag). An order
+ * still Awaiting Cards has "Cards arrived: receive and print bag label" (and
+ * a link to its scan landing).
+ */
 export function listOfOrder(order: TrackOrderSummary): CardList {
-  return bagCardList("order", order.orderNumber, order.customer, order.bags.flatMap((b) => b.cards));
+  const groups: CardGroup[] = order.bags.map((b) => ({ key: b.id, title: bagGroupTitle(b), dueDate: b.dueDate, cards: [...b.cards] }));
+  if (order.looseCards.length) groups.push({ key: "loose", title: NOT_RECEIVED_GROUP, dueDate: null, cards: [...order.looseCards] });
+  const list: CardList = { ...bagCardList("order", order.orderNumber, order.customer, groups.flatMap((g) => g.cards)), groups };
+  if (order.status !== "awaiting_cards") return list;
+  return {
+    ...list,
+    awaiting: { orderId: order.id, orderNumber: order.orderNumber, status: order.status, paymentStatus: order.paymentStatus ?? null, href: openCodePath(order.orderNumber) },
+  };
+}
+
+/** A Card ID's list: its bag's every card (its order's when it is in no bag); null without the order. */
+export function listOfCard(card: Pick<TrackCardSummary, "bagId">, order: TrackOrderSummary | null | undefined): CardList | null {
+  if (!order) return null;
+  const bag = card.bagId ? order.bags.find((b) => b.id === card.bagId) : undefined;
+  return bag ? listOfBag(bag) : listOfOrder(order);
 }
 
 /** A desk's cards (or a holder's, from before the one-card rule). */
@@ -227,16 +282,15 @@ export function listOfPlace(place: TrackSlotSummary): CardList {
     title: place.name,
     customer: null,
     cards: place.cards,
-    out: [],
-    doneInBag: 0,
     total: place.cards.length,
+    done: 0,
     ...(place.active === false ? { off: true } : {}),
   };
 }
 
 export function listOfSearch(query: string, cards: readonly TrackCardSummary[], truncated: boolean, close: readonly TrackCardSummary[] = []): CardList {
   return {
-    source: "search", code: query, title: query, customer: null, cards: [...cards], out: [], doneInBag: 0, total: cards.length, truncated,
+    source: "search", code: query, title: query, customer: null, cards: [...cards], total: cards.length, done: 0, truncated,
     ...(close.length ? { close: [...close] } : {}),
   };
 }
@@ -272,23 +326,35 @@ export type Found =
   | { kind: "spot"; spot: TrackSlotSummary }
   | { kind: "bag"; bag: TrackBagSummary }
   | { kind: "order"; order: TrackOrderSummary }
-  | { kind: "card"; card: TrackCardSummary }
+  /** A Card ID: the card, and its order (its bag's list behind "See all N cards"). */
+  | { kind: "card"; card: TrackCardSummary; order?: TrackOrderSummary | null }
   | { kind: "search"; query: string; cards: TrackCardSummary[]; truncated: boolean; close?: TrackCardSummary[] };
 
 const quiet = (state: FlowState): Step => ({ state, sound: null });
 
 /**
- * A list to show: one card is picked at once (a bag's last card in it, a
- * desk's one card, a search's one hit), unless the search also has close
- * matches (the card meant may be one of them).
+ * The card a list picks at once: a bag's or order's one card to work on (the
+ * others done, refunded or not arrived; the list stays behind "See all N
+ * cards"), a desk's one card, a search's one hit (unless the search also has
+ * close matches: the card meant may be one of them). Null: tap one.
  */
-function showList(base: FlowState, list: CardList): FlowState {
-  return list.cards.length === 1 && !list.close?.length ? { ...base, screen: pickedScreen(list.cards[0], list, !!list.off) } : { ...base, screen: { kind: "list", list } };
+export function autoPick(list: CardList): TrackCardSummary | null {
+  if (list.source === "bag" || list.source === "order") {
+    const work = list.cards.filter(toDo);
+    return work.length === 1 ? work[0] : list.cards.length === 1 ? list.cards[0] : null;
+  }
+  return list.cards.length === 1 && !list.close?.length ? list.cards[0] : null;
 }
 
-/** The card screen for a picked card (`off`: picked in a switched-off holder or desk). */
-function pickedScreen(card: TrackCardSummary, from: CardList | null, off: boolean): Screen {
-  return off ? { kind: "card", card, from, off: true } : { kind: "card", card, from };
+function showList(base: FlowState, list: CardList): FlowState {
+  const one = autoPick(list);
+  if (!one) return { ...base, screen: { kind: "list", list } };
+  return { ...base, screen: pickedScreen(one, list, !!list.off, list.source === "bag" || list.source === "order") };
+}
+
+/** The card screen for a picked card (`off`: picked in a switched-off holder or desk; `direct`: its list wasn't shown). */
+function pickedScreen(card: TrackCardSummary, from: CardList | null, off: boolean, direct = false): Screen {
+  return { kind: "card", card, from, ...(direct && from ? { direct: true } : {}), ...(off ? { off: true } : {}) };
 }
 
 /** The card can't go in a spot: why, as the server would say it. */
@@ -317,7 +383,10 @@ export function afterLookup(state: FlowState, found: Found, now: number): Step {
   const picked = pickedCard(state);
   if (found.kind === "bag") return quiet(showList(base, listOfBag(found.bag)));
   if (found.kind === "order") return quiet(showList(base, listOfOrder(found.order)));
-  if (found.kind === "card") return quiet({ ...base, screen: { kind: "card", card: found.card, from: null } });
+  if (found.kind === "card") {
+    // The card itself, picked; its bag's every card behind "See all N cards"
+    return quiet({ ...base, screen: pickedScreen(found.card, listOfCard(found.card, found.order), false, true) });
+  }
   if (found.kind === "search") return quiet(showList(base, listOfSearch(found.query, found.cards, found.truncated, found.close ?? [])));
 
   const spot = found.spot;
@@ -410,7 +479,9 @@ export type SaveCall =
   | { route: "assign"; body: AssignRequest }
   | { route: "move"; body: MoveRequest }
   | { route: "done"; body: DoneRequest }
-  | { route: "release"; body: ReleaseRequest };
+  | { route: "release"; body: ReleaseRequest }
+  /** The step picker's request (POST /api/admin/intake/stages): the place stays, the step changes. */
+  | { route: "stages"; body: PickerRequest };
 
 /**
  * Every save names where the card was when it was picked, so a card someone
@@ -418,10 +489,14 @@ export type SaveCall =
  * finished from wherever it is now. From its bag (no place, a shelf, the Open
  * bags box, the Ready to ship bin): a move is an assign and Done is a done,
  * both with `fromBag`. From a holder or desk: a move, Done or Take out with
- * `fromCode` = that place.
+ * `fromCode` = that place. A step names the step the card was at
+ * (`fromStages`): a card someone moved on meanwhile is left alone.
  */
 export function saveCall(save: Save): SaveCall {
   const { card } = save;
+  if (save.kind === "step") {
+    return { route: "stages", body: { orderId: card.orderId, cardIds: [card.id], toStage: save.target, fromStages: { [card.id]: card.stage } } };
+  }
   const force = save.kind === "move" && save.force ? { force: true } : {};
   const out = !!card.location && !inItsBag(card);
   if (save.kind === "move") {
@@ -432,10 +507,42 @@ export function saveCall(save: Save): SaveCall {
   return { route: "release", body: { cardIds: [card.id], ...(card.location ? { fromCode: card.location.code } : {}) } };
 }
 
-/** A save's answer: the tracking API's (api.ts ApiResult). */
+/** A save's answer: the tracking API's (api.ts ApiResult); a step's: the stages route's. */
 export type SaveOutcome =
   | { ok: true; res: TrackActionResponse }
+  | { ok: true; stages: PickerResponse }
   | { ok: false; error: string; status: number; conflict?: CapacityConflict; full?: HolderFull };
+
+/** A card's copy in a list replaced (it was saved or read again), groups too. */
+function withCard(list: CardList | null, card: TrackCardSummary): CardList | null {
+  if (!list || !list.cards.some((c) => c.id === card.id)) return list;
+  const swap = (cards: TrackCardSummary[]) => cards.map((c) => (c.id === card.id ? card : c));
+  return { ...list, cards: swap(list.cards), ...(list.groups ? { groups: list.groups.map((g) => ({ ...g, cards: swap(g.cards) })) } : {}) };
+}
+
+/**
+ * After a step save: at the step now (the card stays picked, its step shown;
+ * "CD-2549-03 is at Humidor now" for MOVED_SHOW_MS, and the email line), or
+ * the picker's line for a card left alone (moved on another screen, done
+ * meanwhile, …); the page reads the card again either way.
+ */
+function afterStepSave(base: FlowState, save: Extract<Save, { kind: "step" }>, outcome: SaveOutcome, now: number): Step {
+  const { card, target } = save;
+  if (!outcome.ok) return { state: { ...base, message: { tone: "error", title: outcome.error, card } }, sound: "refused" };
+  const res: PickerResponse = "stages" in outcome ? outcome.stages : {};
+  const moved = Array.isArray(res.moved) && res.moved.includes(card.id);
+  if (!moved) return { state: { ...base, message: { tone: "warn", title: pickerOutcome(target, 1, res).text, card } }, sound: "refused" };
+  const label = adminStageLabel(target);
+  const atStep: TrackCardSummary = { ...card, stage: target, stageLabel: label };
+  const emailed = !!res.emailed && Array.isArray(res.newStep) && res.newStep.includes(card.id);
+  const screen = base.screen.kind === "card" && base.screen.card.id === card.id
+    ? { ...base.screen, card: atStep, from: withCard(base.screen.from, atStep) }
+    : base.screen;
+  return {
+    state: { ...base, screen, message: { tone: "ok", title: stepSetTitle(card, label), ...(emailed ? { sub: EMAILED_TEXT } : {}), card: atStep, until: now + MOVED_SHOW_MS } },
+    sound: "moved",
+  };
+}
 
 /**
  * After a save. Saved: the page is plain again with the result in the panel
@@ -449,6 +556,7 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
   if (!save) return quiet(state);
   const base: FlowState = { ...state, saving: null, pending: null };
   const { card } = save;
+  if (save.kind === "step") return afterStepSave(base, save, outcome, now);
   if (!outcome.ok) {
     if (outcome.full && save.kind === "move") {
       // A one-card holder filled meanwhile (409 HolderFull, one card per holder): what's in it, no "Add anyway", the card stays picked
@@ -472,6 +580,7 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
     }
     return { state: { ...base, message: { tone: "error", title: outcome.error, card } }, sound: "refused" };
   }
+  if (!("res" in outcome)) return { state: { ...base, message: { tone: "error", title: SAVE_BUSY_TEXT, card } }, sound: "refused" };
   const res = outcome.res;
   const mine = res.results.find((r) => r.cardId === card.id) ?? res.results[0];
   if (!mine?.ok) return { state: { ...base, message: { tone: "error", title: mine?.message || res.message, card } }, sound: "refused" };
@@ -479,8 +588,9 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
   if (save.kind === "move") {
     const to = res.location ?? save.to;
     const opened = (res.bags ?? []).filter((b) => b.opened);
+    // Into a work-station slot the step becomes the slot's: said, with the one before when it changed
     const sub = [
-      to.kind === "station" ? stepLine(mine.stageLabel) : null,
+      to.kind === "station" ? stepLine(mine.stageLabel, card.stage ? card.stageLabel : null) : null,
       opened.length ? openBagsSentence(opened) : null,
       res.emailedOrders?.length ? EMAILED_TEXT : null,
     ].filter(Boolean).join(" ");
@@ -509,13 +619,17 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
   };
 }
 
-/** The picked card read again after a refusal (where it really is now): shown if it is still the one picked. */
+/**
+ * The picked card read again (after a refusal: where it really is now; after
+ * a step: its step as saved): shown if it is still the one picked, and in its
+ * list ("Back to bag …").
+ */
 export function refreshCard(state: FlowState, card: TrackCardSummary): FlowState {
   const screen = state.screen;
   if (screen.kind !== "card" || screen.card.id !== card.id) return state;
   // Somewhere else now: the switched-off note was about the old place
   const off = !!screen.off && card.location?.code === screen.card.location?.code;
-  return { ...state, screen: pickedScreen(card, screen.from, off) };
+  return { ...state, screen: pickedScreen(card, withCard(screen.from, card), off, !!screen.direct) };
 }
 
 // ─── Taps ───────────────────────────────────────────────────────────────
@@ -526,7 +640,20 @@ export function pickCard(state: FlowState, card: TrackCardSummary): FlowState {
   return { ...state, pending: null, message: null, screen: pickedScreen(card, from, !!from?.off) };
 }
 
-/** "Back to bag CD-2549-P": the list again, nothing picked. */
+/**
+ * The list on screen read again (the order just received through "Cards
+ * arrived: receive and print"): its cards as they are now, in their new bags.
+ * The receive button's panel stays (`awaiting` kept: it shows what the tap
+ * did and its Print button). Anything else on screen: unchanged.
+ */
+export function refreshList(state: FlowState, list: CardList): FlowState {
+  const screen = state.screen;
+  if (screen.kind !== "list" || screen.list.source !== list.source || screen.list.code !== list.code) return state;
+  const awaiting = list.awaiting ?? screen.list.awaiting;
+  return { ...state, screen: { kind: "list", list: { ...list, ...(awaiting ? { awaiting } : {}) } } };
+}
+
+/** "Back to bag CD-2549-P" (or "See all 4 cards"): the list again, nothing picked. */
 export function backToList(state: FlowState): FlowState {
   if (state.screen.kind !== "card" || !state.screen.from) return state;
   return { ...state, pending: null, message: null, screen: { kind: "list", list: state.screen.from } };
@@ -557,6 +684,20 @@ export function hideMessage(state: FlowState): FlowState {
 }
 
 /**
+ * A tap on a step (the picker, "Change step") for the picked card: the card
+ * goes to that step and stays where it is. `busy` as tapSave. A card done,
+ * refunded or not arrived gets no step (STEP_NOT_NOW_TEXT); one at that step
+ * already: "Already at Humidor.".
+ */
+export function tapStep(state: FlowState, target: string, busy: boolean): { ok: true; save: Save } | { ok: false; text: string } {
+  if (busy || state.saving) return { ok: false, text: SAVE_BUSY_TEXT };
+  const card = pickedCard(state);
+  if (!card || !cardActions(card).step) return { ok: false, text: STEP_NOT_NOW_TEXT };
+  if (card.stage === target) return { ok: false, text: pickerNothingToMove(target) };
+  return { ok: true, save: { kind: "step", card, target } };
+}
+
+/**
  * A tap on Done ("Mark done") or Take out for the picked card, or "Add
  * anyway". `busy`: a scan is being looked up or a save runs; nothing starts
  * and the screen stays as it is (the page only flashes SAVE_BUSY_TEXT).
@@ -569,7 +710,7 @@ export function tapSave(state: FlowState, kind: "done" | "takeout" | "retry", bu
   }
   const card = pickedCard(state);
   if (!card || !cardActions(card)[kind]) return { ok: false, text: SAVE_BUSY_TEXT };
-  return { ok: true, save: { kind, card } };
+  return { ok: true, save: kind === "done" ? { kind: "done", card } : { kind: "takeout", card } };
 }
 
 // ─── The top panel ──────────────────────────────────────────────────────
@@ -589,7 +730,7 @@ export type Panel =
  */
 export function panelOf(state: FlowState, listening = true): Panel {
   const s = state.saving;
-  if (s) return { kind: "saving", title: savingTitle(s.kind, s.card, s.kind === "move" ? s.to.name : null), card: s.card };
+  if (s) return { kind: "saving", title: savingTitle(s.kind, s.card, s.kind === "move" ? s.to.name : s.kind === "step" ? adminStageLabel(s.target) : null), card: s.card };
   const p = state.pending;
   if (p) return { kind: "pending", title: p.kind === "done" ? pendingDoneTitle(p.card) : pendingMoveTitle(p.to.name, p.card), sub: PENDING_SUB, card: p.card };
   if (state.message) return { kind: "message", message: state.message };

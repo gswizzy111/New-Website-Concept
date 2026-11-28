@@ -1,3 +1,4 @@
+import type { PickerRequest, PickerResponse } from "@/lib/intake/step-picker";
 import type {
   AssignRequest,
   BagReadyResponse,
@@ -98,6 +99,15 @@ export function release(body: ReleaseRequest) {
 
 export function done(body: DoneRequest) {
   return post<TrackActionResponse>("/api/admin/track/done", body);
+}
+
+/**
+ * The picked card's step (the step picker's request: POST
+ * /api/admin/intake/stages): the card goes to that step and stays where it
+ * is; a card whose step changed meanwhile is left alone (`skipped`).
+ */
+export function stages(body: PickerRequest) {
+  return post<PickerResponse>("/api/admin/intake/stages", body);
 }
 
 /** A finished bag is in the Ready to ship bin (LOC-SHIP). */

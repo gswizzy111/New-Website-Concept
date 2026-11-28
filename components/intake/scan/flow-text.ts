@@ -1,9 +1,10 @@
 import { isDay, nyToday } from "@/lib/intake/business-days";
 import { filingLetter } from "@/lib/intake/filing-letter";
-import { doneCardPlaceText } from "@/lib/intake/stage-plan";
-import { bagPlaceText, isBackInBag, putBackSentence } from "@/lib/intake/tracking/bag-home";
+import { doneCardPlaceText, nextStepAfter } from "@/lib/intake/stage-plan";
+import { bagPlaceText, cardOutPhrase, doneCountText, isBackInBag, putBackSentence } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
-import type { CapacityConflict, LocationRef, TrackActionResponse, TrackCardSummary } from "@/lib/intake/tracking/types";
+import { STATION_TYPES } from "@/lib/intake/tracking/stations";
+import type { CapacityConflict, LocationRef, StationType, TrackActionResponse, TrackBagSummary, TrackCardSummary } from "@/lib/intake/tracking/types";
 
 /**
  * Every word the plain Scan page says (owner, Nov 26 2026: "I want the page
@@ -51,10 +52,11 @@ export function pendingDoneTitle(card: Card): string {
 export const PENDING_SUB = "Any other scan cancels.";
 export const CANCEL_LABEL = "Cancel";
 
-/** While a save runs. */
-export function savingTitle(kind: "move" | "done" | "takeout", card: Card, toName?: string | null): string {
+/** While a save runs (`toName`: the spot of a move, the step of a step change). */
+export function savingTitle(kind: "move" | "done" | "takeout" | "step", card: Card, toName?: string | null): string {
   if (kind === "move") return `Moving ${cardLabel(card)} to ${toName ?? "the spot"}…`;
   if (kind === "done") return `Marking ${cardLabel(card)} done…`;
+  if (kind === "step") return `Setting ${cardLabel(card)} to ${toName ?? "the step"}…`;
   return `Taking ${cardLabel(card)} out…`;
 }
 
@@ -70,9 +72,27 @@ export function movedTitle(card: Card, to: Pick<LocationRef, "code" | "kind" | "
   return `${cardLabel(card)} is ${atPlace(to)} now`;
 }
 
-/** The new step after a move into a work-station slot: "Step: Clamp Work." */
-export function stepLine(stageLabel: string | null | undefined): string | null {
-  return stageLabel ? `Step: ${stageLabel}.` : null;
+/**
+ * The step after a move into a work-station slot: "Step: Clamp Work."; with
+ * the step it was at when that differs (`before`: its step's label, null when
+ * it wasn't at one): "Step: Humidity Press (was Humidor)."
+ */
+export function stepLine(stageLabel: string | null | undefined, before?: string | null): string | null {
+  if (!stageLabel) return null;
+  return before && before !== stageLabel ? `Step: ${stageLabel} (was ${before}).` : `Step: ${stageLabel}.`;
+}
+
+/** A step tapped on the picked card: "CD-2549-03 is at Humidor now" (where it is doesn't change). */
+export function stepSetTitle(card: Card, stageLabel: string): string {
+  return `${cardLabel(card)} is at ${stageLabel} now`;
+}
+/** A step tapped for a card that gets none (done, refunded, not arrived). */
+export const STEP_NOT_NOW_TEXT = "This card isn't at a step: it's done, refunded or not received yet.";
+/** The picked card's step line: its button, and the group of the 8 steps it opens. */
+export const CHANGE_STEP_LABEL = "Change step";
+export const CLOSE_STEPS_LABEL = "Close";
+export function stepGroupLabel(card: Card): string {
+  return `Step for ${cardLabel(card)}`;
 }
 
 /** The step email a move sent. */
@@ -300,13 +320,19 @@ export function durationText(ms: number): string | null {
  * GAVIN for 3 hours", "At BENCH 2 for 12 minutes"; under a minute "Put in
  * CLAMP 07 just now"; "In CLAMP 07" when the time isn't recorded. A card with
  * its bag (no place, a shelf, the Open bags box): "In its bag", with where
- * the bag is when known ("In its bag · Bag: Open bags box · R").
+ * the bag is when known ("In its bag · Bag: Open bags box · R"); one at a
+ * step on the website with no spot (NO_SPOT_TEXT, not done): "No spot yet ·
+ * Bag: Open bags box · R".
  */
-export function whereText(card: Pick<TrackCardSummary, "location" | "locatedAt" | "bagLocation" | "customer">, now: number): string {
+export function whereText(
+  card: Pick<TrackCardSummary, "location" | "locatedAt" | "bagLocation" | "customer"> & Partial<Pick<TrackCardSummary, "stage" | "done">>,
+  now: number,
+): string {
   const loc = card.location;
   if (isBackInBag(loc)) {
     const bag = bagPlaceText(card.bagLocation ?? (loc && loc.kind !== "other" ? loc : null), filingLetter(card.customer));
-    return bag ? `In its bag · Bag: ${bag}` : "In its bag";
+    const head = card.stage && !card.done ? NO_SPOT_TEXT : "In its bag";
+    return bag ? `${head} · Bag: ${bag}` : head;
   }
   const at = atPlace(loc!);
   const prep = at.charAt(0).toUpperCase() + at.slice(1);
@@ -319,6 +345,77 @@ export function whereText(card: Pick<TrackCardSummary, "location" | "locatedAt" 
 /** The one card's line in the phone's button bar: "CD-2549-07 · Charizard · Maria Reyes". */
 export function barCardLine(card: Pick<TrackCardSummary, "code" | "name" | "customer">): string {
   return [card.code ?? "No Card ID", card.name?.trim() || null, card.customer?.trim() || null].filter(Boolean).join(" · ");
+}
+
+// ─── Where a card is and what to do with it ─────────────────────────────
+
+/** A card at a step on the website (the step buttons) that isn't in any spot. */
+export const NO_SPOT_TEXT = "No spot yet";
+/** A card not received yet (on its way, or not checked in). */
+export const NOT_RECEIVED_ROW = "Not received yet";
+
+const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Where a card of a bag's or order's list is, in a few words: "In the bag"
+ * (not started), "No spot yet" (at a step, in no spot), "In HUMIDITY PRESS
+ * 03", "On DESK GAVIN", "At BENCH 2", "Done, back in the bag", "Done · still
+ * in CLAMP 07" (ticked done where the place wasn't cleared), "Refunded"
+ * ("Refunded · still in CLAMP 07"), "Not received yet".
+ */
+export function placeLine(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "received" | "awaiting">): string {
+  const loc = card.location;
+  const out = loc && !isBackInBag(loc) ? cardOutPhrase(loc) : null;
+  if (card.refunded) return out ? `Refunded · still ${out}` : "Refunded";
+  if (!card.received || card.awaiting) return NOT_RECEIVED_ROW;
+  if (card.done) return out ? `Done · still ${out}` : "Done, back in the bag";
+  if (out) return upperFirst(out);
+  return card.stage ? NO_SPOT_TEXT : "In the bag";
+}
+
+/** Its step from the website, for a card to work on: "Step: Humidity Press", "Step: Not started"; null otherwise. */
+export function rowStepLine(card: Pick<TrackCardSummary, "stageLabel" | "done" | "refunded" | "received" | "awaiting">): string | null {
+  if (card.done || card.refunded || !card.received || card.awaiting) return null;
+  return `Step: ${card.stageLabel}`;
+}
+
+/** The work station whose spots put a card at `stage` ("Humidity Press": Humidity Press; "Book": Drying); null for none. */
+export function stationForStep(stage: string | null | undefined): StationType | null {
+  return (stage && STATION_TYPES.find((t) => t.stage === stage)) || null;
+}
+
+/** Its spots as their stickers name them: "HUMIDITY PRESS", "DRYING". */
+const spotsOf = (t: StationType) => t.name.toUpperCase();
+
+export const HINTS_TITLE = "What to do next";
+export const DONE_HINT = "Finished: scan DONE twice, or tap Done.";
+export const TAKE_OUT_HINT = "Back to the bag: tap Take out.";
+export const DONE_IN_BAG_HINT = "It's done and back in its bag. To work on it again, un-mark Done on its card page.";
+export const DONE_OUT_HINT = "It's done: put it back in its bag, then scan DONE twice or tap Done.";
+
+/**
+ * The picked card's "Move to …" lines, in plain words, wherever it is: where
+ * it goes next ("Move to a HUMIDITY PRESS spot (its step): scan an empty one
+ * twice." for a card at Humidity Press with no spot or in another holder;
+ * "Move to a DRYING spot (next step): …" for one in its step's holder;
+ * "Move to a spot or desk: …" otherwise; with "It comes out of HUMIDITY
+ * PRESS 03." / "It comes off DESK." when it is in one), then Take out (out of
+ * its bag) and Done. A done card: that it stays in its bag (or goes back in
+ * it); a refunded one: Take out when it is out; not arrived: nothing.
+ */
+export function moveHints(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "received" | "awaiting">): string[] {
+  const loc = card.location;
+  const out = !!loc && !isBackInBag(loc);
+  if (card.refunded) return out ? [TAKE_OUT_HINT] : [];
+  if (!card.received || card.awaiting) return [];
+  if (card.done) return [out ? DONE_OUT_HINT : DONE_IN_BAG_HINT];
+  const leaves = !out ? "" : loc.kind === "other" && isDeskCode(loc.code) ? ` It comes off ${loc.name}.` : ` It comes out of ${loc.name}.`;
+  const own = stationForStep(card.stage);
+  const inOwn = !!own && loc?.kind === "station" && loc.stage === card.stage;
+  const next = card.stage && inOwn ? nextStepAfter(card.stage) : null;
+  const nextStation = next?.kind === "stage" ? stationForStep(next.stage) : null;
+  const where = own && !inOwn ? `a ${spotsOf(own)} spot (its step)` : nextStation ? `a ${spotsOf(nextStation)} spot (next step)` : "a spot or desk";
+  return [`Move to ${where}: scan an empty one twice.${leaves}`, ...(out ? [TAKE_OUT_HINT] : []), DONE_HINT];
 }
 
 export const DONE_LABEL = "Done";
@@ -343,43 +440,40 @@ export function backLabel(source: "bag" | "order" | "desk" | "holder" | "search"
   return "Back to the list";
 }
 
+/** A card picked without its list showing (a Card ID, or the one card to work on): "See all 4 cards in bag CD-2549-P" ("… in order CD-2549"). */
+export function seeAllLabel(source: "bag" | "order", title: string, n: number): string {
+  return `See all ${n} card${n === 1 ? "" : "s"} in ${source} ${title}`;
+}
+
+/** An order's bag over its cards: "Gold bag CD-2549-G". */
+export function bagGroupTitle(bag: Pick<TrackBagSummary, "tierName" | "code">): string {
+  return `${bag.tierName} bag ${bag.code}`;
+}
+/** An order's cards in no bag yet (on their way, or not checked in). */
+export const NOT_RECEIVED_GROUP = "Not received yet";
+/**
+ * An order still Awaiting Cards: under its "Cards arrived: receive and print
+ * bag label" (components/intake/receive-and-print.tsx), a small link to its
+ * scan landing (/admin/receiving/open/<order>).
+ */
+export const OPEN_ORDER_LABEL = "Open the order";
+
 /** The kicker over a list's title. */
 export function listKicker(source: "bag" | "order" | "desk" | "holder" | "search"): string {
   return { bag: "Bag", order: "Order", desk: "Desk", holder: "Holder", search: "Search" }[source];
 }
 
-/** A bag or order with nothing left in the bag to work on. */
+/** A list with no card in it. */
 export function emptyListText(source: "bag" | "order" | "desk" | "holder" | "search", query?: string): string {
-  if (source === "bag") return "No cards waiting in the bag.";
-  if (source === "order") return "No cards waiting in the bags.";
+  if (source === "bag") return "No cards in this bag.";
+  if (source === "order") return "No cards on this order.";
   if (source === "search") return `Nothing found for “${query ?? ""}”.`;
   return "No cards here.";
 }
 
-/** The places a card list's out cards are in, once each, in order ("CLAMP 07, DESK"). */
-function placeNames(cards: readonly Pick<TrackCardSummary, "location">[]): string {
-  return [...new Set(cards.map((c) => c.location?.name ?? "somewhere"))].join(", ");
-}
-
-/**
- * The cards of a bag or order that are out (in a holder, on a desk): "2 more
- * cards are out: CLAMP 07, DESK" ("1 more card is out: …") under a list that
- * has cards; "All 3 cards are out: …" / "2 cards are out: …" when none is
- * left to pick. Null when none is out.
- */
-export function outLine(out: readonly Pick<TrackCardSummary, "location">[], listed: number, all: number): string | null {
-  const n = out.length;
-  if (!n) return null;
-  const places = placeNames(out);
-  if (listed > 0) return `${n} more ${n === 1 ? "card is" : "cards are"} out: ${places}`;
-  if (n === all && n > 1) return `All ${n} cards are out: ${places}`;
-  return `${n} ${n === 1 ? "card is" : "cards are"} out: ${places}`;
-}
-
-/** Done cards back in the bag: "1 card is done.", "2 cards are done."; null for none. */
-export function doneInBagLine(n: number): string | null {
-  if (n <= 0) return null;
-  return `${n} ${n === 1 ? "card is" : "cards are"} done.`;
+/** A bag's or order's count under its heading (the scan landing's words): "4 cards", "1 of 4 done". */
+export function listCountText(done: number, total: number): string {
+  return doneCountText(done, total);
 }
 
 /** Where a search's card is when it hasn't gone through Receiving yet (a drop-off entered as received). */

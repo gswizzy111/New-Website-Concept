@@ -410,8 +410,20 @@ test("resolve: a slot with its cards and capacity; a bag and an order with their
   if (!o.ok || o.response.kind !== "order") return;
   assert.deepEqual(o.response.order.bags[0].cards.map((c) => c.location?.name), ["CLAMP 01", "CLAMP 01"]);
 
+  assert.equal(o.response.order.paymentStatus, "paid");
+
+  // A typed Card ID: the card, and its whole order (every bag and card, refunded and not arrived too:
+  // the Scan page lists the card's bag with it, owner Nov 28 2026)
   const typed = await svc.resolve.resolveTrackCode(admin, "cd-4001-03");
   assert.ok(typed.ok && typed.response.kind === "card" && typed.response.card.cardUrl === `/admin/receiving/card/${C(3)}`);
+  if (!typed.ok || typed.response.kind !== "card") return;
+  assert.equal(typed.response.card.knownDefects, null, "with its notes, as before");
+  const whole = typed.response.order;
+  assert.ok(whole, "the card's order comes with it");
+  assert.deepEqual([whole!.orderNumber, whole!.status, whole!.paymentStatus, whole!.bags.map((x) => x.code)], ["CD-4001", "in_progress", "paid", ["CD-4001-G"]]);
+  assert.deepEqual(whole!.bags[0].cards.map((c) => c.code), ["CD-4001-01", "CD-4001-02", "CD-4001-03", "CD-4001-04", "CD-4001-05"]);
+  assert.deepEqual(whole!.looseCards.map((c) => [c.id, c.awaiting, c.received]), [[C(6), true, false]], "the card on its way: in no bag");
+  assert.deepEqual(whole!.bags[0].cards.find((c) => c.id === C(3)), typed.response.card, "the same card as the answer's");
   const none = await svc.resolve.resolveTrackCode(admin, "LOC-CLAMP-77");
   assert.ok(!none.ok && none.status === 404);
   const junk = await svc.resolve.resolveTrackCode(admin, "hello");

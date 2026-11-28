@@ -574,7 +574,7 @@ no server-only import); pure: `stations.ts`, `places.ts`, `move-plan.ts`,
 | `POST release` | `{ cardIds, fromCode?, sessionId? }` | "Take out": no place, step kept |
 | `POST done` | `{ cardIds, fromCode?, fromBag?, sessionId? }` | done, back in its bag (no place), `bagsCompleted`, `bags`, `orderCompletions` |
 | `POST bag-ready` | `{ bagId }` | `BagReadyResponse { bag, changed, message }`: the finished bag is at `LOC-SHIP`; 409 while a card is still to do |
-| `GET resolve` | `?code=` slot, bag, order, Card ID or its QR link | `ResolveResponse` (a slot with its cards and `desks`, the switched-on desks; a bag or order with each card's slot; every card with its notes: `variation`, `notes`, `knownDefects`, `customerNotes`, `staffNotes`) |
+| `GET resolve` | `?code=` slot, bag, order, Card ID or its QR link | `ResolveResponse` (a slot with its cards and `desks`, the switched-on desks; a bag or order with each card's slot; a Card ID with its `order`, every bag and card, for the Scan page's list; `order.paymentStatus`; every card with its notes: `variation`, `notes`, `knownDefects`, `customerNotes`, `staffNotes`) |
 | `GET search` | `?q=` (2+ characters) | up to 30 cards by Card ID, Bag ID, card name (every word, any order), set or number, customer name, order number, show drop-off number (`1005`, `#1005`), phone (any format) (with their notes); cards with a Card ID plus cards not checked in yet (no Card ID, not on their way, not refunded) of a received / in-progress order that is a drop-off or from since Receiving started; `close`: cards spelled a little differently when fewer than 5 are found (`lib/admin-search`, below) |
 | `GET history` | `?code=` | last 50 moves, newest first |
 | `GET ship-check` | `?code=` bag, order or Card ID | each card `ok`, `not_done`, `in_slot`, `refunded`; `ready` |
@@ -631,17 +631,43 @@ scan on the spot along with the photo"):
 - **Plain flow** (`scan-flow.ts`, pure: what each scan or tap does given the
   picked card and the move waiting for its second scan; words in
   `flow-text.ts`; drawn by `flow-views.tsx`, run by `scan-app.tsx`; tests
-  `tests/intake/scan-flow.test.ts`; exact strings: the BUILDER's
+  `tests/intake/scan-flow.test.ts`, e2e `scan-plain-*` and
+  `scan-order-all-*`; exact strings: the BUILDER's
   ui-text.md). "Ready to scan" and nothing else until a scan; every scan
   replaces what's on screen; nothing changes on a single scan (only the
   double scan or a tap saves).
-  - A **bag or order** (`listOfBag`, `listOfOrder`): only its cards still IN
-    THE BAG (`isBackInBag`: no place, a shelf, the Open bags box, the Ready to
-    ship bin) and to do (not done, not refunded, arrived); a card in a
-    holder, on a desk or on the old Done shelf is out, and one line says
-    where: "2 more cards are out: CLAMP 07, DESK" ("All 3 cards are out: …"
-    when none is left to pick), plus "1 card is done.". Exactly one in the
-    bag: it is picked at once; else tap one (each row one big button).
+  - A **bag, order or Card ID: EVERY card** (owner, Nov 28 2026: "make it
+    so that when you scan someone on the scan page it doesnt just have to be
+    in the bag right now. like now i have to transition from just pressing
+    them on the website to the qrs so if something is in humidity press, I
+    have to be able to do it"; `listOfBag`, `listOfOrder`, `listOfCard`):
+    every card of it wherever it is, in card-number order (refunded last in
+    a bag), each row saying where it is (`placeLine`: "In the bag", "No spot
+    yet" for a card at a step on the website with no spot, "In HUMIDITY
+    PRESS 03", "On DESK GAVIN", "At BENCH 2", "Done, back in the bag",
+    "Done · still in CLAMP 07", "Refunded", "Not received yet") and its step
+    (`rowStepLine`: "Step: Humidity Press"; none for a done, refunded or
+    not-arrived card), with its photos. Refunded and not-arrived rows are
+    greyed (still a tap: the card says why nothing moves). The heading says
+    "1 of 4 done" (`listCountText`) and a bag's due date. An order's cards
+    sit under one heading per bag, fastest tier first ("Gold bag
+    CD-2549-G", `bagGroupTitle`, with its count and due date), then "Not
+    received yet" (`looseCards`); an order still Awaiting Cards has "Cards
+    arrived: receive and print bag label" (`ReceiveAndPrint` from
+    `components/intake/receive-and-print.tsx`, size lg, primary, from
+    `CardList.awaiting`: one tap receives the order and prints its bag
+    labels; then the order is read again, `refreshList`, its cards in their
+    bags, the button's panel kept with its Print button) and a small "Open
+    the order" (`OPEN_ORDER_LABEL`, its scan landing). Exactly one card to work on (`toDo`: not done, not
+    refunded, arrived, wherever it is; or a list of one card): it is picked
+    at once (`autoPick`) with the bag over it and "See all 4 cards in bag
+    CD-2549-G" (`seeAllLabel`, the `direct` card screen); else tap one. A
+    Card ID: that card picked, its bag's list (its order's when it is in no
+    bag) behind "See all N cards" (`GET resolve` answers a Card ID with its
+    `order`). A tapped card is picked as a spot scan picks it, and every
+    action works wherever it is: an empty spot twice (an assign with
+    `fromBag` from its bag or with no spot, a move with `fromCode` out of
+    its holder or desk), DONE twice or Done, Take out, and its step.
   - A **spot with a card** (`spotRole` "holder": a work-station slot or any
     other holder): that card, picked (photos, notes, name, Card ID, whose,
     order, tier, due, step, time there). 2+ cards (a holder from before the
@@ -656,8 +682,11 @@ scan on the spot along with the photo"):
     = where it is (`saveCall`: a card another phone moved meanwhile is
     refused, never yanked from where it is now; a switched-off holder can
     be left); then "CD-2549-03 is in CLAMP 07 now" (desk: "is on DESK
-    now"; with "Step: Clamp Work.", "Put the bag in the Open bags box, under
-    R.", the step email line) for 8 s, then plain. Any other scan cancels it
+    now"; with "Step: Clamp Work." (into a work-station slot the step
+    becomes the slot's, nothing extra asked; with the step before when it
+    changed: "Step: Humidity Press (was Humidor).", `stepLine`), "Put the
+    bag in the Open bags box, under R.", the step email line) for 8 s, then
+    plain. Any other scan cancels it
     and does its own thing; after 30 s it ends with a soft sound ("Nothing
     moved"). The same spot again within 750 ms (the scanner's repeat gate)
     isn't the second scan: the pending sound again and a flash "Scan CLAMP 09
@@ -683,7 +712,24 @@ scan on the spot along with the photo"):
   - **Taps** on the picked card (a bar stuck to the bottom): "Done" (asks
     "Mark it done? Then put it back in its bag.", the question takes focus,
     never "Mark done") and "Take out" (only when it is in a holder or on a
-    desk; `POST release` with `fromCode`). A tap while a scan or save runs
+    desk; `POST release` with `fromCode`), and the step: "Step: Humidity
+    Press" with "Change step" (a card to work on, wherever it is) opens the
+    8 steps (`StepChips`, a group "Step for CD-2549-03", its step pressed;
+    Done is the bar's button); a tap sends the step picker's request
+    (`POST /api/admin/intake/stages` with `toStage` and `fromStages`: the
+    step the page showed; `tapStep`, `saveCall` route "stages"): the card
+    stays where it is and picked, at the new step ("CD-2549-03 is at
+    Humidor now", the email line when the step was new for the customer),
+    and is read again; a card moved on another screen meanwhile is left
+    alone (the picker's line, amber). Under the details, "What to do next"
+    (`moveHints`, `[data-move-hints]`): "Move to a HUMIDITY PRESS spot (its
+    step): scan an empty one twice." for a card at a step that isn't in
+    that step's holder (`stationForStep`: the station types' stages, Book
+    = Drying), "Move to a DRYING spot (next step): …" in its own step's
+    holder, "Move to a spot or desk: …" otherwise, with "It comes out of
+    HUMIDITY PRESS 03." / "It comes off DESK."; "Back to the bag: tap Take
+    out." when it is out; "Finished: scan DONE twice, or tap Done."; a done
+    card says it stays in its bag. A tap while a scan or save runs
     starts nothing and only flashes "Still saving the last change. Try again
     in a moment." (the panel keeps its message). A desk with a limit set in
     Places that is full asks "DESK already holds … Add anyway?"; "Add

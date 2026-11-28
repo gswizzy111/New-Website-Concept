@@ -225,6 +225,8 @@ export type TrackOrderSummary = {
   orderNumber: string;
   customer: string | null;
   status: string;
+  /** orders.payment_status (pending, paid, refunded, failed); optional: older answers have none. */
+  paymentStatus?: string | null;
   bags: TrackBagSummary[];         // fastest tier first, then batch
   /** Cards in no bag (not received yet, or awaiting arrival). */
   looseCards: TrackCardSummary[];
@@ -255,14 +257,18 @@ export type TrackDeskRef = { id: string; code: string; name: string };
 
 /**
  * GET /api/admin/track/resolve?code= (200): a slot/place -> the slot and its
- * cards; a bag or order -> its cards with their slots; a Card ID (typed) ->
- * the card. 400 { error } not a code, 404 { error } nothing has it.
+ * cards; a bag or order -> every card of it with its slot (in the bag or
+ * not, done, refunded and not arrived included); a Card ID (typed) -> the
+ * card, and its order (every bag and card, as an order code answers: the
+ * Scan page lists the card's bag with it). 400 { error } not a code, 404
+ * { error } nothing has it.
  */
 export type ResolveResponse =
   | { kind: "location"; code: string; location: TrackSlotSummary }
   | { kind: "bag"; code: string; bag: TrackBagSummary }
   | { kind: "order"; code: string; order: TrackOrderSummary }
-  | { kind: "card"; code: string; card: TrackCardSummary };
+  /** `order`: optional, older answers have none. */
+  | { kind: "card"; code: string; card: TrackCardSummary; order?: TrackOrderSummary };
 
 /**
  * GET /api/admin/track/search?q= (2+ characters): cards by Card ID, Bag ID,

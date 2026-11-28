@@ -54,7 +54,10 @@ function orderSummary(orderId: string, ctx: OrdersContext): TrackOrderSummary | 
   const cards = ctx.cards.filter((c) => c.order_id === orderId);
   const bags = [...ctx.bags.values()].filter((b) => b.order_id === orderId).sort(byBag).map((b) => bagSummary(b, cards, ctx));
   const looseCards = cards.filter((c) => !c.bag_id).sort(bySeq).map((c) => cardSummary(c, ctx));
-  return { id: order.id, orderNumber: order.order_number, customer: order.customer_name, status: order.status, bags, looseCards, photosUrl: orderPhotosPath(order.id) };
+  return {
+    id: order.id, orderNumber: order.order_number, customer: order.customer_name, status: order.status, paymentStatus: order.payment_status ?? null,
+    bags, looseCards, photosUrl: orderPhotosPath(order.id),
+  };
 }
 
 /** A slot or place with the cards (and bags) in it. */
@@ -102,7 +105,8 @@ export async function loadSlotSummary(admin: SupabaseClient, locationId: string)
 /**
  * GET /api/admin/track/resolve: a slot or place (LOC-...) -> the slot and its
  * cards; a Bag ID -> the bag's cards with their slots; an order code -> its
- * bags and cards; a Card ID -> the card. Every card comes with its notes
+ * bags and cards; a Card ID -> the card and its order (every bag and card,
+ * for the Scan page's list of the card's bag). Every card comes with its notes
  * (variation, notes, knownDefects, customerNotes, staffNotes). 400 when it isn't a code,
  * 404 when nothing has it.
  */
@@ -122,9 +126,15 @@ export async function resolveTrackCode(admin: SupabaseClient, raw: string): Prom
   }
   try {
     if (found.kind === "card") {
-      const [card] = await loadCardSummaries(admin, [found.id], { notes: true });
-      if (!card) return { ok: false, status: 404, error: `Nothing has the code ${code}.` };
-      return { ok: true, response: { kind: "card", code, card } };
+      // The card with its whole order (every bag and card, wherever each is): the Scan page lists
+      // the card's bag with it. The order's context is read for the card's summary anyway.
+      const { data: row, error } = await admin.from("cards").select("order_id").eq("id", found.id).maybeSingle();
+      if (error) throw new Error(error.message);
+      const ctx = row?.order_id ? await loadOrdersContext(admin, [row.order_id as string], { notes: true }) : null;
+      const cardRow = ctx?.cards.find((c) => c.id === found.id);
+      if (!ctx || !cardRow) return { ok: false, status: 404, error: `Nothing has the code ${code}.` };
+      const order = orderSummary(cardRow.order_id, ctx);
+      return { ok: true, response: { kind: "card", code, card: cardSummary(cardRow, ctx), ...(order ? { order } : {}) } };
     }
     const orderId = found.orderId ?? found.id;
     const ctx = await loadOrdersContext(admin, [orderId], { notes: true });
