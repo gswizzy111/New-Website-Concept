@@ -24,7 +24,7 @@ import { ReferencePhoto } from "./reference-photo";
 import { RefundButton } from "./refund-button";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
-import { currentStages } from "@/lib/restoration-stages";
+import { currentStepsOf } from "@/lib/intake/stage-plan";
 import { PREGRADE_SERVICE_IDS, pregradeCount } from "@/lib/pregrade";
 import { trackingCarrier } from "@/lib/tracking-carrier";
 import { ResendConfirmationButton } from "./resend-confirmation-button";
@@ -79,9 +79,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   let order = orderRes.data;
   if (!order) notFound();
 
-  // Each card's current restoration stage in its current round (events are newest first)
-  const roundByCard: Record<string, number> = Object.fromEntries((cards ?? []).map((c) => [c.id, c.current_round ?? 1]));
-  const stageByCard = currentStages(events ?? [], roundByCard);
+  // Each card's step now in its current round (events are newest first); a done card is at no step
+  // (currentStepsOf: it shows as Done, never as the step it was at when it was marked done)
+  const stageByCard = currentStepsOf(cards ?? [], events ?? []);
 
   // Pre-grades paid for on this order, and how many have been sent (lib/pregrade.ts)
   const pregradesPaidFor = (services ?? []).filter((s) => PREGRADE_SERVICE_IDS.includes(s.service_id)).reduce((n, s) => n + (s.quantity ?? 1), 0);
@@ -274,7 +274,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   <p className="text-sm text-muted-foreground">{new Date(order.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
                   <TierSwitcher
                     orderId={order.id}
+                    orderNumber={order.order_number}
                     current={(order.restoration_tier as string | null) ?? null}
+                    baggedTiers={(cards ?? []).filter((c) => c.bag_id && c.status !== "refunded").map((c) => (c.tier as string | null) ?? null)}
                     placeholder={(cards ?? []).some((c) => c.tier) || (services ?? []).filter((s) => s.service_id && s.service_id in RESTORATION_TIERS).length > 1 ? "Restoration — mixed tiers" : "Restoration — no tier"}
                   />
                 </div>
@@ -454,7 +456,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                         <p className={`font-bold ${card.completed ? "text-green-700 line-through decoration-green-400" : "text-foreground"}`}>
                           {i + 1}. {card.card_name}
                         </p>
-                        <TierSwitcher orderId={order.id} cardId={card.id} current={cardTier ?? null} placeholder="Restoration — choose tier" className={`font-bold ${tierBadge?.cls ?? "border border-border bg-white"}`} />
+                        <TierSwitcher orderId={order.id} orderNumber={order.order_number} cardId={card.id} current={cardTier ?? null} bagged={!!card.bag_id} placeholder="Restoration — choose tier" className={`font-bold ${tierBadge?.cls ?? "border border-border bg-white"}`} />
                         {anyChanged && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">Edited</span>
                         )}

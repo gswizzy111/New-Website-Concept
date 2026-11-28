@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession } from "@/lib/admin-auth";
-import { codeKind, codeTargetPath, normalizeCode } from "@/lib/intake/codes";
+import { bagOrderCode, codeKind, codeTargetPath, normalizeCode, removedBagPath } from "@/lib/intake/codes";
 import { resolveCode } from "@/lib/intake/data";
 
 export const dynamic = "force-dynamic";
@@ -26,7 +26,10 @@ function redirect(request: Request, to: string) {
  * scan landing, /admin/receiving/open/<CODE>, with the customer, the cards and
  * "Move all N cards to my desk"; a Card ID to its card page; a place code to
  * the Scan page); an unknown code gets a plain "not found" page. Codes match
- * in any letter case.
+ * in any letter case. A Bag ID whose bag no longer exists (its cards moved to
+ * another tier's bag: lib/intake/retier.ts) but whose order does opens that
+ * order's scan landing with a note ("Bag CD-2549-P no longer exists: its
+ * cards moved."), so an old label never dead-ends.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ code: string }> }) {
   const { code: raw } = await params;
@@ -39,9 +42,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ code
   const session = await getAdminSession();
   if (session?.role !== "admin") return redirect(request, `/admin/login?next=${encodeURIComponent(`/q/${code}`)}`);
 
+  const admin = createAdminClient();
   let found: Awaited<ReturnType<typeof resolveCode>> = null;
   try {
-    found = await resolveCode(createAdminClient(), code);
+    found = await resolveCode(admin, code);
+    // A removed bag (its cards moved to another tier's bag): its order's scan landing, with a note
+    const orderCode = found ? null : bagOrderCode(code);
+    if (orderCode) {
+      const order = await resolveCode(admin, orderCode);
+      if (order?.kind === "order") return redirect(request, removedBagPath(order.code, code));
+    }
   } catch (e) {
     // A database problem (say the intake tables aren't there yet) reads as "not found" too
     console.error("[qr] code lookup failed:", e instanceof Error ? e.message : e);

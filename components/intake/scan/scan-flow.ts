@@ -8,7 +8,7 @@ import type {
 import {
   EMAILED_TEXT, EXPIRED_TITLE, NOT_RECEIVED_TEXT, PENDING_SUB, PICKED_SUB, PICK_FIRST_SUB, PICK_FIRST_TITLE, READY_SUB, READY_TITLE,
   REFUNDED_TEXT, SAVE_BUSY_TEXT, STARTING_TITLE, SWITCHED_OFF_TEXT, TAP_TO_PICK, DONE_ALREADY_SUB, addAnywayText, alreadyThereTitle,
-  cardLabel, didntMoveText, doneAlreadyTitle, expiredSub, holderFullTitle, inItNowText, movedTitle, notReceivedRefusal,
+  cardLabel, didntMoveText, doneAlreadyTitle, doneRefusal, expiredSub, holderFullTitle, inItNowText, movedTitle, notReceivedRefusal,
   pendingDoneTitle, pendingMoveTitle, pickedTitle, refundedRefusal, savingTitle, scanAgainText, spotTakenSub, spotTakenTitle,
   stepLine, switchedOffText, takenOutText,
 } from "./flow-text";
@@ -294,6 +294,15 @@ function moveRefusal(card: TrackCardSummary): string | null {
 }
 
 /**
+ * The card can't go in a holder or on a desk: moveRefusal's reasons, or it is
+ * done (a done card is at no step and in no holder: it goes back in its bag),
+ * as the server would say it.
+ */
+function putRefusal(card: TrackCardSummary): string | null {
+  return moveRefusal(card) ?? (card.done ? doneRefusal(card) : null);
+}
+
+/**
  * What a scan shows (and whether it starts a waiting move), from what it
  * found. Every scan that gets here drops the waiting move and the last
  * message.
@@ -334,7 +343,7 @@ export function afterLookup(state: FlowState, found: Found, now: number): Step {
   if (role === "desk") {
     // A desk is never full: a card picked elsewhere waits to go on it
     if (picked && !here) {
-      const why = moveRefusal(picked);
+      const why = putRefusal(picked);
       if (why) return refuse(why);
       if (!spot.active) return refuse(switchedOffText(spot.name));
       return wait("move", picked);
@@ -350,7 +359,7 @@ export function afterLookup(state: FlowState, found: Found, now: number): Step {
   // A holder (a work-station slot, any other holder)
   if (!cards.length) {
     if (!picked) return quiet({ ...base, screen: { kind: "place", place: spot } });
-    const why = moveRefusal(picked);
+    const why = putRefusal(picked);
     if (why) return refuse(why);
     if (!spot.active) return refuse(switchedOffText(spot.name));
     return wait("move", picked);

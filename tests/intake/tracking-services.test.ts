@@ -484,8 +484,14 @@ test("ship check: done and out of the slots = ok; a done card back in a slot is 
   if (!ok.ok) return;
   assert.deepEqual([ok.response.scope, ok.response.ready, ok.response.counts], ["bag", true, { ok: 4, notDone: 0, inSlot: 0, refunded: 1 }]);
 
+  // A done card goes in no holder (owner, Nov 28 2026): refused, nothing written
+  const rows = moves().length;
   const back = await svc.moves.assignCards(admin, { locationCode: "LOC-CLAMP-03", cardIds: [C(1)], by: "gavin" });
-  assert.ok(back.ok && back.results[0].message === "In CLAMP 03. It's done, so the step wasn't changed.");
+  assert.ok(back.ok && back.changed === 0 && !back.results[0].ok, JSON.stringify(back));
+  assert.equal(back.ok && back.results[0].message, "CD-4001-01 is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.");
+  assert.deepEqual([cardRow(C(1)).location_id, moves().length], [null, rows]);
+  // One recorded in a slot all the same (ticked done where the holder isn't cleared, e.g. the old site) is flagged
+  Object.assign(cardRow(C(1)), { location_id: loc("LOC-CLAMP-03").id, located_at: "2026-11-28T10:00:00+00:00" });
   const flagged = await svc.ship.loadShipCheck(admin, "CD-4001");
   assert.ok(flagged.ok);
   if (!flagged.ok) return;
@@ -506,7 +512,6 @@ test("history: a card's moves newest first, with places and step labels; a slot'
   assert.ok(h.ok, h.ok ? "" : h.error);
   if (!h.ok) return;
   assert.deepEqual(h.response.moves.map((m) => [m.action, m.from?.name ?? null, m.to?.name ?? null, m.stageBeforeLabel, m.stageAfterLabel]), [
-    ["assign", null, "CLAMP 03", "Done", "Done"],
     ["done", null, null, "Heat Press", "Done"],
     ["release", "HEAT PRESS 02", null, "Heat Press", "Heat Press"],
     ["move", "FINAL DRY 01", "HEAT PRESS 02", "Final Dry", "Heat Press"],

@@ -2,18 +2,19 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizeTier } from "@/lib/intake/codes";
 
 /**
- * A card already in a tier bag keeps its tier: the bag's Bag ID, printed label
- * and due date belong to that tier. The admin tier switches
- * (PATCH /api/admin/cards/[id]/tier and /api/admin/orders/[id]/tier) refuse to
- * move a bagged card to another tier and point to the order's Receiving page,
- * where "Mark not received" takes a card out of its bag first (allowed until a
- * work step is recorded for it).
+ * Which cards of a card or an order are in tier bags. Until Nov 28 2026 the
+ * admin tier switches (PATCH /api/admin/cards/[id]/tier and
+ * /api/admin/orders/[id]/tier) refused a bagged card a new tier with
+ * tierLockMessage; now they move it into the order's bag for its new tier
+ * (lib/intake/retier.ts, owner: "I want to be able to change tiers after
+ * recieiving the cards even if its already in the system"). These helpers
+ * stay for anything that still needs to know what is bagged.
  */
 
 export type BaggedCard = { id: string; card_name: string | null; tier: string | null; bagCode: string };
 
 /** Errors meaning the intake update isn't applied yet (no bag_id column / tier_bags table). */
-function missingIntakeSchema(error: { code?: string; message?: string }): boolean {
+export function missingIntakeSchema(error: { code?: string; message?: string }): boolean {
   if (["42703", "42P01", "PGRST200", "PGRST204", "PGRST205"].includes(error.code ?? "")) return true;
   return /(bag_id|tier_bags)/.test(error.message ?? "") && /(does not exist|could not find|schema cache)/i.test(error.message ?? "");
 }
@@ -64,7 +65,7 @@ export function cardTierChanges(card: Pick<BaggedCard, "tier">, orderTier: strin
   return normalizeTier(own ?? orderTier) !== normalizeTier(to);
 }
 
-/** The refusal shown to staff (409). */
+/** The refusal the tier switches answered (409) before a bagged card could move to its new tier's bag. */
 export function tierLockMessage(cards: BaggedCard[]): string {
   const codes = [...new Set(cards.map((c) => c.bagCode))];
   if (cards.length === 1) {

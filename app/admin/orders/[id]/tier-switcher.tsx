@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRef } from "react";
+import { useTierChange } from "@/components/intake/tier-move-dialog";
+import { cardChangeAsksServer, orderChangeAsksServer } from "@/lib/intake/tier-move-ui";
 
 const OPTIONS = [
   { value: "prep",          label: "Prep" },
@@ -13,38 +14,50 @@ const OPTIONS = [
   { value: "fast_pass",     label: "Fast Pass" },
 ] as const;
 
-/** Switch the tier of the whole order, or of one card (pass cardId), e.g. prep to a restoration. */
-export function TierSwitcher({ orderId, cardId, current, className, placeholder = "Restoration — no tier" }: {
-  orderId: string; cardId?: string; current: string | null; className?: string; placeholder?: string;
+/**
+ * Switch the tier of the whole order, or of one card (pass cardId), e.g. prep
+ * to a restoration. A card already in a tier bag moves into the order's bag
+ * for the new tier: the server answers with the move and the dialog asks
+ * first, then says which bag labels to print (components/intake/tier-move-dialog.tsx).
+ */
+export function TierSwitcher({ orderId, orderNumber, cardId, current, bagged = false, baggedTiers = [], className, placeholder = "Restoration — no tier" }: {
+  orderId: string;
+  orderNumber: string;
+  cardId?: string;
+  current: string | null;
+  /** The card is in a tier bag (cards.bag_id) */
+  bagged?: boolean;
+  /** For the order's switch: the own tier (cards.tier) of each card in a tier bag */
+  baggedTiers?: (string | null)[];
+  className?: string;
+  placeholder?: string;
 }) {
   const value = current === "prep_standard" ? "prep" : current ?? "";
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const router = useRouter();
+  const selectRef = useRef<HTMLSelectElement>(null);
+  const { change, busy, error, dialog } = useTierChange({
+    url: cardId ? `/api/admin/cards/${cardId}/tier` : `/api/admin/orders/${orderId}/tier`,
+    scope: cardId ? "card" : "order",
+    orderId,
+    orderNumber,
+    returnFocusRef: selectRef,
+  });
 
-  async function save(next: string) {
+  function save(next: string) {
     const label = OPTIONS.find((o) => o.value === next)?.label ?? next;
-    if (!confirm(`Switch ${cardId ? "this card" : "this order"} to ${label}? The price and payment stay the same, and the customer isn't emailed.`)) return;
-    setSaving(true);
-    setError("");
-    const res = await fetch(cardId ? `/api/admin/cards/${cardId}/tier` : `/api/admin/orders/${orderId}/tier`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ tier: next }),
-    });
-    const data = await res.json().catch(() => ({}));
-    setSaving(false);
-    if (!res.ok) setError(data.error ?? "Failed");
-    else router.refresh();
+    // Bagged cards that move: the server sends the move to confirm (and writes nothing until then)
+    const asksServer = cardId ? cardChangeAsksServer({ bagged, tier: current }, next) : orderChangeAsksServer(baggedTiers, current, next);
+    void change(next, asksServer ? null : `Switch ${cardId ? "this card" : "this order"} to ${label}? The price and payment stay the same, and the customer isn't emailed.`);
   }
 
   return (
-    <div className={`flex items-center gap-2 ${cardId ? "" : "mt-2"}`}>
+    <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${cardId ? "" : "mt-2"}`}>
       {!cardId && <span className="text-xs text-muted-foreground shrink-0">Tier</span>}
       <select
+        ref={selectRef}
         value={value}
         onChange={(e) => save(e.target.value)}
-        disabled={saving}
+        disabled={busy}
+        aria-label={cardId ? "Card tier" : "Order tier"}
         className={`text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-primary/60 disabled:opacity-50 ${className ?? "border border-border bg-white"}`}
       >
         {!value && <option value="">{placeholder}</option>}
@@ -52,8 +65,9 @@ export function TierSwitcher({ orderId, cardId, current, className, placeholder 
           <option key={o.value} value={o.value}>{o.value === "prep" ? o.label : `${o.label} restoration`}</option>
         ))}
       </select>
-      {saving && <span className="text-xs text-muted-foreground">Saving…</span>}
-      {error && <span className="text-xs text-red-600">{error}</span>}
+      {busy && <span className="text-xs text-muted-foreground">Saving…</span>}
+      {error && <span role="alert" className="basis-full max-w-md text-xs font-semibold text-red-600">{error}</span>}
+      {dialog}
     </div>
   );
 }

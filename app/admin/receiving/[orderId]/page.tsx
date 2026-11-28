@@ -302,6 +302,7 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
           ) : (
             <ReceivingCards
               orderId={order.id}
+              orderNumber={order.orderNumber}
               orderStatus={order.status}
               today={today}
               // Nothing checked in yet on an order marked received before Receiving: start from that real day
@@ -310,6 +311,7 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
               maxPhotos={MAX_RECEIVING_PHOTOS}
               canReceive
               payment={payment}
+              paper={paper}
             />
           )}
           <PutInShelf groups={shelfGroups} />

@@ -59,11 +59,56 @@ export function stepEmailsCustomer(target: string, furthest: number): boolean {
   return i !== -1 && i > furthest;
 }
 
-type StageCard = {
-  id: string;
-  completed: boolean | null;
+/** A card as currentStepOf() reads it. */
+export type StepCard = { id: string; completed: boolean | null; current_round?: number | null };
+
+/**
+ * A card's step right now, as EVERY view shows it (one rule, owner Nov 28
+ * 2026: "When a card is marked as done, mark it as done and remove it from
+ * any of the steps"): a done card is at no step (null: it is Done), whatever
+ * its newest stage event says; any other card is at its newest stage event
+ * of its current round (currentStages()), null when it has none (not
+ * started, or a new round with no step yet). Stage events are never deleted,
+ * so un-doing a card brings its last step back. `events`: the order's
+ * order_events, NEWEST FIRST (other cards' and other kinds are ignored).
+ */
+export function currentStepOf(card: StepCard, events: readonly StageEventRow[]): string | null {
+  if (card.completed) return null;
+  return currentStages(events as StageEventRow[], { [card.id]: card.current_round ?? 1 })[card.id] ?? null;
+}
+
+/**
+ * currentStepOf() for several cards at once (the order page, the support
+ * page): card id -> its step; done cards and cards at no step are left out,
+ * so a lookup of a done card finds nothing (never "Clamp Work").
+ */
+export function currentStepsOf(cards: readonly StepCard[], events: readonly StageEventRow[]): Record<string, string> {
+  const live = cards.filter((c) => !c.completed);
+  const steps = currentStages(events as StageEventRow[], Object.fromEntries(live.map((c) => [c.id, c.current_round ?? 1])));
+  const out: Record<string, string> = {};
+  for (const c of live) if (steps[c.id]) out[c.id] = steps[c.id];
+  return out;
+}
+
+/**
+ * Why a done card can't be put at a step (POST /api/admin/orders/[id]/stage,
+ * the order page): a done card is at no step. Shared with the order page.
+ */
+export const DONE_NO_STEP_TEXT = "This card is done, so it isn't at any step. Un-mark Done (or start the next round) to put it at a step again.";
+
+/**
+ * Why a done card can't go in a holder or on a desk (the Scan page, the
+ * tracking assign / move routes): a done card goes back in its bag.
+ * "CD-2549-03 is done: it goes back in its bag, not in a holder or on a
+ * desk. To work on it again, un-mark Done on its order page or start the
+ * next round."
+ */
+export function doneCardPlaceText(label: string): string {
+  return `${label} is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.`;
+}
+
+type StageCard = StepCard & {
   completed_at?: string | null;
-  current_round?: number | null;
   received_at?: string | null;
   received_by?: string | null;
 };
@@ -80,7 +125,8 @@ const timeOf = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 :
 export function cardStageState(card: StageCard, events: readonly StageEventRow[]): CardStageState {
   const round = card.current_round ?? 1;
   const completed = !!card.completed;
-  const current = completed ? null : currentStages(events as StageEventRow[], { [card.id]: round })[card.id] ?? null;
+  // Done: at no step (currentStepOf, the rule every view follows)
+  const current = currentStepOf(card, events);
   const idx = completed ? STAGES.length : stageIndex(current);
 
   const history: StageHistoryEntry[] = [];
