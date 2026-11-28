@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { adminName, UUID } from "@/app/api/admin/intake/orders/guard";
 import { buyBagLabel, loadPacking } from "@/lib/intake/shipping/bag-shipments";
+import { parseReplace } from "@/lib/intake/shipping/types";
 
 /**
  * The packing page's return label for ONE bag ("ship each bag when done").
@@ -10,11 +11,15 @@ import { buyBagLabel, loadPacking } from "@/lib/intake/shipping/bag-shipments";
  * GET [?rates=1] → PackingResponse: the bag's ship check, its shipment (or
  *   the order page's whole-order label), every package of the order, and
  *   with ?rates=1 the Shippo rates (the customer's paid service flagged).
- * POST { rateObjectId?, insuranceDeclaredValueCents?, retryStaleClaim? } →
+ * POST { rateObjectId?, insuranceDeclaredValueCents?, retryStaleClaim?, replace? } →
  *   { shipment, existing, orderLabel, message }. Claims the bag first, so
  *   two taps buy one label; repeating answers the label already bought.
  *   Refused (409) when the ship check fails, the order already has a
  *   whole-order label, or a purchase is in progress / unfinished.
+ *   `replace: { shipmentId, reason: came_back | lost | other, note? }`:
+ *   "Buy another return label" (the package came back or was lost): the
+ *   bag's current label (the one the page showed) is set aside as replaced,
+ *   then a new one is bought the same way.
  */
 
 export const dynamic = "force-dynamic";
@@ -52,12 +57,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return Response.json({ error: "rateObjectId must be a Shippo rate id." }, { status: 400, headers: noStore });
   }
 
+  let replace: { shipmentId: string; reason: "came_back" | "lost" | "other"; note: string | null } | null = null;
+  if (body.replace !== undefined && body.replace !== null) {
+    const parsed = parseReplace(body.replace, "shipmentId");
+    if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400, headers: noStore });
+    replace = { shipmentId: parsed.target, reason: parsed.reason, note: parsed.note };
+  }
+
   const answer = await buyBagLabel(createAdminClient(), {
     bagId: id,
     by: who.by,
     rateObjectId: (body.rateObjectId as string | null | undefined) ?? null,
     insuranceDeclaredValueCents: body.insuranceDeclaredValueCents,
     retryStaleClaim: body.retryStaleClaim === true,
+    replace,
   });
   return Response.json(answer.body, { status: answer.status, headers: noStore });
 }

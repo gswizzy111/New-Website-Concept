@@ -7,6 +7,7 @@ import {
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
+import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
 import {
   buyOutcome, cardsText, checkMark, checkSummary, defaultRate, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
   packState, rateText, readError, serviceName, shipOutcome, splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText,
@@ -336,7 +337,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
   const [rates, setRates] = useState<ShipRate[] | null>(null);
   const [ratesError, setRatesError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<null | "ship" | "stale">(null);
+  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another">(null);
   const [printed, setPrinted] = useState(false);
   const now = useNow();
   const bagId = packing.bag.id;
@@ -377,7 +378,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
     }
   }
 
-  function buy(body: { rateObjectId?: string; retryStaleClaim?: boolean }) {
+  function buy(body: { rateObjectId?: string; retryStaleClaim?: boolean; replace?: { shipmentId: string; reason: string; note?: string } }) {
     return run("buy", async () => {
       setNotice(null);
       setConfirm(null);
@@ -575,7 +576,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
           </p>
         )}
         <LabelFacts shipment={s} />
-        <p className="mt-3 text-sm text-muted-foreground">Nothing left to do for this bag.</p>
+        <p className="mt-3 text-sm text-muted-foreground">Nothing left to do for this bag, unless the package comes back or is lost.</p>
       </>
     );
   } else if (state.kind === "wait" && unsavedLabel) {
@@ -630,6 +631,24 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
     );
   }
 
+  // Another label for this bag (the package came back, was lost, the label can't be used): why first
+  const current = packing.shipment;
+  const anotherLabel = packing.canReplace && current && (state.kind === "print_and_ship" || state.kind === "shipped") ? (
+    confirm === "another" ? (
+      <ReplaceReasonForm
+        idPrefix="pack-another"
+        busy={busy === "buy"}
+        onCancel={() => setConfirm(null)}
+        onSubmit={(reason, note) => buy({ replace: { shipmentId: current.id, reason, ...(note ? { note } : {}) } })}
+      />
+    ) : (
+      <button type="button" onClick={() => setConfirm("another")} disabled={busy !== null} className={`${smallButton} mt-4`}>
+        <RotateCw className="size-4" strokeWidth={1.75} aria-hidden="true" />
+        Buy another return label
+      </button>
+    )
+  ) : null;
+
   return (
     <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)] lg:items-start lg:gap-6">
       <Person packing={packing} extras={extras} />
@@ -645,6 +664,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
           </p>
         )}
         {step}
+        {anotherLabel}
       </section>
       <TheCheck packing={packing} extras={extras} />
       <Packages packing={packing} />

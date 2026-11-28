@@ -49,14 +49,14 @@ const shipment = (over: Partial<BagShipment> = {}): BagShipment => ({
   trackingNumber: "9400111111111111111111", trackingUrl: "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111111111111111111",
   labelUrl: "https://shippo-delivery.s3.amazonaws.com/label.pdf", costCents: 985, insuranceCents: null, orderLabel: true,
   claimedAt: "2026-11-25T14:50:00Z", purchasedAt: "2026-11-25T14:50:05Z", shippedAt: null, deliveredAt: null,
-  createdBy: "gavin", shippedBy: null, emailSentAt: null, error: null, ...over,
+  createdBy: "gavin", shippedBy: null, emailSentAt: null, error: null, replacesId: null, ...over,
 });
 const packing = (over: Partial<PackingResponse> = {}): PackingResponse => ({
   bag: { id: "b1", code: "CD-2549-P", tier: "ultra_premium", tierName: "Platinum" },
   order: { id: "o1", orderNumber: "CD-2549", customer: "Pat Reyes", status: "received", international: false, hasAddress: true },
   check: check([card("CD-2549-07", "ok"), card("CD-2549-08", "ok")]),
-  shipment: null, lastFailure: null, orderLabel: null, packages: [], shipmentsReady: true, canBuy: true, blocked: null, next: "buy",
-  ...over,
+  shipment: null, lastFailure: null, orderLabel: null, packages: [], shipmentsReady: true, canBuy: true, canReplace: false, history: [],
+  blocked: null, next: "buy", ...over,
 });
 const rate = (objectId: string, provider: string, service: string, amount: string, over: Partial<ShipRate> = {}): ShipRate =>
   ({ objectId, provider, service, amount, currency: "USD", days: 2, paid: false, ...over });

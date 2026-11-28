@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAll } from "@/lib/fetch-all";
 import { PREVIEW_MESSAGE, PREVIEW_MODE } from "@/lib/preview";
 import { setOrderStatus } from "@/lib/order-status";
-import { tierDisplayName } from "@/lib/intake/codes";
+import { tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { chunks, loadOrdersContext, type OrdersContext } from "@/lib/intake/tracking/context";
 import { cardOutPhrase } from "@/lib/intake/tracking/bag-home";
 import { buildShipCheck, TRACK_BAG_COLUMNS, type TrackBagRow } from "@/lib/intake/tracking/summaries";
@@ -14,9 +14,12 @@ import {
 } from "@/lib/intake/shipping/bag-label";
 import { sendReturnShippedEmail } from "@/lib/intake/shipping/shipped-email";
 import {
-  appendNote, bagInsuranceFloorCents, cardList, CLAIM_STALE_MS, everyBagDelivered, everyBagShipped, latestSentShipment,
-  LIVE_SHIPMENT_STATUSES, liveBags, orderStatusBlock, packageSummaries, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView,
-  type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type PackingNext, type PackingResponse, isMissingShipmentsTable,
+  appendNote, bagInsuranceFloorCents, cardList, CLAIM_STALE_MS, everyBagDelivered, everyBagShipped, LABEL_SHIPMENT_STATUSES, labelHistory,
+  latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, orderStatusBlock, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, replaceStatusBlock,
+  SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView,
+  type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderReturnShipping, type PackingNext,
+  type PackingResponse, type ReplaceReason,
+  isMissingShipmentsTable,
 } from "@/lib/intake/shipping/types";
 
 /**
@@ -110,17 +113,103 @@ async function readShipments(admin: SupabaseClient, orderIds: readonly string[])
   }
 }
 
-/** The order page's live claim on the order's whole-order label (a bag_shipments row with no bag), if any. */
+/** A bag_shipments row with no bag: the order page's claim on the whole-order label, or that label's record. */
 export type OrderClaimRow = Omit<BagShipmentRow, "bag_id"> & { bag_id: null };
 
+/**
+ * The order page's claim on the order's whole-order label (a bag_shipments
+ * row with no bag, still 'claimed': a purchase in progress, or one that
+ * bought a label it couldn't save), if any. The label's record once saved
+ * ('shipped') is not a claim.
+ */
 export async function readOrderClaim(admin: SupabaseClient, orderId: string): Promise<{ row: OrderClaimRow | null; ready: boolean; error: string | null }> {
   const { data, error } = await admin.from("bag_shipments").select(SHIPMENT_COLUMNS)
-    .eq("order_id", orderId).is("bag_id", null).in("status", [...LIVE_SHIPMENT_STATUSES]).order("claimed_at").limit(1);
+    .eq("order_id", orderId).is("bag_id", null).eq("status", "claimed").order("claimed_at").limit(1);
   if (error) {
     if (isMissingShipmentsTable(error)) return { row: null, ready: false, error: null };
     return { row: null, ready: true, error: error.message };
   }
   return { row: ((data ?? [])[0] as OrderClaimRow | undefined) ?? null, ready: true, error: null };
+}
+
+/**
+ * Every row of an order that is or was a label (its bags' and its whole-order
+ * label's: bought, shipped, delivered, replaced, voided), oldest first, for
+ * the order page's history. `ready` false before the migration.
+ */
+export async function readOrderLabelRows(
+  admin: SupabaseClient,
+  orderId: string,
+): Promise<{ rows: (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[]; ready: boolean; error: string | null }> {
+  const { data, error } = await admin.from("bag_shipments").select(SHIPMENT_COLUMNS)
+    .eq("order_id", orderId).in("status", [...LABEL_SHIPMENT_STATUSES]).order("claimed_at").order("id");
+  if (error) {
+    if (isMissingShipmentsTable(error)) return { rows: [], ready: false, error: null };
+    return { rows: [], ready: true, error: error.message };
+  }
+  return { rows: (data ?? []) as (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[], ready: true, error: null };
+}
+
+/** The order's return_* fields for a bought label (the order page and the old site read these). */
+export const orderLabelFields = (row: Pick<BagShipmentRow, "label_url" | "tracking_number" | "carrier" | "service" | "tracking_url"> | null) => ({
+  return_label_url: row?.label_url ?? null,
+  outbound_tracking_number: row?.tracking_number ?? null,
+  outbound_carrier: row?.carrier ?? null,
+  outbound_service_level: row?.service ?? null,
+  outbound_tracking_url: row?.tracking_url ?? null,
+});
+
+const OUTBOUND_KEYS = ["outbound_tracking_number", "outbound_carrier", "outbound_service_level", "outbound_tracking_url"];
+const SENT_BACK = ["shipped_back", "delivered"];
+
+export type Reopened = { ok: true; from: string; to: string; changed: boolean } | { ok: false; error: string };
+
+/**
+ * After a label is replaced (another one is being bought): the order's label
+ * fields leave it, so neither site shows it as the order's label and no sync
+ * marks the order delivered from its tracking (it came back, or was lost).
+ * return_label_url / outbound_* move to `mirrorTo` (another bag's live
+ * label, which then carries order_label) or are cleared; tracking_number is
+ * cleared when it is the replaced label's; an order that was Shipped Back or
+ * Delivered is back to Completed (the cards are in the shop again: the new
+ * label ships it back as usual, with its own email). No customer email, no
+ * customer-visible event. Idempotent; a status changed meanwhile is read again.
+ */
+export async function reopenAfterReplace(
+  admin: SupabaseClient,
+  orderId: string,
+  replaced: Pick<BagShipmentRow, "label_url" | "tracking_number">,
+  mirrorTo: (Pick<BagShipmentRow, "id" | "label_url" | "tracking_number" | "carrier" | "service" | "tracking_url">) | null,
+): Promise<Reopened> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { data, error } = await admin.from("orders").select("status, return_label_url, tracking_number").eq("id", orderId).maybeSingle();
+    if (error || !data) return { ok: false, error: error?.message ?? "the order wasn't found" };
+    const o = data as { status: string; return_label_url: string | null; tracking_number: string | null };
+    const patch: Record<string, unknown> = {};
+    const moveMirror = !!o.return_label_url && o.return_label_url === replaced.label_url;
+    if (moveMirror) Object.assign(patch, orderLabelFields(mirrorTo));
+    if (o.tracking_number && replaced.tracking_number && o.tracking_number === replaced.tracking_number) patch.tracking_number = null;
+    if (SENT_BACK.includes(o.status)) {
+      patch.status = "completed";
+      patch.tracking_number = null;
+    }
+    if (Object.keys(patch).length === 0) return { ok: true, from: o.status, to: o.status, changed: false };
+    let res = await admin.from("orders").update(patch).eq("id", orderId).eq("status", o.status).select("id");
+    if (res.error && moveMirror) {
+      // The outbound_* columns may not be there (an older database): the label URL alone
+      console.error("[another label] order update with carrier failed, retrying without:", res.error.message);
+      const plain = Object.fromEntries(Object.entries(patch).filter(([k]) => !OUTBOUND_KEYS.includes(k)));
+      res = await admin.from("orders").update(plain).eq("id", orderId).eq("status", o.status).select("id");
+    }
+    if (res.error) return { ok: false, error: res.error.message };
+    if ((res.data?.length ?? 0) === 0) continue; // the status moved meanwhile: read it again
+    if (moveMirror && mirrorTo) {
+      const { error: markErr } = await admin.from("bag_shipments").update({ order_label: true }).eq("id", mirrorTo.id);
+      if (markErr) console.error("[another label] couldn't mark the order's label:", markErr.message);
+    }
+    return { ok: true, from: o.status, to: (patch.status as string | undefined) ?? o.status, changed: true };
+  }
+  return { ok: false, error: "the order's status kept changing" };
 }
 
 async function loadBagContext(admin: SupabaseClient, bagId: string): Promise<BagContext | null> {
@@ -385,6 +474,101 @@ async function retryShipBack(admin: SupabaseClient, c: BagContext, shipments: re
 
 // ─── GET: the packing page ───────────────────────────────────────────────────
 
+/**
+ * What a bag can do now (the packing page's step; the order page's bag row):
+ * buy (ready), print and ship, shipped / delivered, wait (a purchase in
+ * progress or unfinished) or blocked (and why, in plain words). A bag whose
+ * label was set aside for another one may buy in a Shipped Back or Delivered
+ * order too (the purchase sets the order back to Completed first).
+ */
+function bagState(c: BagContext, now: Date) {
+  const check = bagCheck(c);
+  const live = liveShipmentOf(c.shipments, c.bag.id);
+  const failed = !live ? [...c.shipments].reverse().find((s) => s.bag_id === c.bag.id && s.status === "failed") ?? null : null;
+  const orderLabel = live ? null : wholeOrderLabel(c.order, c.shipments);
+  const addr = returnAddress(c.order);
+  const statusBlock = pendingReplacement(c.shipments, c.bag.id) ? replaceStatusBlock(c.order.status) : orderStatusBlock(c.order.status);
+
+  let next: PackingNext = "blocked";
+  let blocked: string | null = null;
+  if (live) {
+    if (live.status === "claimed") {
+      next = "wait";
+      blocked = claimMessage(live, now).error;
+    } else {
+      next = live.status === "purchased" ? "print_and_ship" : live.status === "shipped" ? "shipped" : "delivered";
+    }
+  } else if (!c.shipmentsReady) blocked = SHIPMENTS_MIGRATION_ERROR.replace(" Nothing was bought.", "");
+  else if (orderLabel) blocked = ORDER_LABEL_ERROR;
+  else if (statusBlock) blocked = statusBlock;
+  else if (!check.ready) blocked = shipCheckBlock(check);
+  else if (!addr?.street1) blocked = noAddress(c.order);
+  else next = "buy";
+  const canReplace = !!live && REPLACEABLE_SHIPMENT_STATUSES.includes(live.status) && !replaceStatusBlock(c.order.status);
+  return { check, live, failed, orderLabel, addr, next, blocked, canBuy: next === "buy", canReplace };
+}
+
+/**
+ * The admin order page's Return to Customer (reads only): one row per bag
+ * with live cards (tier, Bag ID, its label, tracking and state, what can be
+ * done now, as its packing page says it), the whole-order label, and every
+ * label the order has had. A label bought before these records (e.g. on the
+ * old site) is listed from the order's return_* fields. Throws on a failed read.
+ */
+export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: string, deps: { now?: () => Date } = {}): Promise<OrderReturnShipping> {
+  const now = deps.now?.() ?? new Date();
+  const [ctx, orderRes, shipments, labels] = await Promise.all([
+    loadOrdersContext(admin, [orderId]),
+    admin.from("orders").select("*").eq("id", orderId).maybeSingle(),
+    readShipments(admin, [orderId]),
+    readOrderLabelRows(admin, orderId),
+  ]);
+  if (orderRes.error) throw new Error(orderRes.error.message);
+  if (labels.error) throw new Error(labels.error);
+  const order = orderRes.data as (OrderRow & { outbound_carrier?: string | null; outbound_service_level?: string | null; outbound_tracking_url?: string | null; outbound_tracking_number?: string | null }) | null;
+  if (!order) throw new Error("Order not found");
+  const bags = [...ctx.bags.values()].filter((b) => b.order_id === orderId);
+  const names = (tier: string) => tierDisplayName(tier, ctx.tierNames);
+  const { bags: live } = liveBags(bags, ctx.cards);
+  const rows: OrderBagLabel[] = live
+    .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.batch - b.batch || a.bag_code.localeCompare(b.bag_code))
+    .map((bag) => {
+      const c: BagContext = { bag, order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready };
+      const st = bagState(c, now);
+      const own = ctx.cards.filter((x) => x.bag_id === bag.id && x.status !== "refunded");
+      return {
+        bagId: bag.id, bagCode: bag.bag_code, tier: bag.tier, tierName: names(bag.tier),
+        cardCount: own.length, doneCount: own.filter((x) => !!x.completed).length,
+        shipment: st.live ? shipmentView(st.live) : null,
+        next: st.next, blocked: st.blocked, canReplace: st.canReplace,
+        hadLabel: shipments.rows.some((x) => x.bag_id === bag.id && (LIVE_SHIPMENT_STATUSES.includes(x.status) || x.status === "replaced")),
+        unsavedLabel: st.live?.status === "claimed" ? boughtOnClaim(st.live)?.labelUrl ?? null : null,
+      };
+    });
+
+  const orderLabel = wholeOrderLabel(order, shipments.rows);
+  const bagById = new Map(bags.map((b) => [b.id, b]));
+  const historyRows = labels.rows.map((r) =>
+    // The whole order's current label record follows the order (delivered by the tracking sync)
+    r.bag_id === null && r.status === "shipped" && r.label_url === order.return_label_url && order.status === "delivered" ? { ...r, status: "delivered" as const } : r);
+  const history = labelHistory(historyRows, (id) => {
+    const b = bagById.get(id);
+    return b ? { code: b.bag_code, tierName: names(b.tier) } : null;
+  });
+  // The order's label with no record (bought before these records: the old site, or earlier on this one)
+  if (order.return_label_url && !labels.rows.some((r) => r.label_url === order.return_label_url)) {
+    history.unshift({
+      id: `order-${order.id}`, bagId: null, bagCode: null, tierName: null,
+      status: order.status === "delivered" ? "delivered" : SENT_BACK.includes(order.status) ? "shipped" : "purchased",
+      carrier: order.outbound_carrier ?? null, service: order.outbound_service_level ?? null,
+      trackingNumber: order.outbound_tracking_number ?? order.tracking_number ?? null, trackingUrl: order.outbound_tracking_url ?? null,
+      labelUrl: order.return_label_url, costCents: null, boughtAt: null, boughtBy: null, shippedAt: null, deliveredAt: null,
+      replacedAt: null, replacedBy: null, replacedWhy: null, replacesWhy: null,
+    });
+  }
+  return { ready: shipments.ready && labels.ready, bags: rows, orderLabel, history };
+}
+
 export async function loadPacking(
   admin: SupabaseClient,
   bagId: string,
@@ -410,30 +594,9 @@ export async function loadPacking(
     else if (back.changed) notice = "Every bag has shipped: the order is now Shipped Back.";
   }
   const ctx = c;
-
-  const check = bagCheck(ctx);
-  const live = liveShipmentOf(ctx.shipments, ctx.bag.id);
-  const failed = !live ? [...ctx.shipments].reverse().find((s) => s.bag_id === ctx.bag.id && s.status === "failed") ?? null : null;
-  const orderLabel = live ? null : wholeOrderLabel(ctx.order, ctx.shipments);
-  const addr = returnAddress(ctx.order);
-  const statusBlock = orderStatusBlock(ctx.order.status);
-
-  let next: PackingNext = "blocked";
-  let blocked: string | null = null;
-  if (live) {
-    if (live.status === "claimed") {
-      next = "wait";
-      blocked = claimMessage(live, now).error;
-    } else {
-      next = live.status === "purchased" ? "print_and_ship" : live.status === "shipped" ? "shipped" : "delivered";
-    }
-  } else if (!ctx.shipmentsReady) blocked = SHIPMENTS_MIGRATION_ERROR.replace(" Nothing was bought.", "");
-  else if (orderLabel) blocked = ORDER_LABEL_ERROR;
-  else if (statusBlock) blocked = statusBlock;
-  else if (!check.ready) blocked = shipCheckBlock(check);
-  else if (!addr?.street1) blocked = noAddress(ctx.order);
-  else next = "buy";
-  const canBuy = next === "buy";
+  const { check, live, failed, orderLabel, addr, next, blocked, canBuy, canReplace } = bagState(ctx, now);
+  const bagRows = ctx.shipments.filter((s) => s.bag_id === ctx.bag.id);
+  const names = tierNamer(ctx);
 
   const response: PackingResponse = {
     bag: { id: ctx.bag.id, code: ctx.bag.bag_code, tier: ctx.bag.tier, tierName: tierDisplayName(ctx.bag.tier, ctx.ctx.tierNames) },
@@ -448,6 +611,8 @@ export async function loadPacking(
     packages: packageSummaries(ctx.bags, ctx.ctx.cards, ctx.shipments, tierNamer(ctx)),
     shipmentsReady: ctx.shipmentsReady,
     canBuy,
+    canReplace,
+    history: labelHistory(bagRows, (id) => (id === ctx.bag.id ? { code: ctx.bag.bag_code, tierName: names(ctx.bag.tier) } : null)),
     blocked,
     next,
     ...(live?.status === "claimed" && boughtOnClaim(live) ? { unsavedLabel: { labelUrl: boughtOnClaim(live)!.labelUrl } } : {}),
@@ -483,7 +648,14 @@ async function finishBagPurchase(
   c: BagContext,
   claim: BagShipmentRow,
   label: BoughtLabel,
-  opts: { by: string | null; insuranceCents: number | null; now: () => Date; recovered: boolean },
+  opts: {
+    by: string | null;
+    insuranceCents: number | null;
+    now: () => Date;
+    recovered: boolean;
+    /** The label this one replaces (another label for the bag), if any. */
+    replaces?: BagShipmentRow | null;
+  },
 ): Promise<ServiceAnswer<BuyBagLabelResponse>> {
   const { bag, order } = c;
   const { data: saved, error: saveErr } = await admin.from("bag_shipments")
@@ -530,9 +702,12 @@ async function finishBagPurchase(
   const { error: eventErr } = await admin.from("order_events").insert({
     order_id: order.id,
     event_type: "bag_label_bought",
-    description: `Return label bought for bag ${bag.bag_code}${what ? ` (${what})` : ""}.${label.trackingNumber ? ` Tracking: ${label.trackingNumber}` : ""}${opts.recovered ? " Saved after an unfinished purchase: nothing new was bought." : ""}`,
+    description: `${opts.replaces ? "Another return label" : "Return label"} bought for bag ${bag.bag_code}${what ? ` (${what})` : ""}.${label.trackingNumber ? ` Tracking: ${label.trackingNumber}` : ""}${opts.replaces ? ` It replaces the earlier label (${replaceReasonText(opts.replaces.replaced_reason, opts.replaces.replaced_note)}).` : ""}${opts.recovered ? " Saved after an unfinished purchase: nothing new was bought." : ""}`,
     is_customer_visible: false,
-    metadata: { bag_id: bag.id, shipment_id: shipment.id, by: opts.by, order_label: isOrderLabel, ...(opts.recovered ? { recovered: true } : {}) },
+    metadata: {
+      bag_id: bag.id, shipment_id: shipment.id, by: opts.by, order_label: isOrderLabel,
+      ...(opts.recovered ? { recovered: true } : {}), ...(opts.replaces ? { replaces: opts.replaces.id } : {}),
+    },
   });
   if (eventErr) console.error("[bag label] event not logged:", eventErr.message);
 
@@ -545,14 +720,96 @@ async function finishBagPurchase(
       orderLabel: isOrderLabel,
       message: opts.recovered
         ? "This bag's label had been bought but wasn't saved. It's saved now, and nothing new was bought. Print it, pack the bag, then tap Mark shipped."
-        : "Label bought. Print it, pack the bag, then tap Mark shipped.",
+        : opts.replaces
+          ? `Another label bought. Print it, pack the bag, then tap Mark shipped.${opts.replaces.shipped_at ? "" : " The earlier label was never marked shipped: if it wasn't used, ask Shippo to refund it."}`
+          : "Label bought. Print it, pack the bag, then tap Mark shipped.",
     },
   };
 }
 
+/** The bag's newest row that is a label or a try (by claimed_at): a 'replaced' one with nothing live after it is a replacement still to buy. */
+function pendingReplacement(shipments: readonly BagShipmentRow[], bagId: string): BagShipmentRow | null {
+  const own = shipments.filter((s) => s.bag_id === bagId);
+  if (own.some((s) => LIVE_SHIPMENT_STATUSES.includes(s.status))) return null;
+  const replaced = own.filter((s) => s.status === "replaced")
+    .sort((a, b) => Date.parse(b.replaced_at ?? b.claimed_at) - Date.parse(a.replaced_at ?? a.claimed_at));
+  return replaced[0] ?? null;
+}
+
+const replacedById = (shipments: readonly BagShipmentRow[], id: string | null | undefined) =>
+  (id ? shipments.find((s) => s.id === id && s.status === "replaced") ?? null : null);
+
+/**
+ * "Buy another return label": the bag's current label (`row`, bought,
+ * shipped or delivered) becomes 'replaced' with the reason, the order's
+ * label fields leave it (reopenAfterReplace) and a staff-only line says so.
+ * The caller then buys the new label exactly as a first one. `marked` null:
+ * another tap replaced (or shipped) it first; read again, nothing changed here.
+ */
+async function replaceShipment(
+  admin: SupabaseClient,
+  c: BagContext,
+  row: BagShipmentRow,
+  opts: { by: string | null; reason: ReplaceReason; note: string | null; now: () => Date },
+): Promise<{ ok: true; c: BagContext; marked: BagShipmentRow | null } | { ok: false; status: number; error: string }> {
+  const { data, error } = await admin.from("bag_shipments")
+    .update({ status: "replaced", replaced_at: opts.now().toISOString(), replaced_by: opts.by, replaced_reason: opts.reason, replaced_note: opts.note })
+    .eq("id", row.id).eq("status", row.status)
+    .select(SHIPMENT_COLUMNS);
+  if (error) return { ok: false, status: 500, error: `Couldn't set the earlier label aside (${error.message}). Nothing was bought.` };
+  const marked = (data as BagShipmentRow[] | null)?.[0] ?? null;
+  const fresh = await readShipments(admin, [c.order.id]).catch(() => null);
+  const shipments = fresh?.rows ?? c.shipments.map((s) => (s.id === row.id && marked ? marked : s));
+  if (!marked) return { ok: true, c: { ...c, shipments }, marked: null };
+
+  const reopened = await reopenOrder(admin, { ...c, shipments }, marked);
+  const why = replaceReasonText(opts.reason, opts.note);
+  const was = [[marked.carrier, marked.service].filter(Boolean).join(" "), marked.tracking_number ? `tracking ${marked.tracking_number}` : ""].filter(Boolean).join(", ");
+  const { error: eventErr } = await admin.from("order_events").insert({
+    order_id: c.order.id,
+    event_type: "return_label_replaced",
+    description: `Return label for bag ${c.bag.bag_code} set aside for another one (${why}) by ${opts.by ?? "staff"}.${was ? ` Earlier label: ${was}.` : ""}${reopened.ok && reopened.changed && reopened.to !== reopened.from ? " The order is back to Completed until the bag ships again." : ""}`,
+    is_customer_visible: false,
+    metadata: {
+      bag_id: c.bag.id, shipment_id: marked.id, reason: opts.reason, note: opts.note, by: opts.by,
+      ...(reopened.ok ? { order_status_from: reopened.from, order_status_to: reopened.to } : {}),
+    },
+  });
+  if (eventErr) console.error("[another label] event not logged:", eventErr.message);
+  if (!reopened.ok) {
+    return { ok: false, status: 500, error: `The earlier label is set aside, but the order couldn't be updated (${reopened.error}). Nothing was bought: tap Buy return label again.` };
+  }
+  return { ok: true, c: { ...c, shipments, order: await refreshOrder(admin, c.order) }, marked };
+}
+
+/** The order again (status and label fields changed by reopenAfterReplace); the old copy if it can't be read. */
+async function refreshOrder(admin: SupabaseClient, order: OrderRow): Promise<OrderRow> {
+  const { data } = await admin.from("orders").select("*").eq("id", order.id).maybeSingle();
+  return (data as OrderRow | null) ?? order;
+}
+
+/**
+ * reopenAfterReplace for a bag's replaced label: the order's label fields
+ * move to the newest other live bag label (else are cleared).
+ */
+function reopenOrder(admin: SupabaseClient, c: BagContext, replaced: BagShipmentRow): Promise<Reopened> {
+  const others = c.shipments
+    .filter((s) => s.bag_id !== c.bag.id && REPLACEABLE_SHIPMENT_STATUSES.includes(s.status) && s.label_url)
+    .sort((a, b) => Date.parse(b.purchased_at ?? b.claimed_at) - Date.parse(a.purchased_at ?? a.claimed_at));
+  return reopenAfterReplace(admin, c.order.id, replaced, others[0] ?? null);
+}
+
 export async function buyBagLabel(
   admin: SupabaseClient,
-  input: { bagId: string; by: string | null; rateObjectId?: string | null; insuranceDeclaredValueCents?: unknown; retryStaleClaim?: boolean },
+  input: {
+    bagId: string;
+    by: string | null;
+    rateObjectId?: string | null;
+    insuranceDeclaredValueCents?: unknown;
+    retryStaleClaim?: boolean;
+    /** "Buy another return label": the bag's current label (the one the page showed), and why. */
+    replace?: { shipmentId: string; reason: ReplaceReason; note: string | null } | null;
+  },
   deps: Deps = {},
 ): Promise<ServiceAnswer<BuyBagLabelResponse>> {
   if (deps.preview ?? PREVIEW_MODE) return refuse(503, PREVIEW_MESSAGE);
@@ -567,24 +824,59 @@ export async function buyBagLabel(
   }
   if (!c) return refuse(404, "Bag not found");
   if (!c.shipmentsReady) return refuse(500, SHIPMENTS_MIGRATION_ERROR, { shipmentsReady: false });
+
+  // "Buy another return label": the label the page showed is still the bag's
+  // current one. Checked first (a refusal sets nothing aside), then it is set
+  // aside and the new label is bought below exactly as a first one. A second
+  // tap finds it replaced already and gets what is there now (the new label,
+  // or "being bought").
+  if (input.replace) {
+    const current = liveShipmentOf(c.shipments, c.bag.id);
+    if (current && current.id === input.replace.shipmentId && REPLACEABLE_SHIPMENT_STATUSES.includes(current.status)) {
+      const block = replaceStatusBlock(c.order.status) ?? (wholeOrderLabel(c.order, c.shipments) ? ORDER_LABEL_ERROR : null)
+        ?? shipCheckBlock(bagCheck(c)) ?? (returnAddress(c.order)?.street1 ? null : noAddress(c.order));
+      if (block) return refuse(409, block);
+      const done = await replaceShipment(admin, c, current, { by: input.by, reason: input.replace.reason, note: input.replace.note, now });
+      if (!done.ok) return refuse(done.status, done.error);
+      c = done.c;
+    } else if (!c.shipments.some((s) => s.id === input.replace!.shipmentId && s.bag_id === c!.bag.id)) {
+      return refuse(409, "That label isn't this bag's. Reload the page.");
+    }
+  }
+
+  // A label set aside with nothing bought after it (the purchase failed or
+  // was refused): the order's label fields leave it again if they came back
+  // (idempotent), so the order is in the shop and the new label is bought as usual
+  const pending = pendingReplacement(c.shipments, c.bag.id);
+  if (pending && (SENT_BACK.includes(c.order.status) || (!!c.order.return_label_url && c.order.return_label_url === pending.label_url))) {
+    const reopened = await reopenOrder(admin, c, pending);
+    if (!reopened.ok) return refuse(500, `The order couldn't be set back to Completed for the new label (${reopened.error}). Nothing was bought.`);
+    c = { ...c, order: await refreshOrder(admin, c.order) };
+  }
   const ctx = c;
   const { bag, order } = ctx;
 
   // Already bought (or being bought): never a second label
   const live = liveShipmentOf(ctx.shipments, bag.id);
   if (live && live.status !== "claimed") {
-    return { ok: true, status: 200, body: { shipment: shipmentView(live), existing: true, orderLabel: !!live.order_label, message: "This bag's label was already bought." } };
+    return {
+      ok: true, status: 200,
+      body: {
+        shipment: shipmentView(live), existing: true, orderLabel: !!live.order_label,
+        message: live.replaces_id ? "This bag's new label was already bought." : "This bag's label was already bought.",
+      },
+    };
   }
   if (live) {
     // A purchase that bought a label it couldn't save: save that one
     const kept = boughtOnClaim(live);
-    if (kept) return finishBagPurchase(admin, ctx, live, kept, { by: input.by, insuranceCents: live.insurance_cents, now, recovered: true });
+    if (kept) return finishBagPurchase(admin, ctx, live, kept, { by: input.by, insuranceCents: live.insurance_cents, now, recovered: true, replaces: replacedById(ctx.shipments, live.replaces_id) });
     const claim = claimMessage(live, now());
     if (!claim.stale) return refuse(409, claim.error, { inProgress: true });
     // Stale: Shippo's history says whether that purchase bought a label
     const saved = new Set([...ctx.shipments.map((s) => s.label_url), order.return_label_url].filter(Boolean) as string[]);
     const lookup = await findLabelByMetadata(port, bagMetadata(bag), live.claimed_at, saved);
-    if (lookup.kind === "found") return finishBagPurchase(admin, ctx, live, lookup.label, { by: input.by, insuranceCents: null, now, recovered: true });
+    if (lookup.kind === "found") return finishBagPurchase(admin, ctx, live, lookup.label, { by: input.by, insuranceCents: null, now, recovered: true, replaces: replacedById(ctx.shipments, live.replaces_id) });
     if (lookup.kind === "pending") return refuse(409, "Shippo is still making this bag's label. Wait a minute, then reload.", { inProgress: true });
     if (input.retryStaleClaim !== true) {
       const error = lookup.kind === "none"
@@ -607,8 +899,12 @@ export async function buyBagLabel(
   if (!returnAddress(order)?.street1) return refuse(400, noAddress(order));
 
   // Claim first: the unique index lets one live row per bag exist
+  const replaces = pendingReplacement(ctx.shipments, bag.id);
   const { data: claimed, error: claimErr } = await admin.from("bag_shipments")
-    .insert({ bag_id: bag.id, order_id: order.id, status: "claimed", created_by: input.by, claimed_at: now().toISOString() })
+    .insert({
+      bag_id: bag.id, order_id: order.id, status: "claimed", created_by: input.by, claimed_at: now().toISOString(),
+      ...(replaces ? { replaces_id: replaces.id } : {}),
+    })
     .select(SHIPMENT_COLUMNS)
     .single();
   if (claimErr || !claimed) {
@@ -715,6 +1011,7 @@ export async function buyBagLabel(
     insuranceCents: !bought.international && insuranceCents > 0 ? insuranceCents : null,
     now,
     recovered: false,
+    replaces,
   });
 }
 
@@ -1049,7 +1346,7 @@ export async function latestShippedBags(
 
 /** How many bag shipments are out (shipped, not delivered yet); 0 before the migration. */
 export async function countOpenBagShipments(admin: SupabaseClient): Promise<number> {
-  const { count, error } = await admin.from("bag_shipments").select("id", { count: "exact", head: true }).eq("status", "shipped");
+  const { count, error } = await admin.from("bag_shipments").select("id", { count: "exact", head: true }).eq("status", "shipped").not("bag_id", "is", null);
   if (error) {
     if (!isMissingShipmentsTable(error)) console.error("[sync-delivered] bag shipments not counted:", error.message);
     return 0;

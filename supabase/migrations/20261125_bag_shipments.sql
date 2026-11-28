@@ -11,11 +11,22 @@
 -- voided rows don't count), so tapping again retries.
 --
 -- The order page's whole-order label claims the ORDER the same way: a row
--- with no bag (bag_id null, one live per order), inserted before Shippo is
--- called and deleted once the label is saved on the order. Each side checks
--- for the other's claim after writing its own, so a bag label and a
--- whole-order label are never both bought (and a double tap on the order
--- page buys one). Such a row is only ever 'claimed' or 'failed'.
+-- with no bag (bag_id null, one claim per order), inserted before Shippo is
+-- called. Each side checks for the other's claim after writing its own, so a
+-- bag label and a whole-order label are never both bought (and a double tap
+-- on the order page buys one). Once the label is saved on the order the claim
+-- becomes that label's record ('shipped': the order page's label ships the
+-- order), so the order page lists every label ever bought.
+--
+-- Another label (the owner, Nov 28 2026: "make it so i can purchase multiple
+-- labels for the same customer"): a package that came back to the shop or
+-- was lost gets a new return label. The earlier shipment becomes 'replaced'
+-- (with when, who and why: came_back | lost | other, plus a note), which is
+-- out of the one-live-per-bag and one-label-per-order indexes, and the new
+-- label is bought through the same claim (replaces_id points back). A label
+-- bought on the old site before these records has no row: its replacement
+-- writes one ('replaced', from the order's return_* fields), so the history
+-- is complete from then on.
 --
 -- Compatibility: the old site (thecarddoc1.com, repo card-restoration) shares
 -- this database and only knows the order's single return label. The FIRST
@@ -36,8 +47,7 @@ create table if not exists bag_shipments (
   -- null: the order page's claim on the whole-order label (see above)
   bag_id uuid references tier_bags(id) on delete cascade,
   order_id uuid not null references orders(id) on delete cascade,
-  status text not null default 'claimed'
-    check (status in ('claimed', 'purchased', 'shipped', 'delivered', 'failed', 'voided')),
+  status text not null default 'claimed',          -- bag_shipments_status_check (below)
   carrier text,                                   -- "USPS" (Shippo provider)
   service text,                                   -- "Priority Mail"
   tracking_number text,
@@ -57,23 +67,55 @@ create table if not exists bag_shipments (
   created_by text,
   shipped_by text,
   error text,
+  -- Another label was bought instead of this one ('replaced'): when, who, why
+  replaced_at timestamptz,
+  replaced_by text,
+  replaced_reason text,                           -- came_back | lost | other
+  replaced_note text,
+  -- The label this one replaces (another label for the same bag, or the order)
+  replaces_id uuid references bag_shipments(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   -- A bought label has its file
-  constraint bag_shipments_label_shape check (status in ('claimed', 'failed', 'voided') or label_url is not null),
-  -- The order page's claim is a lock, never a package: claimed or failed, never the order's label
-  constraint bag_shipments_order_claim_shape check (bag_id is not null or (status in ('claimed', 'failed') and not order_label))
+  constraint bag_shipments_label_shape check (status in ('claimed', 'failed', 'voided') or label_url is not null)
 );
+
+-- Rerunnable: the columns and checks added since the table was first written
+alter table bag_shipments add column if not exists replaced_at timestamptz;
+alter table bag_shipments add column if not exists replaced_by text;
+alter table bag_shipments add column if not exists replaced_reason text;
+alter table bag_shipments add column if not exists replaced_note text;
+alter table bag_shipments add column if not exists replaces_id uuid references bag_shipments(id) on delete set null;
+
+alter table bag_shipments drop constraint if exists bag_shipments_status_check;
+alter table bag_shipments add constraint bag_shipments_status_check
+  check (status in ('claimed', 'purchased', 'shipped', 'delivered', 'failed', 'voided', 'replaced'));
+-- A replaced label says when and why
+alter table bag_shipments drop constraint if exists bag_shipments_replaced_shape;
+alter table bag_shipments add constraint bag_shipments_replaced_shape
+  check (status <> 'replaced' or (replaced_at is not null and replaced_reason in ('came_back', 'lost', 'other')));
+-- A row with no bag is the order page's (the whole order): a claim, its label
+-- (shipped once bought; delivered), a failed try or a replaced label; never
+-- the bag mirror's order_label
+alter table bag_shipments drop constraint if exists bag_shipments_order_claim_shape;
+alter table bag_shipments drop constraint if exists bag_shipments_order_row_shape;
+alter table bag_shipments add constraint bag_shipments_order_row_shape
+  check (bag_id is not null or (status in ('claimed', 'failed', 'shipped', 'delivered', 'replaced') and not order_label));
 
 -- One live shipment per bag: the claim that stops a second purchase
 create unique index if not exists bag_shipments_one_live_per_bag
   on bag_shipments (bag_id) where status in ('claimed', 'purchased', 'shipped', 'delivered');
--- One live order-page claim per order: two taps on the order page buy one label
-create unique index if not exists bag_shipments_one_order_claim
-  on bag_shipments (order_id) where bag_id is null and status in ('claimed', 'purchased', 'shipped', 'delivered');
--- One shipment per order carries the order's return_* fields
-create unique index if not exists bag_shipments_one_order_label
-  on bag_shipments (order_id) where order_label;
+-- One order-page claim per order: two taps on the order page buy one label
+drop index if exists bag_shipments_one_order_claim;
+create unique index bag_shipments_one_order_claim
+  on bag_shipments (order_id) where bag_id is null and status = 'claimed';
+-- One current whole-order label record per order (the replaced ones are history)
+create unique index if not exists bag_shipments_one_order_label_row
+  on bag_shipments (order_id) where bag_id is null and status in ('purchased', 'shipped', 'delivered');
+-- One live shipment per order carries the order's return_* fields (a replaced one keeps the flag as history)
+drop index if exists bag_shipments_one_order_label;
+create unique index bag_shipments_one_order_label
+  on bag_shipments (order_id) where order_label and status in ('claimed', 'purchased', 'shipped', 'delivered');
 create index if not exists bag_shipments_order_idx on bag_shipments (order_id, claimed_at);
 create index if not exists bag_shipments_open_idx on bag_shipments (status) where status in ('purchased', 'shipped');
 
@@ -101,7 +143,7 @@ create trigger bag_shipments_guard before insert or update on bag_shipments
   for each row execute function bag_shipments_guard();
 
 comment on table bag_shipments is
-  'One return label per tier bag (ship each bag when done). Claimed before Shippo is called; one live row per bag. The order''s first label is mirrored to orders.return_label_url / outbound_* (order_label). bag_id null: the order page''s claim on its whole-order label (one live per order).';
+  'Return labels: one live per tier bag (ship each bag when done), or the whole order''s (bag_id null). Claimed before Shippo is called. The order''s first bag label is mirrored to orders.return_label_url / outbound_* (order_label). Another label for a package that came back or was lost: the earlier one becomes replaced (replaced_at/by/reason/note), the new one points back (replaces_id).';
 
 -- ── Rollback (run by hand only if this has to be undone) ─────────────────────
 --   drop table if exists bag_shipments;

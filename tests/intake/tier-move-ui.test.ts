@@ -265,3 +265,18 @@ test("no Mark-not-received detour in any of the words", () => {
   ].join(" ");
   assert.doesNotMatch(all, /not received/i);
 });
+
+test("the confirm says when the tier's bag has its return label (no card goes in a labeled package: a new bag)", () => {
+  const p = plan({ to: { bagCode: "CD-2549-G2", tier: "premium", tierName: "Gold", isNew: true, dueDate: "2026-12-07", passedOver: ["CD-2549-G"] } });
+  assert.deepEqual(moveQuestion(p, "card", TODAY).lines, [
+    "It leaves bag CD-2549-P and goes into bag CD-2549-G2 (new bag, due Mon Dec 7).",
+    "Bag CD-2549-G has its return label already, so no card goes in it.",
+    "Price and payment don't change, and the customer isn't emailed.",
+  ]);
+  const two = plan({ to: { ...p.to, passedOver: ["CD-2549-G", "CD-2549-G2"], bagCode: "CD-2549-G3" } });
+  assert.equal(moveQuestion(two, "card", TODAY).lines[1], "Bags CD-2549-G and CD-2549-G2 have their return labels already, so no card goes in them.");
+  // The route's 409 body carries it through readTierReply
+  const reply = readTierReply(409, { moveNeeded: true, error: "x", plan: { ...p, to: { ...p.to, passedOver: ["CD-2549-G", 7] } } });
+  assert.ok(reply.kind === "confirm");
+  if (reply.kind === "confirm") assert.deepEqual(reply.plan.to.passedOver, ["CD-2549-G"]);
+});

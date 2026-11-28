@@ -46,9 +46,13 @@ const SLOT = id(105); // a done card still in a clamp
 const REFUND = id(106); // a bag whose only card was refunded
 const FAILS = id(107); // purchase failures
 const INTL2 = id(108); // two bags, Canada (customs lists only the bag's cards)
+const PREPMIX = id(109); // a prep bag (R) and a Gold bag, round-trip insurance
+const PREPONLY = id(110); // a prep order: one R bag, prepaid label, insurance through us (the trip in only)
+const PREPINTL = id(111); // a prep bag and a Gold bag, Canada
 // Bags
 const B_SOLO = id(201), B_GOLD = id(202), B_BRONZE = id(203), B_INTL = id(204), B_PAGE = id(205), B_SLOT = id(206), B_REFUND = id(207), B_FAILS = id(208);
 const B_INTL2A = id(209), B_INTL2B = id(210);
+const B_PM_R = id(211), B_PM_G = id(212), B_PO_R = id(213), B_PI_R = id(214), B_PI_G = id(215);
 const CLAMP = id(301);
 
 const US = { street1: "1 Main St", city: "Austin", state: "TX", zip: "78701", country: "US" };
@@ -91,6 +95,12 @@ function seed() {
         order(REFUND, "CD-5006"),
         order(FAILS, "CD-5007"),
         order(INTL2, "CD-5008", { ship_from_address: CA, status: "in_progress" }),
+        order(PREPMIX, "CD-5009", { status: "in_progress", insurance_type: "round_trip", insurance_declared_value_cents: 60000 }),
+        order(PREPONLY, "CD-5010", {
+          restoration_tier: "prep", inbound_method: "buy_label", inbound_carrier: "USPS", inbound_service_level: "Ground Advantage",
+          return_carrier: null, return_service_level: null, insurance_type: "SHIPPO", insurance_declared_value_cents: 50000,
+        }),
+        order(PREPINTL, "CD-5011", { ship_from_address: CA, status: "in_progress" }),
       ],
       tier_bags: [
         bag(B_SOLO, SOLO, "CD-5001-G"),
@@ -101,6 +111,9 @@ function seed() {
         bag(B_REFUND, REFUND, "CD-5006-G"),
         bag(B_FAILS, FAILS, "CD-5007-G"),
         bag(B_INTL2A, INTL2, "CD-5008-G"), bag(B_INTL2B, INTL2, "CD-5008-B", "regular"),
+        bag(B_PM_R, PREPMIX, "CD-5009-R", "prep"), bag(B_PM_G, PREPMIX, "CD-5009-G"),
+        bag(B_PO_R, PREPONLY, "CD-5010-R", "prep"),
+        bag(B_PI_R, PREPINTL, "CD-5011-R", "prep"), bag(B_PI_G, PREPINTL, "CD-5011-G"),
       ],
       cards: [
         card(SOLO, B_SOLO, "Charizard"), card(SOLO, B_SOLO, "Blastoise"),
@@ -113,6 +126,9 @@ function seed() {
         card(REFUND, B_REFUND, "Onix", { status: "refunded", completed: false, completed_at: null }),
         card(FAILS, B_FAILS, "Snorlax"),
         card(INTL2, B_INTL2A, "Lugia", { estimated_value_cents: 30000 }), card(INTL2, B_INTL2B, "Togepi", { estimated_value_cents: 2000 }),
+        card(PREPMIX, B_PM_R, "Mew", { tier: "prep", estimated_value_cents: 10000 }), card(PREPMIX, B_PM_G, "Raichu", { estimated_value_cents: 20000 }),
+        card(PREPONLY, B_PO_R, "Jigglypuff", { tier: "prep", estimated_value_cents: 8000 }),
+        card(PREPINTL, B_PI_R, "Zapdos", { tier: "prep", estimated_value_cents: 40000 }), card(PREPINTL, B_PI_G, "Moltres", { estimated_value_cents: 25000 }),
       ],
       order_events: [],
       locations: [
@@ -666,7 +682,9 @@ test("the order page's label claims the order: a double tap buys one label, othe
     ["shipped_back", "https://shippo.test/label-1.pdf", "9400TEST1", "USPS", "Priority Mail"]);
   assert.deepEqual(eventsOf(SOLO, "status_updated").map((e) => e.description), ["Return label purchased — marked Shipped Back. Tracking: 9400TEST1"]);
   assert.equal(sent.length, 1);
-  assert.equal(mock.store.table("bag_shipments").length, 0, "the claim is gone once the label is on the order");
+  // The claim becomes the label's record (the order page's history): shipped, with the label
+  assert.deepEqual(mock.store.table("bag_shipments").map((s) => [s.bag_id, s.status, s.label_url, s.tracking_number, s.carrier, s.service, s.cost_cents]),
+    [[null, "shipped", "https://shippo.test/label-1.pdf", "9400TEST1", "USPS", "Priority Mail", 985]], "the claim is the label's record once the label is on the order");
   // A later tap answers the label; the bag route refuses (the whole-order label covers the bag)
   assert.deepEqual(await orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body }, { shippo: port, preview: false }),
     { status: 200, body: { labelUrl: "https://shippo.test/label-1.pdf" } });
@@ -730,7 +748,7 @@ test("the order page: a label bought but not saved is saved by the next tap; an 
   assert.deepEqual([again.status, again.body], [200, { labelUrl: "https://shippo.test/label-1.pdf", trackingNumber: "9400TEST1" }]);
   assert.equal(first.calls.transactions.length, 1);
   assert.deepEqual([orderRow(SOLO).status, orderRow(SOLO).return_label_url, orderRow(SOLO).tracking_number], ["shipped_back", "https://shippo.test/label-1.pdf", "9400TEST1"]);
-  assert.equal(mock.store.table("bag_shipments").length, 0);
+  assert.deepEqual(mock.store.table("bag_shipments").map((s) => [s.status, s.label_url, s.error]), [["shipped", "https://shippo.test/label-1.pdf", null]], "the claim is the label's record");
 
   // No clear answer: the claim stays; within 2 minutes a tap waits; then Shippo's history ("Order CD-5007") decides
   const lostAnswer = async () => {
@@ -762,7 +780,7 @@ test("the order page: a label bought but not saved is saved by the next tap; an 
   assert.equal(bought.status, 200);
   assert.equal(none.calls.transactions.length, 1);
   assert.deepEqual(mock.store.table("bag_shipments").map((s) => [s.status, s.error]),
-    [["failed", "Failed to purchase label: socket hang up | Never finished; Shippo had no label for it, released to buy again."]]);
+    [["failed", "Failed to purchase label: socket hang up | Never finished; Shippo had no label for it, released to buy again."], ["shipped", null]]);
 
   // Shippo unreachable: stale, and only a deliberate retry buys
   seed();
@@ -1087,4 +1105,331 @@ test("bag_shipments missing (code live before the migration): the order page's l
       else process.env[k] = v;
     }
   }
+});
+
+// ─── Prep bags: the order's paid return options, like any tier bag ──────────
+
+test("a prep bag (R) gets its own label: the paid service, its share of the paid insurance, customs for its cards only", async () => {
+  const { port, calls } = fakeShippo();
+  // Domestic, round-trip insurance ($600) split by declared value: Mew $100 of $300 -> $200, Raichu $200 -> $400
+  const r = await buy(B_PM_R, port);
+  assert.deepEqual([calls.transactions[0].rate, calls.transactions[0].metadata], ["rate_priority_1", "Bag CD-5009-R"], "the service the customer paid for");
+  assert.deepEqual(calls.transactions[0].extra, { insurance: { amount: "200.00", currency: "USD", provider: "SHIPPO", content: "Trading cards" } });
+  assert.ok(r.ok && r.body.orderLabel, "the order's first label");
+  await buy(B_PM_G, port);
+  assert.deepEqual(calls.transactions[1].extra, { insurance: { amount: "400.00", currency: "USD", provider: "SHIPPO", content: "Trading cards" } });
+  assert.equal(orderRow(PREPMIX).return_label_url, "https://shippo.test/label-1.pdf", "the first (prep) label stays the order's");
+  const page = await svc.loadPacking(admin, B_PM_R);
+  assert.ok(page.ok && page.body.bag.tierName === "Prep" && page.body.bag.code === "CD-5009-R");
+
+  // A prep order (prepaid label): its paid service; its insurance through us covers the trip in only, so none on the way back
+  const prep = fakeShippo();
+  await buy(B_PO_R, prep.port);
+  assert.deepEqual([prep.calls.transactions[0].rate, prep.calls.transactions[0].extra], ["rate_ground_1", undefined]);
+  // ...exactly what the order page's whole-order label does for it
+  const whole = fakeShippo();
+  seed();
+  await orderSvc.buyOrderReturnLabel(admin, { orderId: PREPONLY, body: { rateObjectId: "rate_ground_7" } }, { shippo: whole.port, preview: false });
+  assert.equal(whole.calls.transactions[0].extra, undefined);
+
+  // International: each bag declares only its own cards (two bags), no insurance
+  const intl = fakeShippo();
+  await buy(B_PI_R, intl.port);
+  const customs = intl.calls.shipments.at(-1)!.customsDeclaration as { items: { description: string; valueAmount: string }[] };
+  assert.deepEqual(customs.items.map((i) => [i.description, i.valueAmount]), [["Zapdos", "400.00"]]);
+  assert.equal(intl.calls.transactions[0].extra, undefined);
+});
+
+// ─── Another label (the package came back, was lost) ─────────────────────────
+
+const REPLACE = (shipmentId: string, reason: "came_back" | "lost" | "other" = "came_back", note: string | null = "didn't clear customs") =>
+  ({ shipmentId, reason, note });
+
+test("another label for a bag: the earlier one is set aside with the reason, the order is back in the shop, the new one ships it back", async () => {
+  const { port, calls } = fakeShippo();
+  await buy(B_SOLO, port);
+  await ship(B_SOLO);
+  // Delivered (it came back to us: Shippo said delivered all the same)
+  await svc.syncBagDeliveries(admin, new Map([["9400TEST1", "DELIVERED"]]), [SOLO],
+    (ids) => syncDelivered.markRestorationsDelivered(admin as never, ids, { onlyFrom: ["shipped_back"] }));
+  assert.deepEqual([orderRow(SOLO).status, shipmentsOf(B_SOLO)[0].status], ["delivered", "delivered"]);
+  const first = shipmentsOf(B_SOLO)[0];
+
+  // The packing page offers it
+  const before = await svc.loadPacking(admin, B_SOLO);
+  assert.ok(before.ok && before.body.canReplace && before.body.next === "delivered");
+
+  // A refusal sets nothing aside: a card un-done fails the ship check
+  setCard("Charizard", { completed: false });
+  const refused = await svc.buyBagLabel(admin, { bagId: B_SOLO, by: "gavin", replace: REPLACE(first.id as string) }, { shippo: port, preview: false });
+  assert.ok(!refused.ok && refused.status === 409 && /isn't marked done/.test(refused.body.error));
+  assert.equal(shipmentsOf(B_SOLO)[0].status, "delivered");
+  setCard("Charizard", { completed: true });
+
+  const sentBefore = sent.length;
+  const r = await svc.buyBagLabel(admin, { bagId: B_SOLO, by: "sam", replace: REPLACE(first.id as string) }, { shippo: port, preview: false });
+  assert.ok(r.ok, JSON.stringify(r.body));
+  if (!r.ok) return;
+  assert.equal(calls.transactions.length, 2);
+  assert.equal(r.body.message, "Another label bought. Print it, pack the bag, then tap Mark shipped.");
+  const [old, fresh] = shipmentsOf(B_SOLO);
+  assert.deepEqual([old.status, old.replaced_by, old.replaced_reason, old.replaced_note, !!old.replaced_at, old.label_url],
+    ["replaced", "sam", "came_back", "didn't clear customs", true, "https://shippo.test/label-1.pdf"]);
+  assert.deepEqual([fresh.status, fresh.replaces_id, fresh.label_url, fresh.created_by, fresh.order_label], ["purchased", old.id, "https://shippo.test/label-2.pdf", "sam", true]);
+  // The order: back to Completed, no tracking (nothing delivers it from the old number), the new label is its label
+  let o = orderRow(SOLO);
+  assert.deepEqual([o.status, o.tracking_number, o.return_label_url, o.outbound_tracking_number], ["completed", null, "https://shippo.test/label-2.pdf", "9400TEST2"]);
+  assert.equal(sent.length, sentBefore, "no email until it ships");
+  assert.deepEqual(eventsOf(SOLO, "return_label_replaced").map((e) => [e.description, e.is_customer_visible]), [[
+    "Return label for bag CD-5001-G set aside for another one (Came back to us: didn't clear customs) by sam. Earlier label: USPS Priority Mail, tracking 9400TEST1. The order is back to Completed until the bag ships again.",
+    false,
+  ]]);
+  assert.match(String(eventsOf(SOLO, "bag_label_bought").at(-1)!.description), /^Another return label bought for bag CD-5001-G \(USPS Priority Mail\)\. Tracking: 9400TEST2 It replaces the earlier label \(Came back to us: didn't clear customs\)\.$/);
+
+  // The tracking sync never delivers the order from the replaced package's number
+  const markOrders = (ids: string[]) => syncDelivered.markRestorationsDelivered(admin as never, ids, { onlyFrom: ["shipped_back"] });
+  const sync = await svc.syncBagDeliveries(admin, new Map([["9400TEST1", "DELIVERED"]]), [SOLO], markOrders);
+  assert.deepEqual([sync.shipmentsDelivered, sync.ordersDelivered, sync.bagOrderIds.has(SOLO)], [0, [], false]);
+  assert.equal(orderRow(SOLO).status, "completed");
+  assert.equal(await svc.bagShipmentsHoldDelivery(admin, SOLO), true, "the new label is out: the order page waits for it");
+
+  // A second tap of the same "Buy another" finds the new label: nothing bought
+  const again = await svc.buyBagLabel(admin, { bagId: B_SOLO, by: "gavin", replace: REPLACE(old.id as string) }, { shippo: port, preview: false });
+  assert.ok(again.ok && again.body.existing && again.body.shipment.labelUrl === "https://shippo.test/label-2.pdf");
+  assert.equal(again.ok && again.body.message, "This bag's new label was already bought.");
+  assert.equal(calls.transactions.length, 2);
+
+  // Mark shipped: the usual shipped email with the NEW tracking; the order Shipped Back with it
+  const shipped = await ship(B_SOLO);
+  assert.ok(shipped.ok && shipped.body.orderShipped && shipped.body.emailed);
+  assert.equal(sent.length, sentBefore + 1);
+  assert.match(sent.at(-1)!.html, /9400TEST2/);
+  o = orderRow(SOLO);
+  assert.deepEqual([o.status, o.tracking_number], ["shipped_back", "9400TEST2"]);
+  // Delivered only from the new package
+  await svc.syncBagDeliveries(admin, new Map([["9400TEST1", "DELIVERED"], ["9400TEST2", "TRANSIT"]]), [SOLO], markOrders);
+  assert.equal(orderRow(SOLO).status, "shipped_back");
+  await svc.syncBagDeliveries(admin, new Map([["9400TEST2", "DELIVERED"]]), [SOLO], markOrders);
+  assert.equal(orderRow(SOLO).status, "delivered");
+
+  // The history: both labels, newest first, the earlier one with when, who and why
+  const page = await svc.loadPacking(admin, B_SOLO);
+  assert.ok(page.ok);
+  if (!page.ok) return;
+  assert.deepEqual(page.body.history.map((h) => [h.status, h.trackingNumber, h.boughtBy, h.replacedBy, h.replacedWhy, h.replacesWhy, h.bagCode]), [
+    ["delivered", "9400TEST2", "sam", null, null, "Came back to us: didn't clear customs", "CD-5001-G"],
+    ["replaced", "9400TEST1", "gavin", "sam", "Came back to us: didn't clear customs", null, "CD-5001-G"],
+  ]);
+  const rs = await svc.loadOrderReturnShipping(admin, SOLO);
+  assert.deepEqual(rs.history.map((h) => h.status), ["delivered", "replaced"]);
+  assert.deepEqual(rs.bags.map((b) => [b.bagCode, b.tierName, b.next, b.canReplace, b.hadLabel]), [["CD-5001-G", "Gold", "delivered", true, true]]);
+});
+
+test("another label: two taps buy one; a lost package before it shipped says the old label may be refunded; a failed purchase leaves the order in the shop", async () => {
+  const { port, calls } = fakeShippo({ delayMs: 40 });
+  await buy(B_SOLO, port);
+  const first = shipmentsOf(B_SOLO)[0];
+  // Two taps at once
+  const [a, b] = await Promise.all([
+    svc.buyBagLabel(admin, { bagId: B_SOLO, by: "gavin", replace: REPLACE(first.id as string, "other", "label printed blurry") }, { shippo: port, preview: false }),
+    svc.buyBagLabel(admin, { bagId: B_SOLO, by: "sam", replace: REPLACE(first.id as string, "other", "label printed blurry") }, { shippo: port, preview: false }),
+  ]);
+  assert.equal(calls.transactions.length, 2, "the first label, then one more");
+  const winner = a.ok && !a.body.existing ? a : b;
+  const loser = winner === a ? b : a;
+  assert.ok(winner.ok && /The earlier label was never marked shipped: if it wasn't used, ask Shippo to refund it\.$/.test(winner.body.message));
+  assert.ok(!loser.ok ? loser.status === 409 && loser.body.inProgress === true : loser.body.existing, JSON.stringify(loser.body));
+  assert.deepEqual(shipmentsOf(B_SOLO).map((x) => x.status), ["replaced", "purchased"]);
+  assert.equal(eventsOf(SOLO, "return_label_replaced").length, 1, "set aside once");
+  assert.deepEqual([orderRow(SOLO).status, orderRow(SOLO).return_label_url], ["completed", "https://shippo.test/label-2.pdf"]);
+
+  // A replacement Shippo refuses: the order stays in the shop with no label; tapping Buy again (no reason needed) buys it
+  const second = shipmentsOf(B_SOLO)[1];
+  const bad = fakeShippo({ fail: true });
+  const failed = await svc.buyBagLabel(admin, { bagId: B_SOLO, by: "gavin", replace: REPLACE(second.id as string, "lost", null) }, { shippo: bad.port, preview: false });
+  assert.ok(!failed.ok && failed.status === 500);
+  assert.deepEqual(shipmentsOf(B_SOLO).map((x) => x.status), ["replaced", "replaced", "failed"]);
+  assert.deepEqual([orderRow(SOLO).status, orderRow(SOLO).return_label_url, orderRow(SOLO).tracking_number], ["completed", null, null]);
+  const pageNow = await svc.loadPacking(admin, B_SOLO);
+  assert.ok(pageNow.ok && pageNow.body.next === "buy" && !pageNow.body.canReplace);
+  const good = fakeShippo();
+  const retry = await buy(B_SOLO, good.port);
+  assert.ok(retry.ok && retry.body.shipment.replacesId === second.id, "it replaces the lost one");
+  assert.equal(orderRow(SOLO).return_label_url, "https://shippo.test/label-1.pdf", "the new label is the order's (good's first)");
+
+  // Bad requests
+  assert.equal(types.parseReplace({ reason: "other", shipmentId: "x" }, "shipmentId").ok, false, "Other needs a note");
+  assert.deepEqual(types.parseReplace({ reason: "lost", shipmentId: " x ", note: "  never  arrived " }, "shipmentId"), { ok: true, reason: "lost", note: "never arrived", target: "x" });
+  assert.equal(types.parseReplace({ reason: "nope", shipmentId: "x" }, "shipmentId").ok, false);
+  assert.equal(types.parseReplace({ reason: "lost" }, "shipmentId").ok, false, "which label");
+  assert.equal(types.parseReplace({ reason: "lost", shipmentId: "x", note: "x".repeat(201) }, "shipmentId").ok, false);
+  const notThis = await svc.buyBagLabel(admin, { bagId: B_GOLD, by: "gavin", replace: REPLACE(second.id as string) }, { shippo: good.port, preview: false });
+  assert.ok(!notThis.ok && notThis.status === 409 && notThis.body.error === "That label isn't this bag's. Reload the page.");
+});
+
+test("another label on a split order: the order's label fields move to the other package; the new one ships the order back", async () => {
+  const { port } = fakeShippo();
+  setCard("Eevee", { completed: true, completed_at: "2026-11-25T15:00:00+00:00" });
+  await buy(B_GOLD, port);
+  await ship(B_GOLD);
+  await buy(B_BRONZE, port);
+  await ship(B_BRONZE);
+  assert.deepEqual([orderRow(MIXED).status, orderRow(MIXED).tracking_number, orderRow(MIXED).return_label_url], ["shipped_back", "9400TEST2", "https://shippo.test/label-1.pdf"]);
+  // Gold's package was lost: Gold's label (the order's) is set aside; the order's label is Bronze's now, no tracking
+  const gold = shipmentsOf(B_GOLD)[0];
+  const r = await svc.buyBagLabel(admin, { bagId: B_GOLD, by: "gavin", replace: REPLACE(gold.id as string, "lost", null) }, { shippo: port, preview: false });
+  assert.ok(r.ok, JSON.stringify(r.body));
+  let o = orderRow(MIXED);
+  assert.deepEqual([o.status, o.tracking_number, o.return_label_url, o.outbound_tracking_number], ["completed", null, "https://shippo.test/label-2.pdf", "9400TEST2"]);
+  assert.deepEqual([shipmentsOf(B_BRONZE)[0].order_label, shipmentsOf(B_GOLD).map((x) => [x.status, x.order_label])],
+    [true, [["replaced", true], ["purchased", false]]], "the replaced row keeps its flag as history");
+  // Its insurance share is the same as the first one's
+  assert.equal(shipmentsOf(B_GOLD)[1].insurance_cents, 46667);
+  const shipped = await ship(B_GOLD);
+  assert.ok(shipped.ok && shipped.body.orderShipped);
+  o = orderRow(MIXED);
+  assert.deepEqual([o.status, o.tracking_number], ["shipped_back", "9400TEST3"], "the last package to leave");
+  assert.match(sent.at(-1)!.html, /It&#39;s the last package of your order\.|It's the last package of your order\./);
+  const rs = await svc.loadOrderReturnShipping(admin, MIXED);
+  assert.deepEqual(rs.bags.map((b) => [b.bagCode, b.next, b.shipment?.trackingNumber]), [["CD-5002-G", "shipped", "9400TEST3"], ["CD-5002-B", "shipped", "9400TEST2"]]);
+  assert.deepEqual(rs.history.map((h) => [h.bagCode, h.status, h.trackingNumber]), [
+    ["CD-5002-G", "shipped", "9400TEST3"], ["CD-5002-B", "shipped", "9400TEST2"], ["CD-5002-G", "replaced", "9400TEST1"],
+  ]);
+  assert.equal(rs.orderLabel, null, "the order's label is a bag's");
+});
+
+test("another whole-order label (order page): a confirmed second purchase, double-tap safe; an old-site label gets its history row", async () => {
+  const body = { rateObjectId: "rate_priority_9" };
+  const { port, calls } = fakeShippo({ delayMs: 40 });
+  const first = await orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body, by: "gavin" }, { shippo: port, preview: false });
+  assert.equal(first.status, 200);
+  assert.deepEqual(mock.store.table("bag_shipments").map((x) => [x.bag_id, x.status, x.created_by]), [[null, "shipped", "gavin"]], "the label's record, with who bought it");
+  orderRow(SOLO).status = "delivered";
+  // Without `replace`: the label already there, as always (a double tap never buys a second)
+  assert.deepEqual(await orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body }, { shippo: port, preview: false }), { status: 200, body: { labelUrl: "https://shippo.test/label-1.pdf" } });
+  // Bad reasons
+  const bad = await orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body: { ...body, replace: { reason: "other", labelUrl: "https://shippo.test/label-1.pdf" } } }, { shippo: port, preview: false });
+  assert.deepEqual([bad.status, bad.body.error], [400, "Say what happened (a few words) when the reason is Other."]);
+
+  // Two taps of "Buy another return label" at once: one new label
+  const another = { ...body, replace: { labelUrl: "https://shippo.test/label-1.pdf", reason: "came_back", note: "returned to sender" } };
+  const sentBefore = sent.length;
+  const [a, b] = await Promise.all([
+    orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body: another, by: "sam" }, { shippo: port, preview: false }),
+    orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body: another, by: "sam" }, { shippo: port, preview: false }),
+  ]);
+  assert.equal(calls.transactions.length, 2);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  const ok = a.status === 200 ? a : b;
+  assert.deepEqual(ok.body, { labelUrl: "https://shippo.test/label-2.pdf", trackingNumber: "9400TEST2" });
+  const rows = mock.store.table("bag_shipments").filter((x) => x.order_id === SOLO);
+  assert.deepEqual(rows.map((x) => [x.status, x.label_url, x.replaced_reason ?? null, x.replaced_by ?? null, x.replaces_id ?? null]), [
+    ["replaced", "https://shippo.test/label-1.pdf", "came_back", "sam", null],
+    ["shipped", "https://shippo.test/label-2.pdf", null, null, rows[0].id],
+  ]);
+  const o = orderRow(SOLO);
+  assert.deepEqual([o.status, o.return_label_url, o.tracking_number, o.outbound_tracking_number], ["shipped_back", "https://shippo.test/label-2.pdf", "9400TEST2", "9400TEST2"]);
+  assert.equal(sent.length, sentBefore + 1, "the shipped email with the new tracking");
+  assert.match(sent.at(-1)!.html, /9400TEST2/);
+  assert.deepEqual(eventsOf(SOLO, "return_label_replaced").map((e) => [e.description, e.is_customer_visible]), [[
+    "Return label set aside for another one (Came back to us: returned to sender) by sam. Earlier label: USPS Priority Mail, tracking 9400TEST1. The order is back to Completed until it ships again.",
+    false,
+  ]]);
+  // The same "Buy another" again (the page still showed label 1): the new label, nothing bought
+  assert.deepEqual(await orderSvc.buyOrderReturnLabel(admin, { orderId: SOLO, body: another }, { shippo: port, preview: false }),
+    { status: 200, body: { labelUrl: "https://shippo.test/label-2.pdf", existing: true } });
+  assert.equal(calls.transactions.length, 2);
+  const rs = await svc.loadOrderReturnShipping(admin, SOLO);
+  assert.deepEqual(rs.history.map((h) => [h.bagCode, h.status, h.boughtBy, h.replacedWhy, h.replacesWhy]), [
+    [null, "shipped", "sam", null, "Came back to us: returned to sender"],
+    [null, "replaced", "gavin", "Came back to us: returned to sender", null],
+  ]);
+  assert.deepEqual(rs.orderLabel, { labelUrl: "https://shippo.test/label-2.pdf", trackingNumber: "9400TEST2" });
+
+  // A label bought before these records (the old site): its history row is written from the order
+  const old = fakeShippo();
+  const page = { rateObjectId: "rate_priority_3", replace: { labelUrl: "https://shippo.test/order-page.pdf", reason: "lost" } };
+  const before = await svc.loadOrderReturnShipping(admin, PAGE);
+  assert.deepEqual(before.history.map((h) => [h.id.startsWith("order-"), h.status, h.trackingNumber, h.boughtAt]), [[true, "shipped", "9400PAGE", null]], "listed from the order");
+  const r = await orderSvc.buyOrderReturnLabel(admin, { orderId: PAGE, body: page, by: "gavin" }, { shippo: old.port, preview: false });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const pageRows = mock.store.table("bag_shipments").filter((x) => x.order_id === PAGE);
+  assert.deepEqual(pageRows.map((x) => [x.status, x.label_url, x.tracking_number, x.created_by ?? null, x.replaced_reason ?? null]), [
+    ["shipped", "https://shippo.test/label-1.pdf", "9400TEST1", "gavin", null],
+    ["replaced", "https://shippo.test/order-page.pdf", "9400PAGE", null, "lost"],
+  ], "the claim (now the new label's record), and the old label's history row");
+  assert.equal(pageRows[0].replaces_id, pageRows[1].id);
+  // A bag's label isn't replaced here (its row is): CD-5009's first label is its prep bag's
+  const bagged = fakeShippo();
+  await buy(B_PM_R, bagged.port);
+  const refused = await orderSvc.buyOrderReturnLabel(admin, { orderId: PREPMIX, body: { ...body, replace: { labelUrl: "https://shippo.test/label-1.pdf", reason: "lost" } } }, { shippo: bagged.port, preview: false });
+  assert.equal(refused.status, 409);
+  assert.match(String(refused.body.error), /one bag's/);
+  // Not for a cancelled order
+  orderRow(INTL).status = "cancelled";
+  orderRow(INTL).return_label_url = "https://shippo.test/x.pdf";
+  const cancelled = await orderSvc.buyOrderReturnLabel(admin, { orderId: INTL, body: { ...body, replace: { labelUrl: "https://shippo.test/x.pdf", reason: "lost" } } }, { shippo: bagged.port, preview: false });
+  assert.deepEqual([cancelled.status, cancelled.body.error], [409, "This order is cancelled."]);
+});
+
+test("the daily tracking sync never delivers an order from a label set aside (whole order, and a bag)", async () => {
+  const env = { url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY, cron: process.env.CRON_SECRET };
+  try {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = mock.url;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-key";
+    process.env.CRON_SECRET = "cron-test-secret";
+    const cron = await import("@/app/api/cron/sync-delivered/route");
+    const run = async () => {
+      const res = await cron.GET(new Request("http://localhost/api/cron/sync-delivered", { headers: { authorization: "Bearer cron-test-secret" } }));
+      assert.equal(res.status, 200);
+    };
+    // CD-5004's old-site label came back: another one is bought but Shippo refuses it; the old number says DELIVERED
+    const r = await orderSvc.buyOrderReturnLabel(admin, {
+      orderId: PAGE, body: { rateObjectId: "r", replace: { labelUrl: "https://shippo.test/order-page.pdf", reason: "came_back" } }, by: "gavin",
+    }, { shippo: fakeShippo({ fail: true }).port, preview: false });
+    assert.equal(r.status, 500);
+    assert.deepEqual([orderRow(PAGE).status, orderRow(PAGE).tracking_number, orderRow(PAGE).return_label_url], ["completed", null, null]);
+    // A bag shipped and set aside too (its replacement not bought yet)
+    const { port } = fakeShippo();
+    await buy(B_SOLO, port);
+    await ship(B_SOLO);
+    const s1 = shipmentsOf(B_SOLO)[0];
+    await admin.from("bag_shipments").update({ status: "replaced", replaced_at: new Date().toISOString(), replaced_reason: "lost" }).eq("id", s1.id as string);
+    await svc.reopenAfterReplace(admin, SOLO, s1 as never, null);
+    shippoHistory = [
+      { object_id: "tx_page", status: "SUCCESS", tracking_number: "9400PAGE", tracking_status: "DELIVERED", label_url: "https://shippo.test/order-page.pdf" },
+      { object_id: "tx_1", status: "SUCCESS", tracking_number: "9400TEST1", tracking_status: "DELIVERED", label_url: "https://shippo.test/label-1.pdf" },
+    ];
+    await run();
+    assert.equal(orderRow(PAGE).status, "completed", "not delivered from the label set aside");
+    assert.deepEqual([orderRow(SOLO).status, orderRow(SOLO).tracking_number], ["completed", null]);
+    assert.equal(shipmentsOf(B_SOLO)[0].status, "replaced", "the set-aside package stays set aside");
+  } finally {
+    for (const [k, v] of [["NEXT_PUBLIC_SUPABASE_URL", env.url], ["SUPABASE_SERVICE_ROLE_KEY", env.key], ["CRON_SECRET", env.cron]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("the order page's rows: one per tier bag (a prep bag too), what each can do now; labels of other orders aren't mixed in", async () => {
+  const rs = await svc.loadOrderReturnShipping(admin, PREPMIX);
+  assert.equal(rs.ready, true);
+  assert.deepEqual(rs.bags.map((b) => [b.bagCode, b.tierName, b.cardCount, b.doneCount, b.next, b.blocked, b.canReplace, b.hadLabel]), [
+    ["CD-5009-G", "Gold", 1, 1, "buy", null, false, false],
+    ["CD-5009-R", "Prep", 1, 1, "buy", null, false, false],
+  ], "fastest tier first; prep last");
+  const mixed = await svc.loadOrderReturnShipping(admin, MIXED);
+  assert.deepEqual(mixed.bags.map((b) => [b.bagCode, b.next, b.blocked]), [
+    ["CD-5002-G", "buy", null],
+    ["CD-5002-B", "blocked", "1 card isn't marked done yet (Eevee)."],
+  ], "the refunded Ditto doesn't count");
+  // The whole-order label covers every bag: the rows say so
+  const page = await svc.loadOrderReturnShipping(admin, PAGE);
+  assert.deepEqual(page.orderLabel, { labelUrl: "https://shippo.test/order-page.pdf", trackingNumber: "9400PAGE" });
+  assert.match(String(page.bags[0].blocked), /already bought on the order page/);
+  // Before the migration: not ready (the order page is as before)
+  mock.store.missingTables.add("bag_shipments");
+  const missing = await svc.loadOrderReturnShipping(admin, PREPMIX);
+  assert.equal(missing.ready, false);
 });

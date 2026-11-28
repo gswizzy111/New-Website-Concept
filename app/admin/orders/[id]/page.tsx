@@ -42,7 +42,8 @@ import { labelHref } from "@/lib/label-link";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
-import { BagPackages } from "@/components/intake/bag-packages";
+import { OrderBagLabels } from "@/components/intake/order-bag-labels";
+import { LabelHistory } from "@/components/intake/label-history";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
 
 export const dynamic = "force-dynamic";
@@ -190,6 +191,28 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
 
   const address = order.ship_from_address as Record<string, string> | null;
   const orderDueDate = (order as Record<string, unknown>).due_date as string | null ?? null;
+
+  // Return to Customer: each tier bag's own label (a prep bag too), the whole
+  // order's label, and every label so far (lib/intake/shipping/bag-shipments.ts).
+  // Bag rows show when the order has 2+ bags or a bag label was ever bought;
+  // otherwise the whole-order label below is the only one, as before. Nothing
+  // changes before the bag_shipments migration or on a failed read.
+  const returnShipping = await (async () => {
+    try {
+      const { loadOrderReturnShipping } = await import("@/lib/intake/shipping/bag-shipments");
+      return await loadOrderReturnShipping(admin, id);
+    } catch (e) {
+      console.error("[order page] return labels not read:", e instanceof Error ? e.message : e);
+      return null;
+    }
+  })();
+  const { paidServiceOf } = await import("@/lib/intake/shipping/bag-label");
+  const paid = paidServiceOf(order);
+  const paidService = paid ? [paid.carrier, paid.service].filter(Boolean).join(" ") : null;
+  const bagRows = returnShipping?.ready ? returnShipping.bags : [];
+  const byBag = bagRows.length >= 2 || bagRows.some((b) => b.hadLabel);
+  // The whole order's label (order page or old site), when it isn't one bag's
+  const wholeOrderLabelUrl = byBag ? returnShipping?.orderLabel?.labelUrl ?? null : (order.return_label_url as string | null);
 
   return (
     <div className="min-h-screen bg-secondary/30">
@@ -873,14 +896,30 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               )}
 
               <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-2">Return to Customer</p>
-              <ReturnLabelButton
-                orderId={order.id}
-                existingLabelUrl={order.return_label_url}
-                insuranceType={order.insurance_type}
-                insuranceDeclaredValueCents={order.insurance_declared_value_cents}
-              />
-              {/* Each bag's package when the order ships bag by bag (its packing page) */}
-              <BagPackages orderId={order.id} cards={cards ?? []} />
+              {(!byBag || wholeOrderLabelUrl) && (
+                <ReturnLabelButton
+                  orderId={order.id}
+                  existingLabelUrl={wholeOrderLabelUrl}
+                  insuranceType={order.insurance_type}
+                  insuranceDeclaredValueCents={order.insurance_declared_value_cents}
+                  allowAnother={!!wholeOrderLabelUrl && !!returnShipping?.ready}
+                />
+              )}
+              {/* Each tier bag ships with its own label ("ship each bag when done"; owner, Nov 28: "labels for the seperate tiers") */}
+              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={paidService} />}
+              {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Or one label for the whole order (every bag in one package)</summary>
+                  <div className="mt-2">
+                    <ReturnLabelButton
+                      orderId={order.id}
+                      existingLabelUrl={null}
+                      insuranceType={order.insurance_type}
+                      insuranceDeclaredValueCents={order.insurance_declared_value_cents}
+                    />
+                  </div>
+                </details>
+              )}
 
               {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels */}
               <div className="mt-3">
@@ -888,6 +927,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   Print baggy label
                 </PrintOrderLabels>
               </div>
+
+              {/* Every return label so far (another one replaces a package that came back or was lost) */}
+              {returnShipping?.ready && <LabelHistory entries={returnShipping.history} />}
 
               {/* Live return tracking — shown once the return label is purchased */}
               {order.tracking_number && (

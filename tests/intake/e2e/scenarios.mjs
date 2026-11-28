@@ -5739,7 +5739,8 @@ const PACK_SCENARIOS = {
       const link = PK_UI.step(page).getByRole("link", { name: shipment.tracking_number });
       eq(await link.getAttribute("href"), shipment.tracking_url, "tracking link");
       for (const [what, b] of [["Buy", PK_UI.buy(page)], ["Print", PK_UI.print(page)], ["Mark shipped", PK_UI.markShipped(page)]]) eq(await b.count(), 0, `"${what}" buttons`);
-      eq(await PK_UI.step(page).getByRole("button").count(), 0, "buttons in the step");
+      // Only "Buy another return label" (the package came back or was lost; owner, Nov 28)
+      eq(await PK_UI.step(page).getByRole("button").allInnerTexts().then((t) => t.map(flat)), ["Buy another return label"], "buttons in the step");
     });
     await s.step("390: shipped, no sideways scroll", async () => {
       const msg = await phoneShot(browser, appUrl, ROUTES.pack("CD-2549-P"), "pack-ship-shipped");
@@ -5857,11 +5858,11 @@ const PACK_SCENARIOS = {
       await PK_UI.packLink(page, "CD-2549-G").first().waitFor({ timeout: 60_000 });
       eq(await PK_UI.packLink(page, "CD-2549-P").count(), 0, "links to CD-2549-P");
     });
-    await s.step("the order page's Shipping card lists both packages: CD-2549-P Shipped with its tracking, CD-2549-G Ready to pack, each with its packing page", async () => {
+    await s.step("the order page's Shipping card lists both bags: CD-2549-P Shipped with its tracking, CD-2549-G Ready to pack, each with its packing page", async () => {
       await goto(page, ROUTES.order(IDS.mailOrder));
       const card = page.locator("#shipping");
-      await card.getByText(/^Packages \(2, one label per bag\)$/).waitFor({ timeout: 60_000 });
-      const rowOf = (code) => card.locator("li").filter({ hasText: code });
+      await card.getByText(/^Bags \(2, one label each\)$/).waitFor({ timeout: 60_000 });
+      const rowOf = (code) => card.locator(`li[data-bag-code="${code}"]`);
       const p = flat(await rowOf("CD-2549-P").innerText());
       const g = flat(await rowOf("CD-2549-G").innerText());
       assert(/Shipped/.test(p) && p.includes(tracking.P), `CD-2549-P row: "${p}"`);
@@ -5967,8 +5968,9 @@ const PACK_SCENARIOS = {
     }, { shot: false });
     await s.step('the Scan page: the unfinished bag CD-2549-P has no "Pack and ship"', async () => {
       await goto(page, ROUTES.scan);
-      await scanType(page, "CD-2549-P");
-      await page.getByText(/2 of 3 done/).first().waitFor({ timeout: 60_000 });
+      await typeCode(page, "CD-2549-P");
+      // The plain Scan page lists the card still to do and "2 cards are done." (main's Scan page rewrite)
+      await page.getByText("2 cards are done.").first().waitFor({ timeout: 60_000 });
       eq(await page.getByRole("link", { name: /^Pack and ship$/ }).count(), 0, '"Pack and ship" links');
     });
     await s.step("CD-2549-09 marked done -> the page offers \"Buy return label\"; the Scan page offers \"Pack and ship\" -> this page", async () => {
@@ -5977,7 +5979,7 @@ const PACK_SCENARIOS = {
       await pkStepSays(page, /^Ready to ship/);
       eq(await PK_UI.buy(page).count(), 1, '"Buy return label" buttons');
       await goto(page, ROUTES.scan);
-      await scanType(page, "CD-2549-P");
+      await typeCode(page, "CD-2549-P");
       const link = page.getByRole("link", { name: /^Pack and ship$/ });
       await link.waitFor({ timeout: 60_000 });
       eq(await link.getAttribute("href"), ROUTES.pack("CD-2549-P"), '"Pack and ship" link');
@@ -6082,8 +6084,10 @@ const PACK_SCENARIOS = {
       eq(await UI.readyRow(page, "CD-2549-G").getByRole("link", { name: "Pack and ship CD-2549-G", exact: true }).count(), 1, "CD-2549-G's Pack and ship");
     });
     await s.step('a done card left on a desk is still out of its bag: CD-2549-G\'s label is refused ("still out of the bag (on DESK)"), its packing page says "Still on DESK"; Done puts it back and the label can be bought', async () => {
-      await ensureDesk(ctx);
-      await assignOk(ctx, DESK, [cardIdOf(t, "CD-2549-01")]);
+      const { desk } = await ensureDesk(ctx);
+      // A done card can't be put on a desk now (main, Nov 28): recorded there as the old site's Done toggle leaves it
+      const { error: placed } = await mockDb(mockUrl).from("cards").update({ location_id: desk.id, located_at: new Date().toISOString() }).eq("id", cardIdOf(t, "CD-2549-01"));
+      assert(!placed, `card not placed on the desk: ${placed?.message}`);
       const g = await api(ctx, "GET", ROUTES.shipLabelApi(bagId("CD-2549-G")));
       eq(g.status, 200, "GET ship-label");
       const c = g.body.check.cards.find((x) => x.code === "CD-2549-01");
@@ -6100,6 +6104,148 @@ const PACK_SCENARIOS = {
       eq(pkGoodTx(await dump()).length, 1, "labels bought (CD-2549-P's only)");
       return g.body.blocked;
     });
+  },
+
+  // The order page's Shipping card: one row per tier bag, each with its own label (the owner, Nov 28: "make it
+  // so that we can create labels for the seperate tiers"): buy, print, Mark shipped from the row; then "Buy
+  // another return label" (the package came back) asks why first, sets the first label aside and buys another;
+  // the label history lists both, the earlier one with who and why
+  async "pack-order-page"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    let gId = null;
+    await s.step("setup: CD-2549-G and CD-2549-P done; fake Shippo on", async () => {
+      t = await packSetup(ctx, mockUrl, { bags: "two" });
+      gId = pkBagId(t, "CD-2549-G");
+    }, { critical: true, shot: false });
+    const card = () => page.locator("#shipping");
+    const row = (code) => card().locator(`li[data-bag-code="${code}"]`);
+    const rowSays = async (code, re) => {
+      const got = await until(async () => (re.test(flat(await row(code).innerText().catch(() => ""))) ? true : null), 30_000);
+      const txt = flat(await row(code).innerText().catch(() => ""));
+      assert(got, `${code}'s row never matched ${re} ("${txt}")`);
+      return txt;
+    };
+    await s.step('Shipping card: "Bags (2, one label each)": Platinum CD-2549-P and Gold CD-2549-G, each "Ready to pack" with "Buy return label for this bag"; the whole-order label only behind "Or one label for the whole order"', async () => {
+      await goto(page, ROUTES.order(IDS.mailOrder));
+      await card().getByText(/^Bags \(2, one label each\)$/).waitFor({ timeout: 60_000 });
+      for (const [code, tier] of [["CD-2549-P", "Platinum"], ["CD-2549-G", "Gold"]]) {
+        const txt = flat(await row(code).innerText());
+        assert(txt.includes(tier) && /Ready to pack/.test(txt), `${code}: "${txt}"`);
+        eq(await row(code).getByRole("button", { name: /^Buy return label for this bag$/ }).count(), 1, `${code}'s buy buttons`);
+        eq(await row(code).locator(`a[href="${ROUTES.pack(code)}"]`).count(), 1, `${code}'s packing page link`);
+      }
+      const whole = card().locator("details button", { hasText: /^Create Return Label$/ });
+      eq(await whole.count(), 1, "whole-order buttons (folded)");
+      eq(await whole.isVisible(), false, "the whole-order button is folded away");
+      assert(await card().getByText(/^Or one label for the whole order/).isVisible(), 'no "Or one label for the whole order"');
+    }, { critical: true });
+    let gTracking = null;
+    await s.step('CD-2549-G: "Buy return label for this bag" -> "Yes, buy label" (POST {}): ONE label (the paid USPS Priority Mail); its row: "Label bought, not shipped", the tracking, Print label, Mark shipped; CD-2549-P untouched', async () => {
+      await row("CD-2549-G").getByRole("button", { name: /^Buy return label for this bag$/ }).click();
+      const yes = row("CD-2549-G").getByRole("button", { name: /^Yes, buy label$/ });
+      const ask = flat(await row("CD-2549-G").getByRole("group").innerText());
+      assert(ask.includes("Buys USPS Priority Mail, what the customer paid for."), `the question: "${ask}"`);
+      const r = await pkTapPost(page, yes, ROUTES.shipLabelApi(gId));
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.sent, {}, "body sent");
+      gTracking = r.body.shipment.trackingNumber;
+      const txt = await rowSays("CD-2549-G", /Label bought, not shipped/);
+      assert(txt.includes(gTracking) && txt.includes("USPS Priority Mail · $9.85"), `CD-2549-G: "${txt}"`);
+      eq(await row("CD-2549-G").getByRole("button", { name: /^Print label$/ }).count(), 1, "Print label");
+      eq(await row("CD-2549-G").getByRole("button", { name: /^Mark shipped$/ }).count(), 1, "Mark shipped");
+      assert(/Ready to pack/.test(flat(await row("CD-2549-P").innerText())), "CD-2549-P changed");
+      const d = await dump();
+      eq(pkGoodTx(d).map((x) => [x.provider, x.service]), [[PK_PAID.provider, PK_PAID.service]], "labels bought");
+      return gTracking;
+    }, { critical: true });
+    await s.step('Mark shipped -> the question names the customer\'s email -> "Yes, mark shipped": ONE email with CD-2549-G\'s tracking; its row says Shipped; the order stays Completed (CD-2549-P still to go)', async () => {
+      await row("CD-2549-G").getByRole("button", { name: /^Mark shipped$/ }).click();
+      const q = flat(await row("CD-2549-G").getByRole("group").innerText());
+      assert(q.includes(PK_EMAIL), `the question: "${q}"`);
+      const r = await pkTapPost(page, row("CD-2549-G").getByRole("button", { name: /^Yes, mark shipped$/ }), ROUTES.shippedApi(gId));
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const d = await dump();
+      const mails = pkShipEmails(d);
+      eq(mails.length, 1, "shipped emails");
+      assert(mails[0].html.includes(gTracking), "the email doesn't carry CD-2549-G's tracking");
+      eq(pkOrder(d.tables).status, "completed", "order status");
+      await rowSays("CD-2549-G", /\bShipped\b/);
+      return r.body.message;
+    }, { critical: true });
+    await s.step('"Buy another return label" on CD-2549-G (it came back): "Buy another label" waits for a reason; "Came back to us" + a note -> POST { replace } -> a second label; the first is set aside (replaced), the history lists both with who and why', async () => {
+      await row("CD-2549-G").getByRole("button", { name: /^Buy another return label$/ }).click();
+      const form = row("CD-2549-G").getByRole("group", { name: "Why another label?" });
+      await form.waitFor({ timeout: 10_000 });
+      const go = form.getByRole("button", { name: /^Buy another label$/ });
+      eq(await go.isDisabled(), true, "the button before a reason");
+      await form.getByRole("radio", { name: "Came back to us" }).check();
+      await form.getByLabel(/What happened/).fill("returned to sender");
+      const r = await pkTapPost(page, go, ROUTES.shipLabelApi(gId));
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq([r.sent?.replace?.reason, r.sent?.replace?.note, typeof r.sent?.replace?.shipmentId], ["came_back", "returned to sender", "string"], "replace sent");
+      const d = await dump();
+      eq(d.tables.bag_shipments.filter((x) => x.bag_id === gId).map((x) => [x.status, x.replaced_reason ?? null]), [["replaced", "came_back"], ["purchased", null]], "CD-2549-G's labels");
+      eq(pkGoodTx(d).length, 2, "labels bought in all");
+      eq(pkShipEmails(d).length, 1, "no email until it ships again");
+      await rowSays("CD-2549-G", /Label bought, not shipped/);
+      const hist = card().getByRole("list", { name: "Every return label of this order" });
+      await until(async () => ((await hist.locator("li").count()) === 2 ? true : null), 30_000);
+      const htxt = flat(await hist.innerText());
+      assert(/Replaced .*by harness-admin: Came back to us: returned to sender/.test(htxt), `history: "${htxt}"`);
+      assert(htxt.includes(gTracking), `history: "${htxt}"`);
+      return htxt.slice(0, 220);
+    }, { critical: true });
+    await s.step("390: the Shipping card, no sideways scroll", async () => {
+      const msg = await phoneShot(browser, appUrl, `${ROUTES.order(IDS.mailOrder)}#shipping`, "pack-order-page-shipping");
+      assert(!msg, msg);
+    }, { shot: false });
+  },
+
+  // One bag: the order page's whole-order label as before ("Create Return Label"), then "Buy another return
+  // label" for it (asks why, then rates as usual): a second purchase on purpose, the first kept in the history
+  async "pack-another-whole"({ page, ctx, s, mockUrl }) {
+    await s.step("setup: CD-2549-P only (one bag), done; fake Shippo on", async () => {
+      await packSetup(ctx, mockUrl, { bags: "one" });
+    }, { critical: true, shot: false });
+    const card = () => page.locator("#shipping");
+    const tapPost = async (button) => pkTapPost(page, button, `/api/admin/orders/${IDS.mailOrder}/return-label`);
+    let first = null;
+    await s.step('one bag, no bag label: the whole-order "Create Return Label" as before -> the paid rate -> Purchase -> label 1, the order Shipped Back', async () => {
+      await goto(page, ROUTES.order(IDS.mailOrder));
+      await page.evaluate(() => { window.open = () => null; });
+      await card().getByRole("button", { name: /^Create Return Label$/ }).click();
+      const buy = card().getByRole("button", { name: /^🖨 Purchase & Print/ });
+      await buy.waitFor({ timeout: 60_000 });
+      const r = await tapPost(buy);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      first = r.body.labelUrl;
+      const d = await dump();
+      eq([pkOrder(d.tables).status, pkOrder(d.tables).return_label_url], ["shipped_back", first], "order");
+      eq(d.tables.bag_shipments.map((x) => [x.bag_id, x.status, x.created_by]), [[null, "shipped", "harness-admin"]], "the label's record");
+    }, { critical: true });
+    await s.step('"Buy another return label": why first (Lost), then rates ("Another label (Lost): choose rate"), Purchase -> POST { replace: { labelUrl: label 1, reason: lost } } -> label 2; the first "Replaced" in the history', async () => {
+      await goto(page, ROUTES.order(IDS.mailOrder));
+      await page.evaluate(() => { window.open = () => null; });
+      await card().getByRole("button", { name: /^Buy another return label$/ }).click();
+      const form = card().getByRole("group", { name: "Why another label?" });
+      await form.getByRole("radio", { name: "Lost" }).check();
+      await form.getByRole("button", { name: /^Get rates$/ }).click();
+      await card().getByText(/^Another label \(Lost\): choose rate$/).waitFor({ timeout: 60_000 });
+      const r = await tapPost(card().getByRole("button", { name: /^🖨 Purchase & Print/ }));
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq([r.sent?.replace?.labelUrl, r.sent?.replace?.reason], [first, "lost"], "replace sent");
+      assert(r.body.labelUrl && r.body.labelUrl !== first, `the new label: ${r.body.labelUrl}`);
+      const d = await dump();
+      eq(d.tables.bag_shipments.map((x) => [x.status, x.label_url, x.replaced_reason ?? null]), [["replaced", first, "lost"], ["shipped", r.body.labelUrl, null]], "labels");
+      eq([pkOrder(d.tables).status, pkOrder(d.tables).return_label_url], ["shipped_back", r.body.labelUrl], "order");
+      eq(pkGoodTx(d).length, 2, "labels bought");
+      await page.reload();
+      const hist = card().getByRole("list", { name: "Every return label of this order" });
+      await hist.waitFor({ timeout: 60_000 });
+      const htxt = flat(await hist.innerText());
+      assert(/Whole order Shipped/.test(htxt) && /Whole order Replaced/.test(htxt) && /by harness-admin: Lost/.test(htxt), `history: "${htxt}"`);
+      return htxt.slice(0, 200);
+    }, { critical: true });
   },
 };
 Object.assign(SCENARIOS, PACK_SCENARIOS);

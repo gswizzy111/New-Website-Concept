@@ -9,12 +9,20 @@ import type { ShipCheckResponse } from "@/lib/intake/tracking/types";
  * bag-shipments.ts (claims, Mark shipped, delivered).
  */
 
-export const BAG_SHIPMENT_STATUSES = ["claimed", "purchased", "shipped", "delivered", "failed", "voided"] as const;
+export const BAG_SHIPMENT_STATUSES = ["claimed", "purchased", "shipped", "delivered", "failed", "voided", "replaced"] as const;
 export type BagShipmentStatus = (typeof BAG_SHIPMENT_STATUSES)[number];
 /** The statuses that hold the bag's one live shipment (the unique index in 20261125_bag_shipments.sql). */
 export const LIVE_SHIPMENT_STATUSES: readonly BagShipmentStatus[] = ["claimed", "purchased", "shipped", "delivered"];
 /** The bag has left the shop. */
 export const SENT_SHIPMENT_STATUSES: readonly BagShipmentStatus[] = ["shipped", "delivered"];
+/**
+ * A label that can be replaced by another one ("Buy another return label":
+ * the package came back, was lost, or the label can't be used): bought, and
+ * shipped or not. The earlier row becomes 'replaced' (out of the live set).
+ */
+export const REPLACEABLE_SHIPMENT_STATUSES: readonly BagShipmentStatus[] = ["purchased", "shipped", "delivered"];
+/** Rows that are a label (bought at some point): the order page's label history lists these. */
+export const LABEL_SHIPMENT_STATUSES: readonly BagShipmentStatus[] = ["purchased", "shipped", "delivered", "replaced", "voided"];
 /** A claim older than this with no answer is stale: the purchase may or may not have gone through. */
 export const CLAIM_STALE_MS = 2 * 60_000;
 
@@ -26,7 +34,7 @@ export function isMissingShipmentsTable(error: { code?: string; message?: string
 }
 
 export const SHIPMENT_COLUMNS =
-  "id, bag_id, order_id, status, carrier, service, tracking_number, tracking_url, label_url, shippo_transaction_id, shippo_rate_id, cost_cents, insurance_cents, order_label, claimed_at, purchased_at, shipped_at, delivered_at, email_sent_at, created_by, shipped_by, error";
+  "id, bag_id, order_id, status, carrier, service, tracking_number, tracking_url, label_url, shippo_transaction_id, shippo_rate_id, cost_cents, insurance_cents, order_label, claimed_at, purchased_at, shipped_at, delivered_at, email_sent_at, created_by, shipped_by, error, replaced_at, replaced_by, replaced_reason, replaced_note, replaces_id";
 
 export type BagShipmentRow = {
   id: string;
@@ -51,6 +59,11 @@ export type BagShipmentRow = {
   created_by: string | null;
   shipped_by: string | null;
   error: string | null;
+  replaced_at?: string | null;
+  replaced_by?: string | null;
+  replaced_reason?: string | null;
+  replaced_note?: string | null;
+  replaces_id?: string | null;
 };
 
 export type BagShipment = {
@@ -79,6 +92,8 @@ export type BagShipment = {
   shippedBy: string | null;
   emailSentAt: string | null;
   error: string | null;
+  /** The label this one replaced (another label for the same package), or null. */
+  replacesId: string | null;
 };
 
 export function shipmentView(r: BagShipmentRow): BagShipment {
@@ -88,8 +103,135 @@ export function shipmentView(r: BagShipmentRow): BagShipment {
     labelUrl: r.label_url, costCents: r.cost_cents, insuranceCents: r.insurance_cents, orderLabel: !!r.order_label,
     claimedAt: r.claimed_at, purchasedAt: r.purchased_at, shippedAt: r.shipped_at, deliveredAt: r.delivered_at,
     createdBy: r.created_by, shippedBy: r.shipped_by, emailSentAt: r.email_sent_at, error: r.error,
+    replacesId: r.replaces_id ?? null,
   };
 }
+
+// ─── Another label (the package came back, was lost, ...) ──────────────────
+
+/** Why another return label is bought (bag_shipments.replaced_reason), in the owner's three choices. */
+export const REPLACE_REASONS = { came_back: "Came back to us", lost: "Lost", other: "Other" } as const;
+export type ReplaceReason = keyof typeof REPLACE_REASONS;
+export const REPLACE_NOTE_MAX = 200;
+
+/** "Came back to us", "Lost: never arrived", "Other: label printed blurry" (the note after the reason). */
+export function replaceReasonText(reason: string | null | undefined, note?: string | null): string {
+  const base = reason && reason in REPLACE_REASONS ? REPLACE_REASONS[reason as ReplaceReason] : "Replaced";
+  const n = note?.trim();
+  return n ? `${base}: ${n}` : base;
+}
+
+/**
+ * The `replace` part of a "Buy another return label" request: a reason
+ * (came_back | lost | other) and an optional note (required for Other, at
+ * most 200 characters). `target` is what the page showed as the label being
+ * replaced (a bag's shipment id, or the order's label URL): when it isn't the
+ * current label any more, another tap already replaced it and nothing is bought.
+ */
+export function parseReplace(raw: unknown, targetKey: "shipmentId" | "labelUrl"):
+  | { ok: true; reason: ReplaceReason; note: string | null; target: string }
+  | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "Say why another label is needed." };
+  const r = raw as Record<string, unknown>;
+  const reason = typeof r.reason === "string" ? r.reason : "";
+  if (!(reason in REPLACE_REASONS)) return { ok: false, error: "Pick why another label is needed: Came back to us, Lost or Other." };
+  const note = typeof r.note === "string" ? r.note.trim().replace(/\s+/g, " ") : "";
+  if (note.length > REPLACE_NOTE_MAX) return { ok: false, error: `Keep the note under ${REPLACE_NOTE_MAX} characters.` };
+  if (reason === "other" && !note) return { ok: false, error: "Say what happened (a few words) when the reason is Other." };
+  const target = typeof r[targetKey] === "string" ? (r[targetKey] as string).trim() : "";
+  if (!target || target.length > 2000) return { ok: false, error: "Reload the page: it doesn't say which label to replace." };
+  return { ok: true, reason: reason as ReplaceReason, note: note || null, target };
+}
+
+/** One label of the order (the order page's history): a bag's or the whole order's, current or replaced. */
+export type LabelHistoryEntry = {
+  id: string;
+  /** null: the whole order's label (bought on the order page or the old site). */
+  bagId: string | null;
+  bagCode: string | null;
+  tierName: string | null;
+  status: BagShipmentStatus;
+  carrier: string | null;
+  service: string | null;
+  trackingNumber: string | null;
+  trackingUrl: string | null;
+  labelUrl: string | null;
+  costCents: number | null;
+  /** When it was bought (purchased_at, else when the purchase started), or null (an old label with no record). */
+  boughtAt: string | null;
+  boughtBy: string | null;
+  shippedAt: string | null;
+  deliveredAt: string | null;
+  replacedAt: string | null;
+  replacedBy: string | null;
+  /** Why it was replaced ("Came back to us: customs"), when it was. */
+  replacedWhy: string | null;
+  /** This label replaces an earlier one (and why that one was replaced). */
+  replacesWhy: string | null;
+};
+
+/**
+ * Every label of an order, newest first: the rows that are labels (bought,
+ * shipped, delivered, replaced, voided; never a claim or a failed try), each
+ * with its bag. `bagName(bagId)` gives the Bag ID and tier name.
+ */
+export function labelHistory(
+  rows: readonly (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[],
+  bagName: (bagId: string) => { code: string; tierName: string } | null,
+): LabelHistoryEntry[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const at = (r: { purchased_at: string | null; claimed_at: string }) => r.purchased_at ?? r.claimed_at;
+  return rows
+    .filter((r) => (LABEL_SHIPMENT_STATUSES as readonly string[]).includes(r.status) && !!r.label_url)
+    .map((r) => {
+      const bag = r.bag_id ? bagName(r.bag_id) : null;
+      const prior = r.replaces_id ? byId.get(r.replaces_id) : undefined;
+      return {
+        id: r.id, bagId: r.bag_id, bagCode: bag?.code ?? null, tierName: bag?.tierName ?? null, status: r.status,
+        carrier: r.carrier, service: r.service, trackingNumber: r.tracking_number, trackingUrl: r.tracking_url, labelUrl: r.label_url,
+        costCents: r.cost_cents, boughtAt: r.purchased_at ?? (r.created_by || r.status !== "replaced" ? r.claimed_at : null),
+        boughtBy: r.created_by, shippedAt: r.shipped_at, deliveredAt: r.delivered_at,
+        replacedAt: r.replaced_at ?? null, replacedBy: r.replaced_by ?? null,
+        replacedWhy: r.status === "replaced" ? replaceReasonText(r.replaced_reason, r.replaced_note) : null,
+        replacesWhy: prior ? replaceReasonText(prior.replaced_reason, prior.replaced_note) : null,
+        sortAt: at(r),
+      };
+    })
+    .sort((a, b) => Date.parse(b.sortAt) - Date.parse(a.sortAt) || (a.id < b.id ? 1 : -1))
+    .map(({ sortAt: _sortAt, ...e }) => e);
+}
+
+/** One bag of the order page's Shipping card (its own return label: "create labels for the separate tiers"). */
+export type OrderBagLabel = {
+  bagId: string;
+  bagCode: string;
+  tier: string;
+  tierName: string;
+  cardCount: number;
+  doneCount: number;
+  /** The bag's live label (bought, being bought, shipped, delivered). */
+  shipment: BagShipment | null;
+  next: PackingNext;
+  /** Why it can't be bought now (plain words), else null. */
+  blocked: string | null;
+  canReplace: boolean;
+  /** The bag has had a label (live or set aside): the order ships bag by bag. */
+  hadLabel: boolean;
+  /** A bought label saved nowhere yet: the packing page saves it. */
+  unsavedLabel: string | null;
+};
+
+/** The order page's Return to Customer: each bag's label, the whole-order label, every label so far. */
+export type OrderReturnShipping = {
+  /** False before the bag_shipments migration (the order page is then as before). */
+  ready: boolean;
+  /** Each bag with live (non-refunded) cards, fastest tier first. */
+  bags: OrderBagLabel[];
+  /** A label bought for the whole order (order page or old site), not a bag's: it covers every bag. */
+  orderLabel: { labelUrl: string; trackingNumber: string | null } | null;
+  /** Every label of the order, newest first. */
+  history: LabelHistoryEntry[];
+};
 
 /** A rate offered for a return label (the order page's GET return-label shape). */
 export type ShipRate = {
@@ -132,6 +274,13 @@ export type PackingResponse = {
   /** False until supabase/migrations/20261125_bag_shipments.sql is applied. */
   shipmentsReady: boolean;
   canBuy: boolean;
+  /**
+   * The bag's label is bought (shipped or not) and another one may be bought
+   * instead ("Buy another return label": POST with `replace`).
+   */
+  canReplace: boolean;
+  /** Every label this bag has had, newest first (the replaced ones say why). */
+  history: LabelHistoryEntry[];
   /** Why a label can't be bought now (plain sentence), else null. */
   blocked: string | null;
   next: PackingNext;
@@ -151,8 +300,18 @@ export type PackingResponse = {
   notice?: string;
 };
 
-/** POST /api/admin/intake/bags/<bagId>/ship-label body (all optional: {} = one tap). */
-export type BuyBagLabelRequest = { rateObjectId?: string; insuranceDeclaredValueCents?: number; retryStaleClaim?: boolean };
+/**
+ * POST /api/admin/intake/bags/<bagId>/ship-label body (all optional: {} = one
+ * tap). `replace`: "Buy another return label" for the bag's current label
+ * (`shipmentId`, the one the page showed): it is marked replaced with the
+ * reason, then a new label is bought exactly as a first one.
+ */
+export type BuyBagLabelRequest = {
+  rateObjectId?: string;
+  insuranceDeclaredValueCents?: number;
+  retryStaleClaim?: boolean;
+  replace?: { shipmentId: string; reason: ReplaceReason; note?: string };
+};
 
 /** POST /api/admin/intake/bags/<bagId>/ship-label 200. */
 export type BuyBagLabelResponse = { shipment: BagShipment; existing: boolean; orderLabel: boolean; message: string };
@@ -176,6 +335,18 @@ export type MarkShippedResponse = {
  * staff shipped it back by hand), so a bag label then would be a second one.
  */
 export const LABEL_ORDER_STATUSES: readonly string[] = ["received", "in_progress", "completed"];
+/**
+ * Order statuses another label may be bought in ("Buy another return
+ * label"): the cards are in the shop, or the package went out and came back
+ * or was lost (the order is then set back to Completed until it ships again).
+ */
+export const REPLACE_ORDER_STATUSES: readonly string[] = [...LABEL_ORDER_STATUSES, "shipped_back", "delivered"];
+
+/** Why another label can't be bought for this order's status, or null. */
+export function replaceStatusBlock(status: string): string | null {
+  return REPLACE_ORDER_STATUSES.includes(status) ? null : orderStatusBlock(status);
+}
+
 /** Order statuses that move to shipped_back when the last bag ships. */
 export const SHIP_BACK_FROM: readonly string[] = ["received", "in_progress", "completed"];
 

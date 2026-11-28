@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isAdmin } from "@/lib/admin-auth";
+import { getAdminSession, isAdmin } from "@/lib/admin-auth";
 import { getReturnRates, type CustomsCard } from "@/lib/intake/shipping/bag-label";
 import { buyOrderReturnLabel } from "@/lib/intake/shipping/order-label";
 
@@ -27,8 +27,9 @@ async function getCards(orderId: string): Promise<CustomsCard[]> {
   return data ?? [];
 }
 
-// GET — return rates without purchasing
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+// GET — return rates without purchasing (?another=1: rates for another label
+// although the order has one: "Buy another return label")
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     if (!await authed()) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -36,7 +37,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const order = await getOrder(id);
     if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
 
-    if (order.return_label_url) return Response.json({ labelUrl: order.return_label_url });
+    const another = new URL(req.url).searchParams.get("another") === "1";
+    if (order.return_label_url && !another) return Response.json({ labelUrl: order.return_label_url });
 
     const quoted = await getReturnRates({ order, customsCards: () => getCards(id) });
     if (!quoted.ok) return Response.json({ error: quoted.error }, { status: quoted.status });
@@ -51,15 +53,19 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 
 // POST — purchase the chosen rate. The purchase (claim the order first, so a
 // double tap or a bag label on the packing page never makes it a second
-// label; then exactly as before) is lib/intake/shipping/order-label.ts
+// label; then exactly as before) is lib/intake/shipping/order-label.ts.
+// { replace: { labelUrl, reason, note? } } buys another label for a package
+// that came back or was lost (the earlier one is kept in the history)
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     if (!await authed()) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
+    const by = (await getAdminSession())?.username ?? null;
     const answer = await buyOrderReturnLabel(createAdminClient(), {
       orderId: id,
+      by,
       body: body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {},
     });
     return Response.json(answer.body, { status: answer.status });

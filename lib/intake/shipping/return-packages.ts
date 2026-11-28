@@ -34,6 +34,7 @@ export async function loadReturnPackages(
       .from("bag_shipments")
       .select("id, bag_id, status, tracking_number, tracking_url, carrier")
       .eq("order_id", order.id)
+      .not("bag_id", "is", null)
       .in("status", ["shipped", "delivered"])
       .order("shipped_at", { ascending: true })
       .order("id");
