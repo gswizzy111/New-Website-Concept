@@ -5,9 +5,9 @@ import { smsApiKey, smsFromNumber, smsProfileId } from "@/lib/sms/config";
  * developers.telnyx.com "Send a message"). Never throws, never logs the key.
  *
  * Request: { from, to, text, messaging_profile_id? } with
- * "Authorization: Bearer <TELNYX_API_KEY>". With an Idempotency-Key (our
- * sms_messages id) Telnyx answers a repeat of the same request with the first
- * result instead of sending again.
+ * "Authorization: Bearer <TELNYX_API_KEY>". `idempotencyKey` (optional,
+ * unused by the send job, which never resends) makes Telnyx answer a repeat
+ * of the same request with the first result instead of sending again.
  *
  * Success: 200 { data: { id, to: [{ status }] } }. Errors:
  * { errors: [{ code, title, detail }] }. Messaging refusals come back at once

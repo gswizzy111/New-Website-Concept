@@ -417,9 +417,9 @@ class MemStore implements OutboxStore {
 }
 
 function fakeTelnyx(answers: Record<string, SendSmsResult> = {}) {
-  const calls: { to: string; text: string; key: string | null | undefined }[] = [];
-  const send = async (to: string, text: string, opts?: { idempotencyKey?: string | null }) => {
-    calls.push({ to, text, key: opts?.idempotencyKey });
+  const calls: { to: string; text: string }[] = [];
+  const send = async (to: string, text: string) => {
+    calls.push({ to, text });
     return answers[to] ?? ok(`msg-${calls.length}`);
   };
   return { calls, send };
@@ -436,13 +436,13 @@ function storeWithOrders(n: number) {
   return s;
 }
 
-test("runOutbox sends due texts once, with the row id as Telnyx's idempotency key", async () => {
+test("runOutbox sends due texts once", async () => {
   const store = storeWithOrders(3);
   store.add({ id: "later", order_id: "o9", kind: "completed", send_after: "2026-11-28T18:00:00Z" }); // not due yet
   const t = fakeTelnyx();
   const res = await runOutbox({ store, send: t.send, now: () => NOW });
   assert.deepEqual(res, { sent: 3, held: 0, skipped: 0, failed: 0, expired: 0 });
-  assert.deepEqual(t.calls.map((c) => c.key), ["r1", "r2", "r3"]);
+  assert.deepEqual(t.calls.map((c) => c.to), ["+12015551001", "+12015551002", "+12015551003"]);
   assert.equal(t.calls[0].text, orderSmsText("received", { orderNumber: "TCD-1" }));
   assert.deepEqual(store.rows.map((r) => r.status), ["sent", "sent", "sent", "queued"]);
   assert.equal(store.rows[0].telnyx_message_id, "msg-1");
@@ -556,7 +556,7 @@ test("runOutbox: queued waitlist texts go at noon ET after the checks", async ()
   const t = fakeTelnyx();
   const res = await runOutbox({ store, send: t.send, now: () => NOW });
   assert.deepEqual(res, { sent: 1, held: 0, skipped: 2, failed: 0, expired: 0 });
-  assert.deepEqual(t.calls, [{ to: "+12015551234", text: body, key: "w1" }]);
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: body }]);
   assert.deepEqual(store.rows.map((r) => r.skip_reason ?? r.status), ["sent", "no_consent", "opted_out"]);
 });
 
@@ -568,7 +568,7 @@ test("runOutbox: the waitlist signup confirmation, once per phone", async () => 
   const t = fakeTelnyx();
   const res = await runOutbox({ store, send: t.send, now: () => NOW });
   assert.deepEqual(res, { sent: 1, held: 0, skipped: 1, failed: 0, expired: 0 });
-  assert.deepEqual(t.calls, [{ to: "+12015551234", text: SMS_WAITLIST_CONFIRM_TEXT, key: "c1" }]);
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: SMS_WAITLIST_CONFIRM_TEXT }]);
   assert.equal(store.rows[0].body, SMS_WAITLIST_CONFIRM_TEXT);
   assert.equal(store.rows[1].skip_reason, "already_sent");
 });
@@ -616,7 +616,7 @@ test("runOneOff: a reply goes out and is logged", async () => {
   const t = fakeTelnyx();
   const r = await runOneOff({ to: "(201) 555-1234", text: "Thanks — they ship Monday.", kind: "reply", createdBy: "gavin", orderId: "o1" }, { store, send: t.send, now: () => NOW });
   assert.deepEqual(r, { ok: true, error: null });
-  assert.deepEqual(t.calls, [{ to: "+12015551234", text: "Thanks - they ship Monday.", key: "m1" }]);
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: "Thanks - they ship Monday." }]);
   assert.equal(store.rows[0].status, "sent");
   assert.equal(store.rows[0].created_by, "gavin");
   assert.equal(store.rows[0].order_id, "o1");

@@ -3,10 +3,12 @@
 The site texts customers through Telnyx's Messaging API on a 10DLC number:
 
 1. **Order updates**, for customers who ticked the text box at checkout (or
-   told the shop yes at a manual order): cards received, cards finished,
-   shipped back (with the tracking link). About 3 texts per order.
-2. **The restoration waitlist "we're open" text**, only to people who ticked
-   the text box when they joined the waitlist.
+   told the shop yes at a manual order): order confirmed (the opt-in
+   confirmation carriers expect), cards received, cards finished, shipped
+   back (with the tracking link). About 4 texts per order.
+2. **The restoration waitlist texts**, only to people who ticked the text
+   box when they joined the waitlist: a signup confirmation right away, and
+   the "we're open" text when spots open.
 3. **STOP / START / HELP**, delivery status, and customer replies (saved,
    emailed to the shop, shown on Admin > Texts).
 
@@ -22,7 +24,7 @@ never sends and never writes.
 | `lib/sms/consent-text.ts` | The opt-in wording (`SMS_ORDER_CONSENT_TEXT`, `SMS_WAITLIST_CONSENT_TEXT`, `SMS_MANUAL_CONSENT_TEXT`) and `SMS_CONSENT_VERSION`. Carriers vet this wording: changing it is a new version (and maybe a campaign update in Telnyx). |
 | `lib/sms/phone.ts` | `toE164()` (US and Canada only), `formatPhone()`, `maskPhone()` for logs. |
 | `lib/sms/config.ts` | `smsConfigured()` (key + from number, not preview), `smsSetupStatus()` (which settings are present, never their values). |
-| `lib/sms/templates.ts` | The exact texts (`orderSmsText()`, `SMS_HELP_TEXT`, `SMS_STOP_TEXT`), `withStopLine()`, `gsm()`, `smsSegments()`. GSM-7 characters only. |
+| `lib/sms/templates.ts` | The exact texts (`orderSmsText()`, `SMS_WAITLIST_CONFIRM_TEXT`, `SMS_HELP_TEXT`, `SMS_STOP_TEXT`), `withStopLine()`, `gsm()`, `smsSegments()`. GSM-7 characters only, each one segment (160 characters) with a real order number and a USPS link (tested). |
 | `lib/sms/telnyx.ts` | `sendSms()`: one POST to `https://api.telnyx.com/v2/messages`. Never throws, never logs the key. |
 | `lib/sms/quiet-hours.ts` | State -> time zone(s) and the 9:00-20:00 window. |
 | `lib/sms/consents.ts` | `recordSmsConsent()`: called after the order / waitlist row exists; never throws or blocks. |
@@ -41,29 +43,36 @@ never sends and never writes.
 1. At checkout the customer ticks the (unchecked) box. After the order row
    exists, the checkout route calls `recordSmsConsent()`: one `sms_consents`
    row with the phone (E.164), the exact wording shown and its version.
-2. When the order's status changes (`orders` trigger `orders_queue_sms`, any
-   path: status buttons, receiving, return labels, the old site):
-   - into `received` -> a `received` text,
+2. When the order changes (`orders` trigger `orders_queue_sms`, any path:
+   the Stripe webhook, status buttons, receiving, return labels, the old
+   site):
+   - turns paid while its cards haven't arrived (awaiting payment or cards)
+     -> a `confirmed` text,
+   - status into `received` -> a `received` text,
    - into `completed` -> a `completed` text,
    - into `shipped_back` -> a `shipped` text (queued 2 minutes later, so a
      tracking number saved just after the status is in it),
 
    is queued in `sms_messages` with the latest consent's phone, but only
-   when the order has a consent and isn't refunded. There is at most one of
-   each per order, ever (unique index), so a status that goes back and forth
-   never texts twice. Admin manual / drop-off orders are created already at
-   `received`, with the consent saved just after: the `sms_consents` insert
-   trigger (`sms_consents_queue_received`) queues their `received` text when
-   the order is exactly `received` at that moment. The triggers only warn on
-   any error: an order update or a consent insert never fails because of
-   texts.
+   when the order has a consent and isn't cancelled or refunded. There is at
+   most one of each per order, ever (unique index), so a status that goes
+   back and forth never texts twice. A consent saved after that moment
+   queues the same text (`sms_consents` insert trigger
+   `sms_consents_queue_text`): an order already exactly `received` (admin
+   manual / drop-off orders are created that way, the consent just after)
+   gets its `received` text only, so a walk-in never gets two texts at once;
+   an order already paid and still awaiting cards gets `confirmed`. The
+   triggers only warn on any error: an order update or a consent insert
+   never fails because of texts.
 3. Every 5 minutes the send job claims due texts (`claim_sms_messages`, FOR
    UPDATE SKIP LOCKED, so two runs never take the same one) and, for each,
    checks at that moment:
-   - the order still exists, isn't cancelled or refunded, and its status
-     still fits the text (a `received` text goes while the order is received
-     or in progress; once it's further along the text is out of date:
-     `superseded`; if it went back: `status_changed`),
+   - the order still exists, isn't cancelled or refunded (a `confirmed`
+     text also needs it paid: `not_paid`), and its status still fits the
+     text (`confirmed` while awaiting payment or cards, `received` while
+     received or in progress, `completed` while completed, `shipped` while
+     shipped back; further along the text is out of date: `superseded`; if
+     it went back: `status_changed`),
    - the order has a consent, the phone is a US/Canada number and hasn't
      opted out,
    - no later text for the order is waiting or sent (`superseded`),
@@ -83,11 +92,19 @@ never sends and never writes.
      have gone out). A text cut off mid-send (`sending` for over 10 minutes)
      becomes `unknown` too.
 
-   The `sms_messages` id is sent as Telnyx's `Idempotency-Key`.
+   No Idempotency-Key is sent: nothing is ever resent after an unclear
+   answer, and a reused key could replay an old refusal.
 
 ### Waitlist texts
 
-Admin > Store Settings > waitlist notifier. With Telnyx set up, texts go only
+**Signup confirmation.** A waitlist consent (the box ticked on the waitlist
+form) queues a `waitlist_confirm` text to that phone, unless one was queued
+for it in the last 24 hours. The send job sends `SMS_WAITLIST_CONFIRM_TEXT`
+after checking the waitlist consent, the opt-out and that none went to the
+phone in the last 24 hours; with no state to go by it goes 10:00-20:00
+Eastern, and expires after 24 hours.
+
+**"We're open".** Admin > Store Settings > waitlist notifier. With Telnyx set up, texts go only
 to people with a waitlist consent who haven't opted out, each ending with
 "Reply STOP to opt out." (`sendOneOffSms({ kind: "waitlist_open" })`). The
 same text to the same phone within 24 hours is skipped (`already_sent`).
@@ -144,9 +161,10 @@ All server-side only: RLS on, no policies. Rerunnable migration.
   `consent_version`, `created_at`.
 - **`sms_opt_events`** (append-only): `phone_e164`, `event` (`opt_out` /
   `opt_in`), `keyword`, `source` (`keyword`, `carrier`, `admin`), `created_at`.
-- **`sms_messages`** (outbox and log): `order_id`, `kind` (`received`,
-  `completed`, `shipped`, `waitlist_open`, `reply`), `to_phone`, `body` (the
-  exact text), `status`, `skip_reason`, `send_after`, `claimed_at`,
+- **`sms_messages`** (outbox and log): `order_id`, `kind` (`confirmed`,
+  `received`, `completed`, `shipped`, `waitlist_confirm`, `waitlist_open`,
+  `reply`), `to_phone`, `body` (the exact text), `status`, `skip_reason`,
+  `send_after`, `claimed_at`,
   `sent_at`, `delivered_at`, `attempts`, `telnyx_message_id` (unique),
   `error`, `created_by` (`status_change`, `consent`, or the admin's name).
 - **`sms_inbound`**: texts customers send us: `from_phone`, `to_phone`,
@@ -156,6 +174,9 @@ All server-side only: RLS on, no policies. Rerunnable migration.
 Functions: `sms_opted_out(text)`, `claim_sms_messages(int)` (service role
 only), the trigger functions `queue_order_sms()`,
 `queue_order_sms_on_consent()`, `sms_append_only()`, `sms_messages_touch()`.
+Triggers: `orders_queue_sms` (orders: status, payment_status),
+`sms_consents_queue_text` (consent insert), `sms_consents_append_only`,
+`sms_opt_events_append_only`, `sms_messages_updated_at`.
 
 ### Statuses (`sms_messages.status`)
 
@@ -167,8 +188,25 @@ only), the trigger functions `queue_order_sms()`,
 | `delivered` | Delivered | The carrier confirmed delivery. |
 | `failed` | Failed | Telnyx refused it or the carrier couldn't deliver it (`error` says why). |
 | `unknown` | Unconfirmed | No clear answer from Telnyx: may have gone out; never retried. |
-| `skipped` | Not sent | `skip_reason`: `no_consent`, `opted_out`, `not_us_number`, `order_missing`, `order_cancelled`, `order_refunded`, `status_changed`, `superseded`, `already_sent`, `no_text`. |
+| `skipped` | Not sent | `skip_reason`: `no_consent`, `opted_out`, `not_us_number`, `order_missing`, `order_cancelled`, `order_refunded`, `not_paid`, `status_changed`, `superseded`, `already_sent`, `no_text`. |
 | `expired` | Expired | Over 24 hours old when it would have gone out (`older_than_24h`). |
+
+## The texts
+
+With a real order number (CD-12345) and a 22-digit USPS number, each is one
+segment (`lib/sms/templates.ts`):
+
+- confirmed: "The Card Doc: Thanks for order {order}! We'll text when your cards arrive, are done and ship. Msg & data rates may apply. Reply HELP for help, STOP to cancel."
+- received: "The Card Doc: We received your cards for order {order}. We'll text you when they're done. Reply STOP to opt out."
+- completed: "The Card Doc: Your cards for order {order} are done! We'll text you tracking when they ship. Reply STOP to opt out."
+- shipped: "The Card Doc: Order {order} shipped! Track it: {url} Reply STOP to opt out." (no tracking: "The Card Doc: Order {order} shipped and is on its way back to you. Reply STOP to opt out.")
+- waitlist signup: "The Card Doc: You're on the restoration waitlist. We'll text you when spots open. Msg & data rates may apply. Reply HELP for help, STOP to cancel."
+- HELP: "The Card Doc: order updates by text. Questions? Email {CONTACT_EMAIL or thecarddoc1@gmail.com}. Msg & data rates may apply. Reply STOP to opt out."
+- STOP: "The Card Doc: You're unsubscribed and won't get more texts. Reply START to opt back in."
+
+The tracking link is the one the order pages show (`trackingLink()` in
+`lib/tracking-carrier.ts`: the bought label's carrier page, else built from
+the number's format).
 
 ## Owner setup
 
@@ -186,8 +224,9 @@ only), the trigger functions `queue_order_sms()`,
      waitlist alert: a mixed / low-volume mixed use case). Opt-in
      description: the unchecked checkbox at checkout and on the waitlist
      form, with the wording in `lib/sms/consent-text.ts`, linking
-     `/sms-terms` and `/privacy`. Sample messages: the texts in
-     `lib/sms/templates.ts`. HELP and STOP replies: `SMS_HELP_TEXT`,
+     `/sms-terms` and `/privacy`. Sample messages: the texts above (the
+     confirmed and waitlist signup texts are the opt-in confirmations).
+     HELP and STOP replies: `SMS_HELP_TEXT`,
      `SMS_STOP_TEXT`. Assign the number to the campaign once approved.
      Texts to US numbers fail (`failed`, Telnyx's words in `error`) until the
      campaign is approved and the number assigned.

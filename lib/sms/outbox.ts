@@ -263,7 +263,12 @@ export interface OutboxStore {
   recordOptOut(phone: string): Promise<void>;
 }
 
-export type Sender = (to: string, text: string, opts?: { idempotencyKey?: string | null }) => Promise<SendSmsResult>;
+/**
+ * Sends one text. No Idempotency-Key: a text is never sent again after an
+ * unclear answer, and a key reused on a later try (a busy retry, a text whose
+ * tracking link changed) could replay the old refusal or be refused.
+ */
+export type Sender = (to: string, text: string) => Promise<SendSmsResult>;
 
 /** The send job's loop, on any store and sender. */
 export async function runOutbox(deps: {
@@ -327,7 +332,7 @@ export async function runOutbox(deps: {
           result.held++;
         } else {
           const patchTo = d.to !== row.to_phone ? { to_phone: d.to } : {};
-          const r = await deps.send(d.to, d.text, { idempotencyKey: row.id });
+          const r = await deps.send(d.to, d.text);
           const o = outcomeForSend(r, { body: d.text, attempts: row.attempts, now: now() });
           await store.update(row.id, { ...patchTo, ...o.patch });
           if (o.kind === "sent") result.sent++;
@@ -551,12 +556,12 @@ export async function runOneOff(
   const inserted = await store.insert({ ...base, body: text, status: "sending", claimed_at: nowIso, attempts: 1 });
   if ("error" in inserted) return { ok: false, error: inserted.notSetUp ? NOT_SET_UP : `Couldn't log the text, so it wasn't sent: ${inserted.error}` };
 
-  let r = await deps.send(to, text, { idempotencyKey: inserted.id });
+  let r = await deps.send(to, text);
   let attempts = 1;
   if (!r.id && r.retryLater) {
     // Busy: a clear refusal, so one more try is safe
     await new Promise((res) => setTimeout(res, deps.retryWaitMs ?? 1500));
-    r = await deps.send(to, text, { idempotencyKey: inserted.id });
+    r = await deps.send(to, text);
     attempts = 2;
   }
   const o = outcomeForSend(r, { body: text, attempts: 0, now: now() });
