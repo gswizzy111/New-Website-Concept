@@ -18,6 +18,7 @@ import { US_STATES } from "@/lib/constants";
 import { bulkDiscountCentsOf, bulkDiscountPercent } from "@/lib/bulk-pricing";
 import { FIELD_MESSAGES, isUSState, isValidEmail, isValidPhone } from "@/lib/checkout-validation";
 import { FieldNote } from "@/components/checkout/field-note";
+import { SmsOrderNotice } from "@/components/checkout/sms-opt-in";
 
 type CardRow = CardIdentity & {
   id: string;
@@ -496,12 +497,15 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
                 aria-invalid={emailNote ? true : undefined} aria-describedby={emailNote ? "prep-email-note" : undefined} />
               <FieldNote id="prep-email-note" text={emailNote} />
             </Need>
-            <Need missing={!!phoneNote} note={null}>
-              <label htmlFor="prep-phone" className={labelCls}>Phone<Req /></label>
-              <input id="prep-phone" className={input} type="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} onBlur={(e) => { if (e.target.value.trim()) setLeftPhone(true); }} placeholder="+1 (555) 555-5555"
-                aria-invalid={phoneNote ? true : undefined} aria-describedby={phoneNote ? "prep-phone-note" : undefined} />
-              <FieldNote id="prep-phone-note" text={phoneNote} />
-            </Need>
+            <div className="flex flex-col gap-2.5">
+              <Need missing={!!phoneNote} note={null}>
+                <label htmlFor="prep-phone" className={labelCls}>Phone<Req /></label>
+                <input id="prep-phone" className={input} type="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} onBlur={(e) => { if (e.target.value.trim()) setLeftPhone(true); }} placeholder="+1 (555) 555-5555"
+                  aria-invalid={phoneNote ? true : undefined} aria-describedby={phoneNote ? "prep-phone-note prep-sms-notice" : "prep-sms-notice"} />
+                <FieldNote id="prep-phone-note" text={phoneNote} />
+              </Need>
+              <SmsOrderNotice id="prep-sms-notice" />
+            </div>
           </div>
         </div>
 

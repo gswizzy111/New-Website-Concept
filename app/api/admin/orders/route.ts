@@ -8,6 +8,8 @@ import { checkCatalogPicks, missingCatalogColumns } from "@/lib/card-catalog-pic
 import { accountInviteHtml, sendDropoffConfirmationEmail } from "@/lib/dropoff-confirmation-email";
 import { MAX_CARD_PHOTOS } from "@/lib/site-config";
 import { isOurCardPhoto } from "@/lib/intake/photos";
+import { orderSmsConsent } from "@/lib/sms-checkout";
+import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 
 const TIER_IDS = ["regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"] as const;
 
@@ -277,6 +279,16 @@ export async function POST(request: Request) {
     await releaseDropoff();
     return Response.json({ error: "Failed to create order" }, { status: 500 });
   }
+
+  // Text updates the customer said yes to (the admin's box): saved after this
+  // answer goes out, never holding up or failing the order (lib/sms-checkout.ts)
+  recordOrderSmsConsentLater(orderSmsConsent({
+    smsOptIn: body?.smsOptIn,
+    phone: d.customer_phone,
+    email: d.customer_email,
+    orderId: order.id,
+    source: "manual_order",
+  }));
 
   // A show drop-off order keeps its total (total_cents, shown on the order and
   // on Show Dropoffs) but is left out of the dashboard and every money report.

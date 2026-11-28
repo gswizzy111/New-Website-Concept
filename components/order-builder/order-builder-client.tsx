@@ -431,7 +431,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
               showMissing={showMissing}
             />
           )}
-          {step === 2 && <StepCustomer customer={customer} onChange={setCustomer} showMissing={showMissing} />}
+          {step === 2 && <StepCustomer customer={customer} onChange={setCustomer} showMissing={showMissing} smsNotice />}
           {step === 3 && (
             <StepShipping
               customer={customer}
