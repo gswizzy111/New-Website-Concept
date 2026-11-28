@@ -129,8 +129,9 @@ export default function SmsTermsPage() {
               <li>
                 <strong>Order updates:</strong> if you sign up when you place a restoration, PSA
                 prep or card-show drop-off order, we text you to confirm your order, when we receive
-                your cards, when they are finished, and when they ship back to you, with a tracking
-                link.
+                your cards, each time your cards start a new restoration step (such as the humidor or
+                the heat press), when they are finished, and when they ship back to you, with a
+                tracking link.
               </li>
               <li>
                 <strong>Restoration spots alert:</strong> if you sign up on the restoration
@@ -171,8 +172,10 @@ export default function SmsTermsPage() {
             <p>Message frequency varies:</p>
             <ul className="list-disc space-y-2.5 pl-6">
               <li>
-                <strong>Order updates:</strong> about 4 texts per order (order confirmed, cards
-                received, finished and shipped back).
+                <strong>Order updates:</strong> usually 5 to 12 texts per order: order confirmed,
+                cards received, one for each restoration step your cards go through (up to 8),
+                finished and shipped back. We send at most one text at a time for steps, never a
+                list.
               </li>
               <li>
                 <strong>Restoration spots alert:</strong> one text to confirm you signed up, then

@@ -13,7 +13,7 @@ export const SMS_CONSENT_VERSION = "2026-11-28";
 
 /** Restoration, PSA prep, show drop-off and manual orders: one order's updates. */
 export const SMS_ORDER_CONSENT_TEXT =
-  "Text me updates from The Card Doc about this order (order confirmed, cards received, finished and shipped). Msg frequency varies, about 4 per order. Msg & data rates may apply. Reply STOP to cancel, HELP for help. Consent is not a condition of purchase. See our SMS Terms and Privacy Policy.";
+  "Text me updates from The Card Doc about this order (order confirmed, cards received, each restoration step, finished and shipped). Msg frequency varies. Msg & data rates may apply. Reply STOP to cancel, HELP for help. Consent is not a condition of purchase. See our SMS Terms and Privacy Policy.";
 
 /** Restoration waitlist: one alert when restoration spots open. */
 export const SMS_WAITLIST_CONSENT_TEXT =
@@ -21,7 +21,7 @@ export const SMS_WAITLIST_CONSENT_TEXT =
 
 /** Admin-entered orders (walk-ins, card shows): the customer said yes in person. */
 export const SMS_MANUAL_CONSENT_TEXT =
-  "The customer agreed in person to receive text updates from The Card Doc about this order (order confirmed, cards received, finished and shipped). Msg frequency varies, about 4 per order. Msg & data rates may apply. Reply STOP to cancel, HELP for help.";
+  "The customer agreed in person to receive text updates from The Card Doc about this order (order confirmed, cards received, each restoration step, finished and shipped). Msg frequency varies. Msg & data rates may apply. Reply STOP to cancel, HELP for help.";
 
 export type SmsConsentSource =
   | "restoration_checkout"

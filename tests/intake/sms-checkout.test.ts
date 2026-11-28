@@ -65,7 +65,7 @@ test("the box shows the consent word for word, first sentence leading, with both
     assert.ok(parts[0].lead);
   }
   const parts = consentTextParts(SMS_ORDER_CONSENT_TEXT);
-  assert.equal(parts[0].text, "Text me updates from The Card Doc about this order (order confirmed, cards received, finished and shipped).");
+  assert.equal(parts[0].text, "Text me updates from The Card Doc about this order (order confirmed, cards received, each restoration step, finished and shipped).");
   const links = parts.filter((p) => p.href).map((p) => [p.text, p.href]);
   assert.deepEqual(links, [["SMS Terms", "/sms-terms"], ["Privacy Policy", "/privacy"]]);
   assert.deepEqual(SMS_CONSENT_LINKS.map((l) => l.href), ["/sms-terms", "/privacy"]);
