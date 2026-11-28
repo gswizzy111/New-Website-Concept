@@ -211,7 +211,7 @@ function MessageItem({ m, orderLink }: { m: SmsMessageRow; orderLink: React.Reac
   return (
     <li className="py-3">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        <span className="font-semibold text-foreground">{smsKindLabel(m.kind)}</span>
+        <span className="font-semibold text-foreground">{smsKindLabel(m.kind, m.step)}</span>
         <span className="text-muted-foreground">to {formatPhone(m.to_phone)}</span>
         {orderLink}
         <span title={badge.hint} className={`text-xs font-bold px-2 py-0.5 rounded-full ${badge.cls}`}>{badge.label}</span>

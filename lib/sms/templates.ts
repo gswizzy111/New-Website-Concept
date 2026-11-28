@@ -6,6 +6,8 @@
  * sms-core.test.ts checks it. Every text says how to opt out.
  */
 
+import { STAGE_INFO } from "@/lib/restoration-stages";
+
 export type OrderSmsKind = "confirmed" | "received" | "completed" | "shipped";
 
 /** Where questions go (the same fallback as lib/resend.ts's reply-to). */
@@ -36,6 +38,19 @@ export function orderSmsText(
 }
 
 export const SMS_HELP_TEXT = `The Card Doc: order updates by text. Questions? Email ${smsContactEmail()}. Msg & data rates may apply. Reply STOP to opt out.`;
+
+/**
+ * A restoration step the order's cards just entered (lib/restoration-stages.ts
+ * STAGES), with the step's explanation word for word (the owner's wording in
+ * STAGE_INFO). The same text in every round. Null for a step that isn't one
+ * of the 8.
+ */
+export function progressSmsText(stage: string, v: { orderNumber: string }): string | null {
+  const info = Object.prototype.hasOwnProperty.call(STAGE_INFO, stage) ? STAGE_INFO[stage] : undefined;
+  if (!info) return null;
+  const order = gsm(String(v.orderNumber ?? "").trim());
+  return `The Card Doc: Update on order ${order}: ${gsm(info.explanation)} Reply STOP to opt out.`;
+}
 
 /** Right after someone joins the restoration waitlist with the text box ticked. */
 export const SMS_WAITLIST_CONFIRM_TEXT = "The Card Doc: You're on the restoration waitlist. We'll text you when spots open. Msg & data rates may apply. Reply HELP for help, STOP to cancel.";

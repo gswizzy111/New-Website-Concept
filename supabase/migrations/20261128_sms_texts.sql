@@ -1,8 +1,8 @@
 -- Text messages through Telnyx (lib/sms/*, docs/sms.md): order update texts
 -- for customers who ticked the box at checkout (order confirmed, cards
--- received, finished, shipped back), the restoration waitlist texts (signup
--- confirmation, "we're open"), STOP / START / HELP, delivery status and
--- customer replies.
+-- received, each restoration step, finished, shipped back), the restoration
+-- waitlist texts (signup confirmation, "we're open"), STOP / START / HELP,
+-- delivery status and customer replies.
 --
 -- 1. sms_consents     append-only: who agreed to texts, the exact wording
 --                     they saw (consent_text + consent_version), for which
@@ -14,8 +14,8 @@
 -- 3. sms_messages     outbox and log of every text: queued by the orders
 --                     trigger below (order texts) or written by the site
 --                     (replies, waitlist). Unique (order_id, kind) for the
---                     four order texts, so an order text is never queued or
---                     sent twice.
+--                     four order texts, and (order_id, step, round) for step
+--                     texts, so an order text is never queued or sent twice.
 -- 4. sms_inbound      texts customers send us (Telnyx webhook).
 -- 5. orders trigger   the order turning paid queues the 'confirmed' text;
 --                     status changes into received / completed /
@@ -30,6 +30,10 @@
 --                     one already paid gets 'confirmed'); a waitlist consent
 --                     queues the waitlist confirmation (one per phone per
 --                     24 hours).
+--    order_events trigger: the first time any card of an in-shop order
+--                     enters a restoration step in a round (a 'stage_update'
+--                     event, from either site) queues that step's text, in
+--                     whatever order the steps happen.
 -- 6. claim_sms_messages(p_limit): the send job (/api/cron/sms-send) takes
 --    due texts atomically (FOR UPDATE SKIP LOCKED): order texts, waitlist
 --    confirmations, and waitlist texts that were held for texting hours.
@@ -143,15 +147,24 @@ create table if not exists sms_messages (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
--- Kinds and the one-per-order rule are (re)made on every run, so a rerun
+-- Step texts ('progress'): the restoration step (lib/restoration-stages.ts
+-- STAGES), the card's round, and the order_events row that started it
+alter table sms_messages add column if not exists step text;
+alter table sms_messages add column if not exists round int;
+alter table sms_messages add column if not exists event_id uuid;
+-- Kinds and the one-per-order rules are (re)made on every run, so a rerun
 -- after a new kind updates them
 alter table sms_messages drop constraint if exists sms_messages_kind_check;
 alter table sms_messages add constraint sms_messages_kind_check check (kind in
-  ('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'));
+  ('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'));
 -- One of each order text per order, ever
 drop index if exists sms_messages_order_kind_key;
 create unique index if not exists sms_messages_order_kind_key on sms_messages (order_id, kind)
   where order_id is not null and kind in ('confirmed', 'received', 'completed', 'shipped');
+-- One text per step per round per order, whichever card got there first
+drop index if exists sms_messages_progress_key;
+create unique index if not exists sms_messages_progress_key on sms_messages (order_id, step, round)
+  where order_id is not null and kind = 'progress';
 create index if not exists sms_messages_due_idx on sms_messages (send_after) where status = 'queued';
 create index if not exists sms_messages_sending_idx on sms_messages (claimed_at) where status = 'sending';
 create index if not exists sms_messages_created_idx on sms_messages (created_at desc);
@@ -332,6 +345,80 @@ create trigger sms_consents_queue_text
   when (new.order_id is not null or new.source = 'waitlist')
   execute function public.queue_order_sms_on_consent();
 
+-- Step texts. Staff put cards at any step in any order (lib/intake/stages.ts,
+-- lib/intake/tracking/moves.ts and the old site's stage buttons all write
+-- 'stage_update' order_events: metadata { card_id, stage, round }, or only
+-- the old description "Stage: <stage> [card:<id>]", round 1). The first time
+-- any card of the order enters a step in a round queues that step's text:
+-- heat press then humidor is a heat press text then a humidor text; going
+-- back to heat press in the same round is no new text; skipped steps are
+-- never filled in. Only for one of the 8 steps, an order in the shop
+-- (received / in progress, not refunded) and with a text consent. The send
+-- job sends only the newest of an order's waiting step texts (no bursts)
+-- and re-checks everything. Any error only warns: a stage is always saved.
+create or replace function public.queue_progress_sms()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_stage text;
+  v_round int;
+  v_round_text text;
+  v_status text;
+  v_payment text;
+  v_phone text;
+begin
+  begin
+    if new.order_id is null then
+      return null;
+    end if;
+    v_stage := nullif(btrim(coalesce(new.metadata ->> 'stage', '')), '');
+    v_round_text := new.metadata ->> 'round';
+    if v_stage is null then
+      v_stage := (regexp_match(coalesce(new.description, ''), '^Stage: (.+?) \[card:(.+)\]$'))[1];
+      v_round_text := null;
+    end if;
+    if v_stage is null or v_stage not in ('Ready for Slab Crack', 'Humidor', 'Humidity Press', 'Book',
+                                          'Heat Press', 'Clamp Work', 'Book with Weights', 'Final Dry') then
+      return null;
+    end if;
+    v_round := case when v_round_text ~ '^[0-9]{1,4}$' then greatest(v_round_text::int, 1) else 1 end;
+
+    select o.status, o.payment_status into v_status, v_payment
+      from orders o
+     where o.id = new.order_id;
+    if v_status is null or v_status not in ('received', 'in_progress') or coalesce(v_payment, '') = 'refunded' then
+      return null;
+    end if;
+
+    select c.phone_e164 into v_phone
+      from sms_consents c
+     where c.order_id = new.order_id
+     order by c.created_at desc, c.id desc
+     limit 1;
+    if v_phone is null then
+      return null;
+    end if;
+
+    insert into sms_messages (order_id, kind, to_phone, step, round, event_id, created_by)
+    values (new.order_id, 'progress', v_phone, v_stage, v_round, new.id, 'stage_update')
+    on conflict do nothing;
+  exception when others then
+    raise warning 'queue_progress_sms: order % step text not queued: %', new.order_id, sqlerrm;
+  end;
+  return null;
+end $function$;
+revoke execute on function public.queue_progress_sms() from public, anon, authenticated;
+
+drop trigger if exists order_events_queue_progress_sms on public.order_events;
+create trigger order_events_queue_progress_sms
+  after insert on public.order_events
+  for each row
+  when (new.event_type = 'stage_update')
+  execute function public.queue_progress_sms();
+
 -- ── 6. The send job's claim ─────────────────────────────────────────────────
 -- Takes up to p_limit due texts (queued, send_after passed), oldest first,
 -- marks them 'sending' (claimed_at now, attempts + 1) and returns them. Two
@@ -355,7 +442,7 @@ begin
        from sms_messages q
       where q.status = 'queued'
         and q.send_after <= now()
-        and q.kind in ('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open')
+        and q.kind in ('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open')
       order by q.send_after, q.created_at
       limit greatest(1, least(coalesce(p_limit, 20), 100))
       for update skip locked

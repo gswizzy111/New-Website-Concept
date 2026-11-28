@@ -11,7 +11,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { formatPhone, maskPhone, toE164 } from "@/lib/sms/phone";
 import { smsConfigured, smsSetupStatus } from "@/lib/sms/config";
-import { gsm, isGsm7, orderSmsText, smsSegments, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT, SMS_WAITLIST_CONFIRM_TEXT, withStopLine } from "@/lib/sms/templates";
+import { gsm, isGsm7, orderSmsText, progressSmsText, smsSegments, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT, SMS_WAITLIST_CONFIRM_TEXT, withStopLine } from "@/lib/sms/templates";
+import { STAGES, STAGE_INFO } from "@/lib/restoration-stages";
 import { parseKeyword } from "@/lib/sms/opt-outs";
 import { insideWindow, nextSendTime, sendWindowForState } from "@/lib/sms/quiet-hours";
 import { parseTelnyxSendResponse, telnyxErrorText, type SendSmsResult } from "@/lib/sms/telnyx";
@@ -116,7 +117,10 @@ test("every text is plain GSM-7 and one segment with real values", () => {
     orderSmsText("shipped", { orderNumber: order, trackingUrl: usps }),
     orderSmsText("shipped", { orderNumber: order }),
     SMS_WAITLIST_CONFIRM_TEXT, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT,
+    // Every restoration step's text
+    ...STAGES.map((stage) => progressSmsText(stage, { orderNumber: order })!),
   ];
+  assert.equal(texts.filter((t) => t.includes("Update on order")).length, 8);
   for (const t of texts) {
     assert.ok(isGsm7(t), t);
     assert.ok(t.length <= 160, `${t.length}: ${t}`);
@@ -382,6 +386,8 @@ class MemStore implements OutboxStore {
   now = NOW;
   failOrderRead = false;
   notSetUp = false;
+  /** order_events ids that still exist (step texts) */
+  stageEvents = new Set<string>();
 
   async sweepStale(before: Date) {
     for (const r of this.rows) if (r.status === "sending" && Date.parse(String(r.claimed_at)) < before.getTime()) r.status = "unknown";
@@ -403,6 +409,13 @@ class MemStore implements OutboxStore {
   async otherKinds(orderId: string, exceptId: string) {
     return this.rows.filter((r) => r.order_id === orderId && r.id !== exceptId && ["queued", "sending", "sent", "delivered"].includes(r.status)).map((r) => r.kind);
   }
+  async newerProgress(orderId: string, row: Pick<OutboxRow, "id" | "created_at">) {
+    const at = Date.parse(row.created_at);
+    return this.rows.some((r) => r.order_id === orderId && r.kind === "progress" && r.id !== row.id
+      && ["queued", "sending", "sent", "delivered", "unknown"].includes(r.status)
+      && (Date.parse(r.created_at) > at || (Date.parse(r.created_at) === at && r.id > row.id)));
+  }
+  async stageEventExists(eventId: string) { return this.stageEvents.has(eventId); }
   async waitlistConsent(phone: string) { return this.waitlistPhones.has(phone); }
   async sentRecently(phone: string, kind: string, exceptId: string) {
     return this.rows.some((r) => r.id !== exceptId && r.to_phone === phone && r.kind === kind && ["sent", "delivered", "unknown"].includes(r.status));
@@ -606,6 +619,82 @@ test("runOutbox: paid order confirmation, then received", async () => {
   assert.equal(t.calls[1].text, orderSmsText("received", { orderNumber: "TCD-1042" }));
 });
 
+// ─── Restoration step texts ('progress') ─────────────────────────────────────
+
+test("progressSmsText: the step's explanation word for word, the same every round", () => {
+  assert.equal(progressSmsText("Heat Press", { orderNumber: "CD-12345" }),
+    `The Card Doc: Update on order CD-12345: ${STAGE_INFO["Heat Press"].explanation} Reply STOP to opt out.`);
+  assert.equal(progressSmsText("Ready for Slab Crack", { orderNumber: "CD-12345" }),
+    "The Card Doc: Update on order CD-12345: We're carefully removing your card from its graded slab. Reply STOP to opt out.");
+  assert.equal(progressSmsText("Book", { orderNumber: "CD-12345" }), "The Card Doc: Update on order CD-12345: Your card is drying. Reply STOP to opt out.");
+  for (const stage of STAGES) {
+    const t = progressSmsText(stage, { orderNumber: "CD-12345" })!;
+    assert.ok(t.includes(STAGE_INFO[stage].explanation), stage);
+    assert.ok(!/round/i.test(t), "no round prefix");
+  }
+  assert.equal(progressSmsText("Polish", { orderNumber: "CD-1" }), null);
+  assert.equal(progressSmsText("constructor", { orderNumber: "CD-1" }), null);
+});
+
+const step = (o: Partial<OutboxRow> = {}) => row({ kind: "progress", step: "Heat Press", round: 1, event_id: "ev-1", ...o });
+
+test("decideOrderText: step texts", () => {
+  const inShop = order({ status: "in_progress" });
+  const d = (o: Partial<Parameters<typeof decideOrderText>[0]> = {}) => decide({ row: step(), order: inShop, ...o });
+  assert.deepEqual(d(), { action: "send", to: "+12015551234", text: progressSmsText("Heat Press", { orderNumber: "TCD-1042" })! });
+  assert.equal(d({ order: order({ status: "received" }) }).action, "send");
+  // Round 2: the same text
+  assert.deepEqual(d({ row: step({ round: 2 }) }), d());
+  // The order left the shop (finished, shipped ...): out of date
+  for (const status of ["completed", "shipped_back", "delivered"]) assert.deepEqual(d({ order: order({ status }) }), { action: "skip", reason: "superseded" }, status);
+  assert.deepEqual(d({ order: order({ status: "awaiting_cards" }) }), { action: "skip", reason: "status_changed" });
+  assert.deepEqual(d({ order: order({ status: "cancelled" }) }), { action: "skip", reason: "order_cancelled" });
+  assert.deepEqual(d({ order: order({ status: "in_progress", payment_status: "refunded" }) }), { action: "skip", reason: "order_refunded" });
+  // A newer step text is waiting or went: only the newest goes
+  assert.deepEqual(d({ newerProgress: true }), { action: "skip", reason: "superseded" });
+  // Its stage event was taken back
+  assert.deepEqual(d({ stageEventGone: true }), { action: "skip", reason: "step_removed" });
+  assert.deepEqual(d({ row: step({ step: "Polish" }) }), { action: "skip", reason: "no_text" });
+  assert.deepEqual(d({ optedOut: true }), { action: "skip", reason: "opted_out" });
+  assert.deepEqual(d({ consentPhone: null }), { action: "skip", reason: "no_consent" });
+  assert.deepEqual(d({ row: step({ created_at: "2026-11-27T16:00:00Z" }) }), { action: "expire" });
+  // Quiet hours: 21:00 ET waits for 9:00
+  assert.deepEqual(d({ now: new Date("2026-11-29T02:00:00Z"), row: step({ created_at: "2026-11-29T01:30:00Z" }) }), { action: "hold", sendAfter: new Date("2026-11-29T14:00:00Z") });
+});
+
+test("runOutbox: step texts held overnight go one at a time: only the newest", async () => {
+  const store = new MemStore();
+  store.orders.set("o1", order({ id: "o1", status: "in_progress" }));
+  store.consents.set("o1", "+12015551234");
+  // Heat press, then humidor, then clamp work after 20:00, all waiting for the morning
+  store.add({ id: "p1", order_id: "o1", kind: "progress", step: "Heat Press", round: 1, event_id: "e1", created_at: "2026-11-28T01:10:00Z" });
+  store.add({ id: "p2", order_id: "o1", kind: "progress", step: "Humidor", round: 1, event_id: "e2", created_at: "2026-11-28T01:20:00Z" });
+  store.add({ id: "p3", order_id: "o1", kind: "progress", step: "Clamp Work", round: 1, event_id: "e3", created_at: "2026-11-28T01:30:00Z" });
+  for (const e of ["e1", "e2", "e3"]) store.stageEvents.add(e);
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 1, held: 0, skipped: 2, failed: 0, expired: 0 });
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: progressSmsText("Clamp Work", { orderNumber: "TCD-1042" }) }]);
+  assert.deepEqual(store.rows.map((r) => r.skip_reason ?? r.status), ["superseded", "superseded", "sent"]);
+
+  // Later that day a new step goes on its own
+  store.add({ id: "p4", order_id: "o1", kind: "progress", step: "Heat Press", round: 2, event_id: "e4", created_at: "2026-11-28T16:59:00Z" });
+  store.stageEvents.add("e4");
+  assert.equal((await runOutbox({ store, send: t.send, now: () => NOW })).sent, 1);
+  assert.equal(t.calls[1].text, progressSmsText("Heat Press", { orderNumber: "TCD-1042" }));
+});
+
+test("runOutbox: a step text whose stage event was taken back isn't sent", async () => {
+  const store = new MemStore();
+  store.orders.set("o1", order({ id: "o1", status: "in_progress" }));
+  store.consents.set("o1", "+12015551234");
+  store.add({ id: "p1", order_id: "o1", kind: "progress", step: "Humidor", round: 1, event_id: "gone" });
+  const t = fakeTelnyx();
+  assert.deepEqual(await runOutbox({ store, send: t.send, now: () => NOW }), { sent: 0, held: 0, skipped: 1, failed: 0, expired: 0 });
+  assert.equal(store.rows[0].skip_reason, "step_removed");
+  assert.equal(t.calls.length, 0);
+});
+
 // ─── One-off texts ───────────────────────────────────────────────────────────
 
 class MemOneOff implements OneOffStore {
@@ -781,14 +870,15 @@ test("migration: RLS on every table, search_path on every function, triggers tha
     assert.match(sql, new RegExp(`alter table ${t} enable row level security;`), t);
   }
   const functions = sql.match(/create or replace function[\s\S]*?\$function\$;/g) ?? [];
-  assert.equal(functions.length, 6);
+  assert.equal(functions.length, 7);
   for (const f of functions) assert.match(f, /set search_path to 'public'/, f.slice(0, 80));
-  for (const name of ["queue_order_sms", "queue_order_sms_on_consent"]) {
+  for (const name of ["queue_order_sms", "queue_order_sms_on_consent", "queue_progress_sms"]) {
     const f = functions.find((x) => x.includes(`function public.${name}()`))!;
     assert.match(f, /exception when others then\s+raise warning/, name);
     assert.match(f, /on conflict do nothing/, name);
     assert.match(f, /'refunded'/, name);
-    assert.match(f, /'cancelled'/, name);
+    // Cancelled orders: refused by name, or (step texts) only received / in progress pass
+    assert.match(f, name === "queue_progress_sms" ? /not in \('received', 'in_progress'\)/ : /'cancelled'/, name);
     assert.match(f, /security definer/, name);
   }
   // The orders trigger: paid, and exactly the received / completed / shipped back statuses
@@ -796,10 +886,90 @@ test("migration: RLS on every table, search_path on every function, triggers tha
   assert.match(sql, /\(new\.status in \('received', 'completed', 'shipped_back'\) and new\.status is distinct from old\.status\)/);
   assert.match(sql, /\(new\.payment_status = 'paid' and new\.payment_status is distinct from old\.payment_status\)/);
   // Every kind the code sends is allowed, claimed, and the order ones are one per order
-  assert.match(sql, /check \(kind in\s+\('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'\)\)/);
+  assert.match(sql, /check \(kind in\s+\('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'\)\)/);
+  assert.match(sql, /on sms_messages \(order_id, step, round\)\s+where order_id is not null and kind = 'progress'/);
   assert.match(sql, /where order_id is not null and kind in \('confirmed', 'received', 'completed', 'shipped'\)/);
-  assert.match(sql, /and q\.kind in \('confirmed', 'received', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open'\)/);
+  assert.match(sql, /and q\.kind in \('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open'\)/);
+  // The step list in the trigger is exactly STAGES
+  const stepList = /v_stage not in \(([^)]*)\)/.exec(sql)?.[1] ?? "";
+  assert.deepEqual([...stepList.matchAll(/'([^']+)'/g)].map((m) => m[1]), [...STAGES]);
   assert.match(sql, /for update skip locked/);
   assert.doesNotMatch(sql, /create table (?!if not exists)/);
   assert.doesNotMatch(sql, /create (unique )?index (?!if not exists)/);
+});
+
+// ─── The migration's triggers on a real Postgres (PGlite, when installed) ────
+
+type PgLite = { exec(sql: string): Promise<unknown>; query<T>(sql: string, params?: unknown[]): Promise<{ rows: T[] }> };
+const pglite = await import("@electric-sql/pglite" as string).catch(() => null) as { PGlite: new () => PgLite } | null;
+
+test("triggers: a step text the first time a card enters each step, in whatever order", { skip: pglite ? false : "PGlite isn't installed" }, async () => {
+  const db = new pglite!.PGlite();
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role;
+    create table orders (id uuid primary key default gen_random_uuid(), order_number text, status text not null default 'awaiting_payment', payment_status text, tracking_number text, ship_from_address jsonb);
+    create table order_events (id uuid primary key default gen_random_uuid(), order_id uuid references orders(id) on delete cascade, event_type text not null, description text, is_customer_visible boolean, metadata jsonb, created_at timestamptz default now());
+  `);
+  const migration = readFileSync(path.join(process.cwd(), "supabase/migrations/20261128_sms_texts.sql"), "utf8");
+  await db.exec(migration);
+  await db.exec(migration); // rerunnable
+
+  const ids = { a: "00000000-0000-0000-0000-00000000000a", b: "00000000-0000-0000-0000-00000000000b", c: "00000000-0000-0000-0000-00000000000c",
+    d: "00000000-0000-0000-0000-00000000000d", e: "00000000-0000-0000-0000-00000000000e" };
+  await db.exec(`
+    insert into orders (id, order_number, status, payment_status) values
+      ('${ids.a}', 'CD-1', 'in_progress', 'paid'),   -- consent, in the shop
+      ('${ids.b}', 'CD-2', 'received', 'paid'),      -- no consent
+      ('${ids.c}', 'CD-3', 'completed', 'paid'),     -- consent, finished
+      ('${ids.d}', 'CD-4', 'in_progress', 'refunded'),
+      ('${ids.e}', 'CD-5', 'awaiting_cards', 'paid');
+    insert into sms_consents (phone_e164, order_id, source, consent_text, consent_version) values
+      ('+12015551231', '${ids.a}', 'restoration_checkout', 'x', 'v'),
+      ('+12015551233', '${ids.c}', 'restoration_checkout', 'x', 'v'),
+      ('+12015551234', '${ids.d}', 'restoration_checkout', 'x', 'v'),
+      ('+12015551235', '${ids.e}', 'restoration_checkout', 'x', 'v');
+  `);
+  const stageEvent = (order: string, card: string, stage: string, round: number | null = 1) =>
+    db.query("insert into order_events (order_id, event_type, description, metadata) values ($1, 'stage_update', $2, $3)",
+      [order, `Stage: ${stage} [card:${card}]`, round === null ? null : JSON.stringify({ card_id: card, stage, round, by: "test" })]);
+  const progress = async (order: string) => (await db.query<{ step: string; round: number; event_id: string | null; to_phone: string }>(
+    "select step, round, event_id, to_phone from sms_messages where order_id = $1 and kind = 'progress' order by created_at, step", [order])).rows;
+
+  // Heat press, then humidor, then heat press again (another card): two texts, in that order
+  await stageEvent(ids.a, "c1", "Heat Press");
+  await stageEvent(ids.a, "c1", "Humidor");
+  await stageEvent(ids.a, "c2", "Heat Press");
+  assert.deepEqual((await progress(ids.a)).map((r) => [r.step, r.round]), [["Heat Press", 1], ["Humidor", 1]]);
+  // A new round: the step texts again
+  await stageEvent(ids.a, "c1", "Heat Press", 2);
+  // The old description-only event (round 1); an unknown step; another event type
+  await stageEvent(ids.a, "c3", "Clamp Work", null);
+  await stageEvent(ids.a, "c3", "Polish");
+  await db.query("insert into order_events (order_id, event_type, description) values ($1, 'status_updated', 'Status updated to: In Progress')", [ids.a]);
+  // Two cards moved into one step at once: one text
+  await db.query(`insert into order_events (order_id, event_type, description, metadata) values
+    ($1, 'stage_update', 'Stage: Final Dry [card:c1]', '{"card_id":"c1","stage":"Final Dry","round":2}'),
+    ($1, 'stage_update', 'Stage: Final Dry [card:c2]', '{"card_id":"c2","stage":"Final Dry","round":2}')`, [ids.a]);
+  const rows = await progress(ids.a);
+  assert.deepEqual(rows.map((r) => [r.step, r.round]), [["Heat Press", 1], ["Humidor", 1], ["Heat Press", 2], ["Clamp Work", 1], ["Final Dry", 2]]);
+  assert.ok(rows.every((r) => r.to_phone === "+12015551231" && r.event_id), "the consent's phone and the stage event");
+  // No skipped step is filled in: nothing for steps nobody entered
+  assert.ok(!rows.some((r) => r.step === "Ready for Slab Crack" || r.step === "Humidity Press"));
+
+  // Never: no consent, finished, refunded, cards not in yet
+  for (const o of [ids.b, ids.c, ids.d, ids.e]) {
+    await stageEvent(o, "x1", "Humidor");
+    assert.deepEqual(await progress(o), [], o);
+  }
+
+  // A broken outbox never stops a stage from being saved
+  await db.exec("alter table sms_messages rename to sms_messages_x");
+  await stageEvent(ids.a, "c9", "Book");
+  await db.exec("alter table sms_messages_x rename to sms_messages");
+  const saved = await db.query<{ n: number }>("select count(*)::int n from order_events where description = 'Stage: Book [card:c9]'");
+  assert.equal(saved.rows[0].n, 1);
+
+  // The send job claims them
+  const claimed = await db.query<{ kind: string }>("select kind from claim_sms_messages(50)");
+  assert.equal(claimed.rows.filter((r) => r.kind === "progress").length, 5);
 });

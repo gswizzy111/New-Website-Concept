@@ -4,11 +4,13 @@
  * text wording. No database, no network: tested in tests/intake/sms-admin.test.ts.
  */
 import { gsm, smsSegments } from "@/lib/sms/templates";
+import { STAGE_INFO } from "@/lib/restoration-stages";
 import type { SmsMessageKind, SmsMessageStatus } from "@/lib/sms/messages";
 
 export const SMS_KIND_LABELS: Record<SmsMessageKind, string> = {
   confirmed: "Order confirmed",
   received: "Cards received",
+  progress: "Restoration step",
   completed: "Cards finished",
   shipped: "Shipped back",
   waitlist_confirm: "Waitlist: signed up",
@@ -16,7 +18,9 @@ export const SMS_KIND_LABELS: Record<SmsMessageKind, string> = {
   reply: "Reply from the shop",
 };
 
-export function smsKindLabel(kind: string): string {
+/** "Cards received"; a step text names its step ("Step: Heat press"). */
+export function smsKindLabel(kind: string, step?: string | null): string {
+  if (kind === "progress" && step) return `Step: ${STAGE_INFO[step]?.name ?? step}`;
   return SMS_KIND_LABELS[kind as SmsMessageKind] ?? kind;
 }
 

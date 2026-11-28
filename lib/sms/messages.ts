@@ -9,7 +9,7 @@ import { isMissingTable } from "@/lib/sms/db";
  * Phones are E.164 ("+12015551234"): show them with formatPhone().
  */
 
-export type SmsMessageKind = "confirmed" | "received" | "completed" | "shipped" | "waitlist_confirm" | "waitlist_open" | "reply";
+export type SmsMessageKind = "confirmed" | "received" | "progress" | "completed" | "shipped" | "waitlist_confirm" | "waitlist_open" | "reply";
 export type SmsMessageStatus = "queued" | "sending" | "sent" | "delivered" | "failed" | "unknown" | "skipped" | "expired";
 
 export type SmsMessageRow = {
@@ -30,6 +30,10 @@ export type SmsMessageRow = {
   created_by: string | null;
   created_at: string;
   updated_at: string | null;
+  /** Step texts ('progress'): the restoration step, the card's round and the stage event. */
+  step?: string | null;
+  round?: number | null;
+  event_id?: string | null;
 };
 
 export type SmsInboundRow = {
@@ -68,6 +72,7 @@ export const SMS_SKIP_REASON_LABELS: Record<string, string> = {
   opted_out: "Opted out (STOP)",
   already_sent: "Already sent in the last 24 hours",
   not_paid: "The order isn't paid",
+  step_removed: "The step was taken back",
   no_text: "No text to send",
   older_than_24h: "Over 24 hours old, so not sent",
 };

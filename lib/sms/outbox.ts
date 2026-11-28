@@ -5,15 +5,16 @@ import { isMissingTable } from "@/lib/sms/db";
 import { toE164, maskPhone } from "@/lib/sms/phone";
 import { nextSendTime, sendWindowForState, UNKNOWN_STATE_WINDOW, type SendWindow } from "@/lib/sms/quiet-hours";
 import { sendSms, TELNYX_OPTED_OUT_CODE, type SendSmsResult } from "@/lib/sms/telnyx";
-import { gsm, orderSmsText, SMS_WAITLIST_CONFIRM_TEXT, type OrderSmsKind } from "@/lib/sms/templates";
+import { gsm, orderSmsText, progressSmsText, SMS_WAITLIST_CONFIRM_TEXT, type OrderSmsKind } from "@/lib/sms/templates";
 import { trackingLink } from "@/lib/tracking-carrier";
 import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
 
 /**
  * The send side of texts (docs/sms.md).
  *
- * Order texts (confirmed, received, completed, shipped) and waitlist
- * confirmations are queued in sms_messages by the database triggers
+ * Order texts (confirmed, received, each restoration step, completed,
+ * shipped) and waitlist confirmations are queued in sms_messages by the
+ * database triggers
  * (migration 20261128_sms_texts.sql) and sent by processSmsOutbox(), which
  * the scheduled job /api/cron/sms-send runs every 5 minutes. Before each
  * order text goes out it checks, at that moment: the order still exists and
@@ -22,7 +23,10 @@ import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
  * latest consent's), the phone is a US/Canada number and hasn't opted out,
  * no later text for the order makes this one pointless, the text is under
  * 24 hours old, and it's 9:00-20:00 for the customer (else it waits for the
- * next opening). A waitlist confirmation needs a waitlist consent, no
+ * next opening). A step text ('progress') also needs the order still in the
+ * shop and its stage event still there, and only the newest of an order's
+ * waiting step texts goes (the older ones are 'superseded'), so a customer
+ * never gets a burst of steps. A waitlist confirmation needs a waitlist consent, no
  * opt-out and none sent to that phone in the last 24 hours; with no state
  * to go by it goes 12:00-20:00 Eastern, like every text without a state.
  *
@@ -75,7 +79,8 @@ export type SkipReason =
   | "superseded"
   | "already_sent"
   | "no_text"
-  | "not_paid";
+  | "not_paid"
+  | "step_removed";
 
 export type OutboxRow = {
   id: string;
@@ -84,6 +89,10 @@ export type OutboxRow = {
   to_phone: string;
   /** Waitlist texts carry their text from the start; order texts get it when sent. */
   body?: string | null;
+  /** Step texts: the restoration step, the card's round and the stage event that started it. */
+  step?: string | null;
+  round?: number | null;
+  event_id?: string | null;
   attempts: number;
   created_at: string;
 };
@@ -100,18 +109,21 @@ export type OutboxOrder = {
   ship_from_address: unknown;
 };
 
-const ORDER_KINDS: ReadonlySet<string> = new Set(["confirmed", "received", "completed", "shipped"]);
+const ORDER_KINDS: ReadonlySet<string> = new Set(["confirmed", "received", "progress", "completed", "shipped"]);
+type OrderTextKind = OrderSmsKind | "progress";
 /** Texts that aren't about an order: sent on the phone's waitlist consent. */
 export const WAITLIST_KINDS: ReadonlySet<string> = new Set(["waitlist_confirm", "waitlist_open"]);
 const STATUS_RANK: Record<string, number> = {
   awaiting_payment: 0, awaiting_cards: 1, received: 2, in_progress: 3, completed: 4, shipped_back: 5, delivered: 6,
 };
 /** The order statuses each text fits: below, the status went back; above, the text is out of date. */
-const KIND_RANKS: Record<OrderSmsKind, [number, number]> = { confirmed: [0, 1], received: [2, 3], completed: [4, 4], shipped: [5, 5] };
+const KIND_RANKS: Record<OrderTextKind, [number, number]> = { confirmed: [0, 1], received: [2, 3], progress: [2, 3], completed: [4, 4], shipped: [5, 5] };
 /** Texts that make an earlier one pointless when both are waiting. */
-const LATER_KINDS: Record<OrderSmsKind, OrderSmsKind[]> = {
+const LATER_KINDS: Record<OrderTextKind, OrderTextKind[]> = {
   confirmed: ["received", "completed", "shipped"],
   received: ["completed", "shipped"],
+  // Step texts give way to a newer step text (newerProgress) and need the order in the shop
+  progress: ["completed", "shipped"],
   completed: ["shipped"],
   shipped: [],
 };
@@ -149,10 +161,14 @@ export function decideOrderText(i: {
   optedOut: boolean;
   /** Kinds of this order's other texts that are waiting or went out. */
   otherKinds: string[];
+  /** Step texts: a newer step text for the order is waiting or went out. */
+  newerProgress?: boolean;
+  /** Step texts: the stage event that started it was removed. */
+  stageEventGone?: boolean;
   now: Date;
 }): OrderTextDecision {
   const { row, order, now } = i;
-  const kind = row.kind as OrderSmsKind;
+  const kind = row.kind as OrderTextKind;
   if (!ORDER_KINDS.has(kind) || !order) return { action: "skip", reason: "order_missing" };
   if (order.status === "cancelled") return { action: "skip", reason: "order_cancelled" };
   if (order.payment_status === "refunded") return { action: "skip", reason: "order_refunded" };
@@ -165,14 +181,21 @@ export function decideOrderText(i: {
   if (!to) return { action: "skip", reason: "not_us_number" };
   if (i.optedOut) return { action: "skip", reason: "opted_out" };
   if (LATER_KINDS[kind].some((k) => i.otherKinds.includes(k))) return { action: "skip", reason: "superseded" };
+  if (kind === "progress") {
+    if (i.newerProgress) return { action: "skip", reason: "superseded" };
+    if (i.stageEventGone) return { action: "skip", reason: "step_removed" };
+  }
   const created = Date.parse(row.created_at);
   if (!Number.isFinite(created) || now.getTime() - created > ORDER_TEXT_MAX_AGE_MS) return { action: "expire" };
   const next = nextSendTime(now, sendWindowForState(orderState(order)));
   if (next) return { action: "hold", sendAfter: next };
-  const text = orderSmsText(kind, {
-    orderNumber: order.order_number ?? "",
-    trackingUrl: kind === "shipped" ? orderTrackingUrl(order) : null,
-  });
+  const text = kind === "progress"
+    ? progressSmsText(row.step ?? "", { orderNumber: order.order_number ?? "" })
+    : orderSmsText(kind, {
+      orderNumber: order.order_number ?? "",
+      trackingUrl: kind === "shipped" ? orderTrackingUrl(order) : null,
+    });
+  if (!text) return { action: "skip", reason: "no_text" };
   return { action: "send", to, text };
 }
 
@@ -255,6 +278,10 @@ export interface OutboxStore {
   optedOut(phone: string): Promise<boolean>;
   /** Kinds of the order's other texts that are queued, sending, sent or delivered. */
   otherKinds(orderId: string, exceptId: string): Promise<string[]>;
+  /** A step text for the order newer than this one is waiting or went (or may have gone) out. */
+  newerProgress(orderId: string, row: Pick<OutboxRow, "id" | "created_at">): Promise<boolean>;
+  /** The stage event (order_events row) still exists. */
+  stageEventExists(eventId: string): Promise<boolean>;
   /** The phone has a waitlist text consent. */
   waitlistConsent(phone: string): Promise<boolean>;
   /** Another row of this kind went (or may have gone) to the phone in the last 24 hours, whatever its text. */
@@ -320,7 +347,10 @@ export async function runOutbox(deps: {
           const phone = toE164(consentPhone);
           const optedOut = phone ? await store.optedOut(phone) : false;
           const otherKinds = row.order_id ? await store.otherKinds(row.order_id, row.id) : [];
-          d = decideOrderText({ row, order, consentPhone, optedOut, otherKinds, now: now() });
+          const progress = row.kind === "progress" && !!row.order_id;
+          const newerProgress = progress ? await store.newerProgress(row.order_id!, row) : false;
+          const stageEventGone = progress && row.event_id ? !(await store.stageEventExists(row.event_id)) : false;
+          d = decideOrderText({ row, order, consentPhone, optedOut, otherKinds, newerProgress, stageEventGone, now: now() });
         }
 
         if (d.action === "skip") {
@@ -429,6 +459,29 @@ export function supabaseOutboxStore(db: Db = createAdminClient()): OutboxStore {
         .in("status", ["queued", "sending", "sent", "delivered"]);
       check(error, "order texts");
       return (data ?? []).map((r) => String(r.kind));
+    },
+    async newerProgress(orderId, row) {
+      // Newer: created later, or at the same moment with a larger id (a bulk move)
+      const { data, error } = await db
+        .from("sms_messages")
+        .select("id, created_at")
+        .eq("order_id", orderId)
+        .eq("kind", "progress")
+        .neq("id", row.id)
+        .gte("created_at", row.created_at)
+        .in("status", ["queued", "sending", "sent", "delivered", "unknown"])
+        .limit(50);
+      check(error, "step texts");
+      const at = Date.parse(row.created_at);
+      return (data ?? []).some((r) => {
+        const t = Date.parse(String(r.created_at));
+        return t > at || (t === at && String(r.id) > row.id);
+      });
+    },
+    async stageEventExists(eventId) {
+      const { data, error } = await db.from("order_events").select("id").eq("id", eventId).limit(1);
+      check(error, "stage event");
+      return (data?.length ?? 0) > 0;
     },
     async waitlistConsent(phone) {
       const { data, error } = await db.from("sms_consents").select("id").eq("phone_e164", phone).eq("source", "waitlist").limit(1);

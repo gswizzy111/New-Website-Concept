@@ -4,8 +4,8 @@ The site texts customers through Telnyx's Messaging API on a 10DLC number:
 
 1. **Order updates**, for customers who ticked the text box at checkout (or
    told the shop yes at a manual order): order confirmed (the opt-in
-   confirmation carriers expect), cards received, cards finished, shipped
-   back (with the tracking link). About 4 texts per order.
+   confirmation carriers expect), cards received, each restoration step
+   the cards go into, cards finished, shipped back (with the tracking link).
 2. **The restoration waitlist texts**, only to people who ticked the text
    box when they joined the waitlist: a signup confirmation right away, and
    the "we're open" text when spots open.
@@ -69,8 +69,8 @@ never sends and never writes.
    checks at that moment:
    - the order still exists, isn't cancelled or refunded (a `confirmed`
      text also needs it paid: `not_paid`), and its status still fits the
-     text (`confirmed` while awaiting payment or cards, `received` while
-     received or in progress, `completed` while completed, `shipped` while
+     text (`confirmed` while awaiting payment or cards, `received` and
+     step texts while received or in progress, `completed` while completed, `shipped` while
      shipped back; further along the text is out of date: `superseded`; if
      it went back: `status_changed`),
    - the order has a consent, the phone is a US/Canada number and hasn't
@@ -97,6 +97,37 @@ never sends and never writes.
 
    No Idempotency-Key is sent: nothing is ever resent after an unclear
    answer, and a reused key could replay an old refusal.
+
+### Restoration step texts (`progress`)
+
+The owner's rule: one text per step as it happens, in whatever order staff
+work ("if I go to heat press then humidor, just go one at a time"), never a
+list of steps.
+
+- Steps are the 8 `STAGES` in `lib/restoration-stages.ts`, saved as
+  `order_events` rows with `event_type` 'stage_update' (metadata
+  `{ card_id, stage, round }`, or only the old description
+  "Stage: <stage> [card:<id>]", round 1). Both sites write them.
+- The `order_events` insert trigger `order_events_queue_progress_sms`
+  queues a `progress` text (`step`, `round`, `event_id` = the stage event)
+  the **first** time any card of the order enters a step in a round:
+  heat press, then humidor, then heat press again (another card, same
+  round) is two texts, heat press then humidor. A new round texts its steps
+  again. Skipped steps are never filled in. One per (order, step, round)
+  (unique index). Only for an order in the shop (`received` /
+  `in_progress`, not refunded) with an order consent. Any error only warns:
+  a stage is always saved.
+- Unlike the step emails (`stepEmailsCustomer`, forward only), texts follow
+  the real order of moves.
+- Text: "The Card Doc: Update on order {order}: {STAGE_INFO[stage].explanation}
+  Reply STOP to opt out." The explanation is the owner's wording, word for
+  word, and the text is the same in every round. Each one is one segment.
+- At send time, besides the usual checks (consent, opt-out, 24-hour expiry,
+  quiet hours): only the **newest** of an order's waiting step texts goes
+  out, and the older ones are skipped as `superseded`, so a step text held
+  overnight never arrives in a burst. It's also skipped when the order has
+  left the shop (finished, shipped: `superseded`; gone back: `status_changed`),
+  is cancelled or refunded, or its stage event was removed (`step_removed`).
 
 ### Waitlist texts
 
@@ -178,20 +209,22 @@ All server-side only: RLS on, no policies. Rerunnable migration.
 - **`sms_opt_events`** (append-only): `phone_e164`, `event` (`opt_out` /
   `opt_in`), `keyword`, `source` (`keyword`, `carrier`, `admin`), `created_at`.
 - **`sms_messages`** (outbox and log): `order_id`, `kind` (`confirmed`,
-  `received`, `completed`, `shipped`, `waitlist_confirm`, `waitlist_open`,
-  `reply`), `to_phone`, `body` (the exact text), `status`, `skip_reason`,
-  `send_after`, `claimed_at`,
-  `sent_at`, `delivered_at`, `attempts`, `telnyx_message_id` (unique),
-  `error`, `created_by` (`status_change`, `consent`, or the admin's name).
+  `received`, `progress`, `completed`, `shipped`, `waitlist_confirm`,
+  `waitlist_open`, `reply`), `to_phone`, `body` (the exact text), `status`,
+  `skip_reason`, `send_after`, `claimed_at`, `sent_at`, `delivered_at`,
+  `attempts`, `telnyx_message_id` (unique), `error`, `created_by`
+  (`status_change`, `consent`, `stage_update`, or the admin's name), and for
+  step texts `step`, `round` and `event_id` (the `order_events` row).
 - **`sms_inbound`**: texts customers send us: `from_phone`, `to_phone`,
   `body`, `telnyx_message_id` (unique), `keyword`, `order_id` (best match),
   `forwarded_at`, `handled_at`.
 
 Functions: `sms_opted_out(text)`, `claim_sms_messages(int)` (service role
 only), the trigger functions `queue_order_sms()`,
-`queue_order_sms_on_consent()`, `sms_append_only()`, `sms_messages_touch()`.
-Triggers: `orders_queue_sms` (orders: status, payment_status),
-`sms_consents_queue_text` (consent insert), `sms_consents_append_only`,
+`queue_order_sms_on_consent()`, `queue_progress_sms()`, `sms_append_only()`,
+`sms_messages_touch()`. Triggers: `orders_queue_sms` (orders: status,
+payment_status), `sms_consents_queue_text` (consent insert),
+`order_events_queue_progress_sms` (stage events), `sms_consents_append_only`,
 `sms_opt_events_append_only`, `sms_messages_updated_at`.
 
 ### Statuses (`sms_messages.status`)
@@ -204,7 +237,7 @@ Triggers: `orders_queue_sms` (orders: status, payment_status),
 | `delivered` | Delivered | The carrier confirmed delivery. |
 | `failed` | Failed | Telnyx refused it or the carrier couldn't deliver it (`error` says why). |
 | `unknown` | Unconfirmed | No clear answer from Telnyx: may have gone out; never retried. |
-| `skipped` | Not sent | `skip_reason`: `no_consent`, `opted_out`, `not_us_number`, `order_missing`, `order_cancelled`, `order_refunded`, `not_paid`, `status_changed`, `superseded`, `already_sent`, `no_text`. |
+| `skipped` | Not sent | `skip_reason`: `no_consent`, `opted_out`, `not_us_number`, `order_missing`, `order_cancelled`, `order_refunded`, `not_paid`, `status_changed`, `superseded`, `step_removed`, `already_sent`, `no_text`. |
 | `expired` | Expired | Over 24 hours old when it would have gone out (`older_than_24h`). |
 
 ## The texts
@@ -214,6 +247,7 @@ segment (`lib/sms/templates.ts`):
 
 - confirmed: "The Card Doc: Thanks for order {order}! We'll text when your cards arrive, are done and ship. Msg & data rates may apply. Reply HELP for help, STOP to cancel."
 - received: "The Card Doc: We received your cards for order {order}. We'll text you when they're done. Reply STOP to opt out."
+- each step: "The Card Doc: Update on order {order}: {the step's explanation from STAGE_INFO} Reply STOP to opt out." (for example "The Card Doc: Update on order CD-12345: A careful heat press pass to finish flattening and surface work. Reply STOP to opt out.")
 - completed: "The Card Doc: Your cards for order {order} are done! We'll text you tracking when they ship. Reply STOP to opt out."
 - shipped: "The Card Doc: Order {order} shipped! Track it: {url} Reply STOP to opt out." (no tracking: "The Card Doc: Order {order} shipped and is on its way back to you. Reply STOP to opt out.")
 - waitlist signup: "The Card Doc: You're on the restoration waitlist. We'll text you when spots open. Msg & data rates may apply. Reply HELP for help, STOP to cancel."

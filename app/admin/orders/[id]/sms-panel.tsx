@@ -98,7 +98,7 @@ async function SmsPanelBody({ orderId }: { orderId: string }) {
             return (
               <li key={m.id} className="text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-foreground">{smsKindLabel(m.kind)}</span>
+                  <span className="font-semibold text-foreground">{smsKindLabel(m.kind, m.step)}</span>
                   <span title={badge.hint} className={`shrink-0 font-bold px-2 py-0.5 rounded-full ${badge.cls}`}>{badge.label}</span>
                 </div>
                 <p className="text-muted-foreground mt-0.5">
