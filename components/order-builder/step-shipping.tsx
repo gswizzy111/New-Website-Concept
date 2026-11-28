@@ -8,6 +8,7 @@ import type { CustomerInfo, ShippingRate } from "@/lib/types";
 import { Need, Req } from "@/components/checkout/required";
 import { CHOICE, CHOICE_FOCUS, CHOICE_ON, FORM_PANEL, MINI_LABEL, STEP_TITLE, radioMark } from "@/components/checkout/form-styles";
 import { cn } from "@/lib/utils";
+import { shippingCharge } from "@/lib/return-shipping";
 
 // A shipping-method card: a wrapper whose header is the button, with the rate
 // buttons as its siblings (a button can't hold other buttons).
@@ -25,6 +26,10 @@ interface StepShippingProps {
   onRateChange: (rate: ShippingRate | null) => void;
   /** The customer pressed Continue with something missing: outline it in red */
   showMissing?: boolean;
+  /** Packages coming back: one per tier on the order (lib/return-shipping.ts) */
+  returnShipments?: number;
+  /** Those packages, "Gold bag, Silver bag" */
+  returnBags?: string;
 }
 
 export function StepShipping({
@@ -34,6 +39,8 @@ export function StepShipping({
   onMethodChange,
   onRateChange,
   showMissing = false,
+  returnShipments = 1,
+  returnBags = "",
 }: StepShippingProps) {
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [loadingRates, setLoadingRates] = useState(false);
@@ -42,6 +49,18 @@ export function StepShipping({
   const [ratesAttempt, setRatesAttempt] = useState(0);
 
   const isInternational = !!(customer.country && customer.country !== "US");
+
+  // The prepaid label is priced from the trip to us, paid twice (to
+  // us and back); shipping your own way pays for the trip back, once, quoted
+  // from us to you. Cards on more than one tier come back in one package per
+  // tier, each at the same rate. The server looks the rate up again at checkout.
+  const priced = (r: ShippingRate, method: "buy_label" | "self_ship"): ShippingRate =>
+    ({ ...r, trip_cents: r.amount_cents, amount_cents: shippingCharge(method, r.amount_cents, returnShipments).totalCents });
+  const priceOf = (r: ShippingRate) => (shippingMethod ? priced(r, shippingMethod).amount_cents : r.amount_cents);
+  // Several packages back: said under the rates (one tier: nothing more is shown)
+  const packagesNote = returnShipments > 1
+    ? `Each tier ships back to you in its own package (${returnBags}), so this price covers ${shippingMethod === "buy_label" ? "shipping to us + " : ""}${returnShipments} return shipments.`
+    : null;
 
   // For international: auto-select self_ship and fetch return rates (business → customer)
   useEffect(() => {
@@ -80,7 +99,7 @@ export function StepShipping({
         .then((data) => {
           if (data.rates && data.rates.length > 0) {
             setRates(data.rates);
-            onRateChange(data.rates[0]);
+            onRateChange(priced(data.rates[0], "self_ship"));
           } else {
             setRatesError("Could not load return shipping rates. Please contact us.");
           }
@@ -91,10 +110,6 @@ export function StepShipping({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isInternational, shippingMethod]);
 
-  // Domestic: the prepaid label is priced from the trip to us, paid twice (to
-  // us and back); shipping your own way pays for the trip back, once, quoted
-  // from us to you. The server looks the rate up again at checkout.
-  const trips = shippingMethod === "buy_label" ? 2 : 1;
   useEffect(() => {
     if (isInternational || !shippingMethod) return;
     let stale = false;
@@ -133,7 +148,7 @@ export function StepShipping({
           const filtered = expedited.length > 0 ? expedited : all;
           setRates(filtered);
           const pick = filtered.find((r) => previous && r.carrier === previous.carrier && r.service_level === previous.service_level) ?? filtered[0];
-          onRateChange({ ...pick, amount_cents: pick.amount_cents * trips });
+          onRateChange(priced(pick, shippingMethod));
         } else {
           setRatesError("Could not load shipping rates for this address. Check it on the previous step, or");
         }
@@ -172,6 +187,9 @@ export function StepShipping({
         {!loadingRates && rates.length > 0 && (
           <p className="text-xs text-muted-foreground mb-1">{note}</p>
         )}
+        {!loadingRates && rates.length > 0 && packagesNote && (
+          <p className="text-xs font-semibold text-ink mb-1">{packagesNote}</p>
+        )}
         {!loadingRates && rates.map((rate) => {
           const chosen = selectedRate?.object_id === rate.object_id;
           return (
@@ -180,7 +198,7 @@ export function StepShipping({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onRateChange({ ...rate, amount_cents: rate.amount_cents * trips });
+                if (shippingMethod) onRateChange(priced(rate, shippingMethod));
               }}
               aria-pressed={chosen}
               className={cn("flex min-h-16 w-full items-center justify-between gap-3 px-4 py-3 text-left", CHOICE, CHOICE_FOCUS, chosen && CHOICE_ON)}
@@ -196,7 +214,7 @@ export function StepShipping({
                   )}
                 </div>
               </div>
-              <span className={cn("shrink-0 font-heading text-[1.5rem] font-black tabular-nums", chosen ? "text-cobalt-deep" : "text-ink")}>{formatCurrency(rate.amount_cents * trips)}</span>
+              <span className={cn("shrink-0 font-heading text-[1.5rem] font-black tabular-nums", chosen ? "text-cobalt-deep" : "text-ink")}>{formatCurrency(priceOf(rate))}</span>
             </button>
           );
         })}
@@ -231,6 +249,7 @@ export function StepShipping({
           <p className="text-sm text-muted-foreground mb-4">
             Select a return shipping option below. This is paid now so we can ship your restored cards back to you.
           </p>
+          {packagesNote && <p className="mb-4 text-sm font-semibold text-ink">{packagesNote}</p>}
 
           <Need missing={showMissing && !selectedRate} note="Choose a return shipping option.">
           {loadingRates && (
@@ -245,7 +264,7 @@ export function StepShipping({
             <button
               key={rate.object_id}
               type="button"
-              onClick={() => onRateChange(rate)}
+              onClick={() => onRateChange(priced(rate, "self_ship"))}
               aria-pressed={selectedRate?.object_id === rate.object_id}
               className={cn("mb-3 flex min-h-16 w-full items-center justify-between gap-3 px-4 py-3 text-left", CHOICE, CHOICE_FOCUS, selectedRate?.object_id === rate.object_id && CHOICE_ON)}
             >
@@ -260,7 +279,7 @@ export function StepShipping({
                 )}
                 </div>
               </div>
-              <span className="shrink-0 font-heading text-[1.5rem] font-black tabular-nums text-ink">{formatCurrency(rate.amount_cents)}</span>
+              <span className="shrink-0 font-heading text-[1.5rem] font-black tabular-nums text-ink">{formatCurrency(shippingCharge("self_ship", rate.amount_cents, returnShipments).totalCents)}</span>
             </button>
           ))}
           </Need>

@@ -45,7 +45,14 @@ export interface ShippingRate {
   object_id: string;
   carrier: string;
   service_level: string;
+  /** What the order builder shows for this rate (the trip's price times the trips it pays for) */
   amount_cents: number;
+  /**
+   * One trip's price, as Shippo quoted it: the order's shipping is worked out
+   * from it and the cards' tiers (lib/return-shipping.ts), so it follows the
+   * cards. Missing on rates saved before it existed.
+   */
+  trip_cents?: number;
   days: number | null;
   duration_terms: string;
 }

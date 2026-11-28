@@ -29,6 +29,8 @@ import { isInAppBrowser } from "@/lib/in-app-browser";
 import { INSET, NOTE_SUN } from "@/components/checkout/form-styles";
 import { contactOk } from "@/lib/checkout-validation";
 import { TierAvailabilityNotice, tierAvailabilityProblems, useTierAvailability } from "./tier-availability";
+import { returnBagsLabel, returnGroups, returnShipmentCount } from "@/lib/return-shipping";
+import { tierFor } from "@/lib/order-totals";
 
 function defaultCard(serviceId: string, tier?: RestorationTierId): CardEntry {
   return {
@@ -209,6 +211,11 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
     setInsuranceElection(e);
     if (e === "declined") setInsurance((ins) => ({ ...ins, type: "none", chargeCents: 0 }));
   }
+
+  // One package back per tier on the order (lib/return-shipping.ts), named for the shipping step
+  const cardTierIds = cards.map((c) => c.tier ?? selectedTier);
+  const returnShipments = returnShipmentCount(cardTierIds);
+  const returnBags = returnBagsLabel(returnGroups(cardTierIds), (t) => tierFor(t as RestorationTierId, tiers)?.name);
 
   const diamondCards = cards.filter((c) => (c.tier ?? selectedTier) === "elite");
   const isDiamondOrder = diamondCards.length > 0;
@@ -446,6 +453,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
               }}
               onRateChange={setSelectedRate}
               showMissing={showMissing}
+              returnShipments={returnShipments}
+              returnBags={returnBags}
             />
           )}
           {step === 4 && (

@@ -1007,8 +1007,8 @@ true, `reason` starts with `REFUNDED_LABELS_NOTE`):
 - Return labels (`lib/intake/shipping`, bag by bag): its cards still go
   back to the customer, so its bags may get their own return label.
   `BagContext.refundedOrder`; `bagLabelStatusBlock(status, { refundedOrder,
-  replacing })` lets a refunded order's 'cancelled' through (every other
-  status as for any order); `shipCheckBlock(check, { refundedOrder })` asks
+  replacing })` lets a refunded order's 'cancelled' and 'awaiting_cards'
+  through (`REFUNDED_LABEL_STATUSES`; every other status as for any order); `shipCheckBlock(check, { refundedOrder })` asks
   only that every card in the bag, refunded ones too, is back in it (done
   or not); `returningBags` lists every bag with cards, so the order page's
   rows (`OrderBagLabel.refundedOrder`, "Refunded order" on the row, no
@@ -1289,7 +1289,12 @@ found"). Phone first, one step at a time from the packing API's `next`:
   admin order page's Shipping card (Return to Customer,
   `loadOrderReturnShipping` -> `OrderReturnShipping`, read only): for an
   order with 2+ bags, or once a bag label was ever bought, "Bags (N, one
-  label each)" with one row per bag with live cards, fastest tier first
+  label each)" with how many packages back the customer paid for beside it
+  (`packagesPaidFor` / `packagesPaidText` in `lib/intake/packing-view.ts`:
+  `orders.return_shipments_charged`, one per tier bag, NULL = one, or "No
+  return shipping paid" when `shipping_cents` is 0; amber when the order
+  has more bags than that) and one row per bag with live cards (a refunded
+  order: every bag with cards, "Refunded order"), fastest tier first
   (a prep bag R last): tier name, Bag ID, card count, its state ("Ready to
   pack", "2 of 3 done", "Label bought, not shipped", "Shipped",
   "Delivered"), service, price, tracking and the one thing to do now, by

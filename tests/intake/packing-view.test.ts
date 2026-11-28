@@ -253,3 +253,18 @@ test("the packing page's address: the Bag ID upper case, any case typed", () => 
   assert.equal(packCodePath("cd-2549-p"), "/admin/receiving/pack/CD-2549-P");
   assert.equal(packCodePath(" CD-2549-G "), "/admin/receiving/pack/CD-2549-G");
 });
+
+test("packages paid for (orders.return_shipments_charged, NULL = one) and a refunded order's check", async () => {
+  const pv = await import("@/lib/intake/packing-view");
+  assert.equal(pv.packagesPaidFor({ return_shipments_charged: 3, shipping_cents: 3000 }), 3);
+  assert.equal(pv.packagesPaidFor({ return_shipments_charged: null, shipping_cents: 1200 }), 1, "NULL: one package, as before per-tier shipping");
+  assert.equal(pv.packagesPaidFor({ shipping_cents: 1200 }), 1, "before the migration");
+  assert.equal(pv.packagesPaidFor({ return_shipments_charged: null, shipping_cents: 0 }), null, "no shipping paid (drop-off, entered by hand)");
+  assert.deepEqual([1, 2, null].map((n) => pv.packagesPaidText(n)), ["1 package paid for", "2 packages paid for", "No return shipping paid"]);
+
+  const at = (kind: LocationRef["kind"] | null) => (kind ? { id: "l", code: "LOC-X", name: "CLAMP 01", kind } as LocationRef : null);
+  const c = (kind: LocationRef["kind"] | null, status: ShipCheckCard["status"]) => ({ location: at(kind), status }) as ShipCheckCard;
+  assert.deepEqual(pv.refundedCheckSummary({ cards: [c(null, "refunded"), c(null, "not_done")] }), { ok: true, text: "All 2 in the bag" });
+  assert.deepEqual(pv.refundedCheckSummary({ cards: [c(null, "refunded"), c("station", "not_done")] }), { ok: false, text: "1 of 2 in the bag" });
+  assert.deepEqual(pv.refundedCheckSummary({ cards: [] }), { ok: false, text: "No card in this bag" });
+});

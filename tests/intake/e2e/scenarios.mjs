@@ -6140,6 +6140,14 @@ const PACK_SCENARIOS = {
       eq(await whole.isVisible(), false, "the whole-order button is folded away");
       assert(await card().getByText(/^Or one label for the whole order/).isVisible(), 'no "Or one label for the whole order"');
     }, { critical: true });
+    await s.step('beside "Bags (2, one label each)": the packages back the customer paid for (orders.return_shipments_charged, NULL = one; none when no shipping was paid)', async () => {
+      const o = (await tables()).orders.find((r) => r.id === IDS.mailOrder);
+      const n = o.return_shipments_charged ?? ((o.shipping_cents ?? 0) > 0 ? 1 : null);
+      const want = n === null ? "No return shipping paid" : n === 1 ? "1 package paid for" : `${n} packages paid for`;
+      const head = flat(await card().locator("section[aria-labelledby='bag-labels-title'] > div").first().innerText());
+      assert(head.includes(want) && /0 of 2 shipped/.test(head), `the bags' heading: "${head}" (want "${want}")`);
+      return head;
+    });
     let gTracking = null;
     await s.step('CD-2549-G: "Buy return label for this bag" -> "Yes, buy label" (POST {}): ONE label (the paid USPS Priority Mail); its row: "Label bought, not shipped", the tracking, Print label, Mark shipped; CD-2549-P untouched', async () => {
       await row("CD-2549-G").getByRole("button", { name: /^Buy return label for this bag$/ }).click();
@@ -10573,6 +10581,25 @@ const RF_SCENARIOS = {
       eq((txt.match(/\bRefunded\b/g) ?? []).length >= 2, true, "Refunded on both bags");
       assert(!/overdue|\bDue \w{3}/i.test(txt), `a due date or overdue on a refunded order's bag: ${txt.slice(0, 300)}`);
       return txt.slice(0, 160);
+    });
+
+    await s.step("the Shipping card: a row per bag (CD-2470-P, CD-2470-G) saying \"Refunded order\"; its cards still go back, so a cancelled + refunded order isn't refused for being cancelled (the packing API agrees)", async () => {
+      const t = await tables();
+      const out = [];
+      for (const code of ["CD-2470-P", "CD-2470-G"]) {
+        const row = page.locator(`#shipping li[data-bag-code="${code}"]`);
+        await row.waitFor({ timeout: 60_000 });
+        const txt = flat(await row.innerText());
+        assert(/Refunded order/.test(txt), `${code}'s row: "${txt}"`);
+        assert(!/This order is cancelled|\d+ of \d+ done/.test(txt), `${code}'s row still says cancelled or "N of M done": "${txt}"`);
+        const bag = bagsOf(t, id).find((b) => b.bag_code === code);
+        const g = await api(ctx, "GET", ROUTES.shipLabelApi(bag.id));
+        eq([g.status, g.body.refundedOrder], [200, true], `${code}: GET ship-label`);
+        assert(g.body.blocked !== "This order is cancelled.", `${code}: blocked "${g.body.blocked}"`);
+        eq(await row.getByRole("button", { name: /^Buy return label for this bag$/ }).count(), g.body.canBuy ? 1 : 0, `${code}'s buy button (canBuy ${g.body.canBuy}, ${g.body.blocked ?? "ready"})`);
+        out.push(`${code}: ${g.body.canBuy ? "can buy" : g.body.blocked}`);
+      }
+      return out.join("; ");
     });
 
     await s.step("the labels (4x6 and 50 x 80 mm) say REFUNDED and list every card here: CD-2470-G lists the refunded card", async () => {

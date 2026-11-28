@@ -1475,6 +1475,9 @@ test("a refunded order's bags still ship back: listed with \"Refunded order\", c
 
   // Pure: the status rule
   assert.equal(types.bagLabelStatusBlock("cancelled", { refundedOrder: true }), null);
+  assert.equal(types.bagLabelStatusBlock("awaiting_cards", { refundedOrder: true }), null, "refunded card by card before the order was received: its bagged cards are here");
+  assert.equal(types.bagLabelStatusBlock("awaiting_cards"), "This order's cards haven't been received.");
+  assert.equal(types.bagLabelStatusBlock("awaiting_payment", { refundedOrder: true }), "This order's cards haven't been received.");
   assert.equal(types.bagLabelStatusBlock("cancelled"), "This order is cancelled.");
   assert.equal(types.bagLabelStatusBlock("shipped_back", { refundedOrder: true }), "This order is already shipped back.");
   assert.equal(types.bagLabelStatusBlock("shipped_back", { refundedOrder: true, replacing: true }), null);

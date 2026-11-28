@@ -25,6 +25,9 @@ import { RESTORATION_TIERS } from "@/lib/restoration-tiers";
  *   negative entry in the period it was made.
  * - Gift card purchases aren't sales in these reports (the card counts when it is
  *   spent on an order), so refunds of them (ledger kind "other") are left out too.
+ * - Added cards on a tier the order had no cards on yet also paid for their own
+ *   package back (lib/add-cards-shipping.ts): that part is shipping, never taxed
+ *   (addonReturnShipping below).
  * Every read is paged (lib/fetch-all.ts), so no report stops at 1,000 rows.
  */
 
@@ -222,9 +225,50 @@ function untieredService(lines: { service_id: string | null; service_name: strin
 }
 
 /** The amount in an add-on event ("... additional payment of $12.34 received"), as the dashboard reads it. */
-function addonCents(description: string | null): number {
+export function addonCents(description: string | null): number {
   const m = description?.match(/\$([0-9,]+\.[0-9]{2})/);
   return m ? Math.round(parseFloat(m[1].replace(/,/g, "")) * 100) : 0;
+}
+
+type AddonPayment = { id: string; order_id: string; created_at: string; event_type: string; description: string | null; metadata?: unknown };
+/** An add_cards_pending event that priced a package back: what it charged for it, and the whole payment */
+export type PendingReturnShipping = { id: string; order_id: string; created_at: string; return_shipping_cents: unknown; total_cents: unknown };
+
+const centsOf = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
+
+/**
+ * The package back inside each add-cards payment, by event id (absent: none).
+ * Cards added on a tier the order had no cards on yet paid for one more trip
+ * back (app/api/orders/[orderNumber]/add-cards), which is shipping, not a taxed
+ * sale. This site's webhook says so on its "cards_added" entry
+ * (metadata.return_shipping_cents, next to stripe_session_id). The old site's
+ * webhook writes no metadata, so its entries are matched to the add-cards
+ * route's own record of the checkout (add_cards_pending, with the package's
+ * price and the whole payment): same order, same amount, signed before it was
+ * paid, the latest one not matched yet.
+ */
+export function addonReturnShipping(addons: readonly AddonPayment[], pendings: readonly PendingReturnShipping[]): Map<string, number> {
+  const out = new Map<string, number>();
+  const used = new Set<string>();
+  const byTime = <T extends { created_at: string; id: string }>(a: T, b: T) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+  for (const e of [...addons].filter((a) => a.event_type === "cards_added").sort(byTime)) {
+    const cents = addonCents(e.description);
+    const meta = (e.metadata ?? null) as { stripe_session_id?: unknown; return_shipping_cents?: unknown } | null;
+    if (typeof meta?.stripe_session_id === "string") {
+      const ship = centsOf(meta.return_shipping_cents);
+      if (ship) out.set(e.id, Math.min(ship, cents));
+      continue;
+    }
+    const match = pendings
+      .filter((p) => !used.has(p.id) && p.order_id === e.order_id && p.created_at <= e.created_at
+        && centsOf(p.total_cents) === cents && (centsOf(p.return_shipping_cents) ?? 0) > 0)
+      .sort(byTime)
+      .pop();
+    if (!match) continue;
+    used.add(match.id);
+    out.set(e.id, Math.min(centsOf(match.return_shipping_cents) ?? 0, cents));
+  }
+  return out;
 }
 
 /** Sales and refunds in a range. `kits: false` skips kit orders and their refunds. */
@@ -234,10 +278,10 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
   const eventsTo = range.end ? new Date(range.end.getTime() + PAYMENT_SLACK_MS).toISOString() : null;
 
   type PaidEvent = { id: string; order_id: string; created_at: string };
-  type AddonEvent = PaidEvent & { event_type: "cards_added" | "tier_upgraded" | "payment_link_paid"; description: string | null };
+  type AddonEvent = PaidEvent & { event_type: "cards_added" | "tier_upgraded" | "payment_link_paid"; description: string | null; metadata: unknown };
   type LedgerRow = { id: string; amount_cents: number; status: string; refunded_at: string; order_id: string | null; shop_order_id: string | null; kind: string };
 
-  const [orders, paidEvents, addonEvents, kits, ledger, showDropoffOrders] = await Promise.all([
+  const [orders, paidEvents, addonEvents, kits, ledger, showDropoffOrders, pendingShipping] = await Promise.all([
     fetchAll<ReportOrder>((a, b) => {
       let q = admin.from("orders").select(ORDER_COLUMNS).in("payment_status", PAID).neq("status", "awaiting_payment");
       if (from) q = q.gte("created_at", from);
@@ -251,7 +295,7 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
       return q.order("created_at", { ascending: true }).order("id", { ascending: true }).range(a, b);
     }),
     // Every add-on payment: each order's own figures include them
-    fetchAll<AddonEvent>((a, b) => admin.from("order_events").select("id, order_id, created_at, event_type, description")
+    fetchAll<AddonEvent>((a, b) => admin.from("order_events").select("id, order_id, created_at, event_type, description, metadata")
       .in("event_type", ["cards_added", "tier_upgraded", "payment_link_paid"])
       .order("created_at", { ascending: true }).order("id", { ascending: true }).range(a, b)),
     withKits
@@ -273,6 +317,12 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
     // Orders made from a show drop-off (as revenue_series leaves them out)
     fetchAll<{ id: string; order_id: string }>((a, b) => admin.from("show_dropoffs").select("id, order_id")
       .not("order_id", "is", null).order("id", { ascending: true }).range(a, b)),
+    // Add-cards checkouts that included a package back (only those: the cards themselves aren't read)
+    fetchAll<PendingReturnShipping>((a, b) => admin.from("order_events")
+      .select("id, order_id, created_at, return_shipping_cents:metadata->return_shipping_cents, total_cents:metadata->total_cents")
+      .eq("event_type", "add_cards_pending")
+      .not("metadata->return_shipping_cents", "is", null)
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(a, b) as unknown as Page<PendingReturnShipping>),
   ]);
   const showDropoffOrderIds = new Set(showDropoffOrders.map((r) => r.order_id));
 
@@ -280,6 +330,10 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
   const paidAt = new Map<string, string>();
   for (const e of paidEvents) if (e.created_at && !paidAt.has(e.order_id)) paidAt.set(e.order_id, e.created_at);
 
+  // Added cards and upgrades are taxed and carry no shipping, except the
+  // package back that cards on a new tier paid for (addonReturnShipping)
+  const addonShipping = addonReturnShipping(addonEvents, pendingShipping);
+  const addonSubtotal = (cents: number, shipping: number) => Math.round((cents - shipping) / (1 + ADDON_TAX_RATE));
   const addonsByOrder = new Map<string, { cents: number; subtotal: number; repaid: number }>();
   for (const e of addonEvents) {
     const cents = addonCents(e.description);
@@ -289,8 +343,7 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
       sum.repaid += cents;
     } else {
       sum.cents += cents;
-      // Added cards and upgrades are taxed and carry no shipping
-      sum.subtotal += Math.round(cents / (1 + ADDON_TAX_RATE));
+      sum.subtotal += addonSubtotal(cents, addonShipping.get(e.id) ?? 0);
     }
     addonsByOrder.set(e.order_id, sum);
   }
@@ -357,7 +410,8 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
       });
       continue;
     }
-    sales.push({ type: e.event_type, at: e.created_at, order: o, subtotal_cents: Math.round(cents / (1 + ADDON_TAX_RATE)), shipping_cents: 0, total_cents: cents, discount_cents: 0 });
+    const shipping = addonShipping.get(e.id) ?? 0;
+    sales.push({ type: e.event_type, at: e.created_at, order: o, subtotal_cents: addonSubtotal(cents, shipping), shipping_cents: shipping, total_cents: cents, discount_cents: 0 });
   }
   sales.sort((a, b) => a.at.localeCompare(b.at));
 

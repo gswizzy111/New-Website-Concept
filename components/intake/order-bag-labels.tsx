@@ -7,7 +7,7 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { packCodePath } from "@/lib/intake/codes";
 import {
-  buyOutcome, markShippedQuestion, money, oneTapText, packageStatus, serviceName, shipOutcome, trackingHref, whenText,
+  buyOutcome, markShippedQuestion, money, oneTapText, packagesPaidText, packageStatus, serviceName, shipOutcome, trackingHref, whenText,
   type PackageTone,
 } from "@/lib/intake/packing-view";
 import { REPLACE_NOTE_MAX, REPLACE_REASONS, type OrderBagLabel, type ReplaceReason } from "@/lib/intake/shipping/types";
@@ -239,20 +239,27 @@ function BagRow({ row, customerEmail, paidService }: { row: OrderBagLabel; custo
   );
 }
 
-export function OrderBagLabels({ rows, customerEmail, paidService }: {
+export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid }: {
   rows: OrderBagLabel[];
   customerEmail: string | null;
   paidService: string | null;
+  /** Packages back the customer paid for (packagesPaidFor: one per tier bag), null when no return shipping was paid. */
+  packagesPaid: number | null;
 }) {
   if (rows.length === 0) return null;
   const sent = rows.filter((r) => r.shipment?.status === "shipped" || r.shipment?.status === "delivered").length;
+  // More bags than packages paid for (an order from before per-tier shipping, a tier change): staff see it before buying
+  const short = packagesPaid !== null && rows.length > packagesPaid;
   return (
     <section aria-labelledby="bag-labels-title" className="mt-1">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2">
         <h3 id="bag-labels-title" className="font-sans text-xs font-bold uppercase tracking-widest text-muted-foreground">
           {rows.length === 1 ? "Its bag" : `Bags (${rows.length}, one label each)`}
         </h3>
-        {rows.length > 1 && <p className="text-xs font-semibold text-muted-foreground">{sent} of {rows.length} shipped</p>}
+        <p className="text-xs font-semibold text-muted-foreground">
+          <span className={short ? "text-amber-800" : undefined}>{packagesPaidText(packagesPaid)}</span>
+          {rows.length > 1 && <> · {sent} of {rows.length} shipped</>}
+        </p>
       </div>
       <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
         {rows.map((r) => <BagRow key={r.bagId} row={r} customerEmail={customerEmail} paidService={paidService} />)}

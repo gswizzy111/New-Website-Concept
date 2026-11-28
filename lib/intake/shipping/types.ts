@@ -376,12 +376,16 @@ type BagLike = { id: string; bag_code: string; tier: string };
  * payment refunded, or every card): "Print labels" bags its cards, refunded
  * ones too, and those cards still go back to the customer. So such a bag may
  * get its own return label, and its row on the order page says "Refunded
- * order". A full refund sets the order to 'cancelled' (lib/refunds.ts), which
- * then doesn't stop the label; every other status rule is as for any order.
+ * order". A full refund sets the order to 'cancelled' (lib/refunds.ts), and
+ * one refunded card by card may still be Awaiting Cards (its bags hold only
+ * the cards that are here: lib/intake/prepare-labels.ts); neither stops the
+ * label. Every other status rule is as for any order.
  * `replacing`: "Buy another return label" (replaceStatusBlock).
  */
+export const REFUNDED_LABEL_STATUSES: readonly string[] = ["cancelled", "awaiting_cards"];
+
 export function bagLabelStatusBlock(status: string, opts: { refundedOrder?: boolean; replacing?: boolean } = {}): string | null {
-  if (opts.refundedOrder && status === "cancelled") return null;
+  if (opts.refundedOrder && REFUNDED_LABEL_STATUSES.includes(status)) return null;
   return opts.replacing ? replaceStatusBlock(status) : orderStatusBlock(status);
 }
 

@@ -43,6 +43,7 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
 import { OrderBagLabels } from "@/components/intake/order-bag-labels";
+import { packagesPaidFor } from "@/lib/intake/packing-view";
 import { LabelHistory } from "@/components/intake/label-history";
 import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
@@ -964,6 +965,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   {order.inbound_method === "self_ship"
                     ? `Return shipping paid: ${formatCurrency(order.shipping_cents)}${order.return_carrier ? ` (${order.return_carrier} ${order.return_service_level ?? ""})` : ""}`
                     : `Label cost: ${formatCurrency(order.shipping_cents)}${order.inbound_carrier ? ` (${order.inbound_carrier} ${order.inbound_service_level ?? ""}, to us and back)` : ""}`}
+                  {/* One package back per tier (supabase/migrations/20261128_return_shipments.sql) */}
+                  {(order.return_shipments_charged ?? 1) > 1 && ` · ${order.return_shipments_charged} packages back paid for (one per tier)`}
                 </p>
               )}
 
@@ -1000,7 +1003,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 />
               )}
               {/* Each tier bag ships with its own label ("ship each bag when done"; owner, Nov 28: "labels for the seperate tiers") */}
-              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} />}
+              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} />}
               {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && (
                 <details className="mt-3">
                   <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Or one label for the whole order (every bag in one package)</summary>

@@ -99,6 +99,23 @@ export function refundedCheckSummary(check: Pick<ShipCheckResponse, "cards">): {
   return { ok: false, text: `${inBag} of ${n} in the bag` };
 }
 
+/**
+ * The packages back the customer paid for (orders.return_shipments_charged,
+ * one per tier bag at checkout and add-cards: lib/return-shipping.ts):
+ * "1 package paid for", "3 packages paid for", or null (no return shipping
+ * paid: a drop-off, an order entered by hand, an older self-ship order).
+ */
+export function packagesPaidFor(order: { return_shipments_charged?: number | null; shipping_cents?: number | null }): number | null {
+  const n = order.return_shipments_charged;
+  if (typeof n === "number" && Number.isFinite(n) && n >= 1) return Math.floor(n);
+  return (order.shipping_cents ?? 0) > 0 ? 1 : null;
+}
+
+export function packagesPaidText(paid: number | null): string {
+  if (paid === null) return "No return shipping paid";
+  return paid === 1 ? "1 package paid for" : `${paid} packages paid for`;
+}
+
 // ─── Money, rates, services ─────────────────────────────────────────────
 
 /** "$9.85", or null when unknown. */
