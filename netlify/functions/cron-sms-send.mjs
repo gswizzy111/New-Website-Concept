@@ -1,7 +1,9 @@
 // Netlify scheduled function: every 5 minutes, sends the text messages that
 // are due (app/api/cron/sms-send, processSmsOutbox() in lib/sms/outbox.ts):
-// order update texts (cards received, finished, shipped back) for customers
-// who opted in, and waitlist texts held for texting hours. Texts go out only
+// order update texts (confirmed, received, each step, finished, shipped
+// back; automatic for orders with a US phone, until the customer replies
+// STOP), waitlist confirmations and waitlist texts held for texting hours.
+// Texts go out only
 // 9:00-20:00 in the customer's time zone; the rest wait in the queue. Does
 // nothing until Telnyx is set up (TELNYX_API_KEY, TELNYX_FROM_NUMBER). Runs
 // on the published production deploy only.
