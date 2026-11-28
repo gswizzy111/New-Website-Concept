@@ -265,9 +265,10 @@ export async function finishInbound(e: InboundText, decision: InboundDecision, s
     }
 
     // Only for a saved first-time message: without the row a slow, retried
-    // webhook could answer twice. US/Canada numbers only.
+    // webhook could answer twice (and the saved text is what lets a reply go
+    // to this number: sendOneOffSms checks for it). US/Canada numbers only.
     if (decision.sendHelp && stored.id && toE164(phone)) {
-      const sent = await sendOneOffSms({ to: phone, text: SMS_HELP_TEXT, kind: "reply", orderId: match?.orderId ?? null, createdBy: "auto-reply (HELP)", allowWithoutConsent: true });
+      const sent = await sendOneOffSms({ to: phone, text: SMS_HELP_TEXT, kind: "reply", orderId: match?.orderId ?? null, createdBy: "auto-reply (HELP)" });
       if (!sent.ok) console.error(`[sms] HELP reply to ${maskPhone(phone)} not sent:`, sent.error);
     }
 

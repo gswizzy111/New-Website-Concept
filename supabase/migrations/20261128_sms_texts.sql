@@ -80,12 +80,13 @@ language plpgsql
 set search_path to 'public'
 as $function$
 begin
-  if tg_op = 'UPDATE'
-     and tg_table_name = 'sms_consents'
-     and old.order_id is not null
-     and new.order_id is null
-     and (to_jsonb(new) - 'order_id') = (to_jsonb(old) - 'order_id') then
-    return new;
+  -- Nested: PL/pgSQL doesn't short-circuit, and sms_opt_events has no order_id
+  if tg_op = 'UPDATE' and tg_table_name = 'sms_consents' then
+    if (to_jsonb(old) ->> 'order_id') is not null
+       and (to_jsonb(new) ->> 'order_id') is null
+       and (to_jsonb(new) - 'order_id') = (to_jsonb(old) - 'order_id') then
+      return new;
+    end if;
   end if;
   raise exception '% rows are permanent and cannot be %d', tg_table_name, lower(tg_op)
     using errcode = 'check_violation';
