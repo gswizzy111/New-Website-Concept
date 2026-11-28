@@ -3,19 +3,21 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 import { canonical, withOg } from "@/lib/seo";
 import { PageHero } from "@/components/marketing/page-hero";
-import { SMS_ORDER_CONSENT_TEXT, SMS_WAITLIST_CONSENT_TEXT } from "@/lib/sms/consent-text";
+import { SMS_ORDER_NOTICE_TEXT, SMS_WAITLIST_CONSENT_TEXT } from "@/lib/sms/consent-text";
 
 /**
  * The SMS Terms for the 10DLC text program (Telnyx): what carriers check
- * when they vet the campaign. Laid out like /privacy. The opt-in wording is
- * quoted from lib/sms/consent-text.ts, so it always matches the checkboxes.
+ * when they vet the campaign. Laid out like /privacy. Order updates are
+ * automatic (a notice under the checkout's Phone field); the waitlist alert
+ * is opt-in (an unchecked box). Both wordings are quoted from
+ * lib/sms/consent-text.ts, so they always match the forms.
  */
 
 /** The terms' sections, in order, for the Contents list (their headings as written below). */
 const SECTIONS = [
   { id: "overview", text: "Overview" },
   { id: "what-we-text", text: "1. What We Text" },
-  { id: "sign-up", text: "2. How You Sign Up" },
+  { id: "sign-up", text: "2. How You Get Our Texts" },
   { id: "frequency", text: "3. How Often We Text" },
   { id: "cost", text: "4. Cost" },
   { id: "stop-help", text: "5. Stop, Start and Help" },
@@ -48,7 +50,7 @@ function SectionLinks() {
   );
 }
 
-/** One opt-in wording, quoted word for word. */
+/** One wording customers see, quoted word for word. */
 function ConsentQuote({ where, text }: { where: string; text: string }) {
   return (
     <figure className="max-w-[68ch] rounded-[14px] bg-chalk px-5 py-4 shadow-[inset_0_0_0_1px_var(--line)]">
@@ -61,7 +63,7 @@ function ConsentQuote({ where, text }: { where: string; text: string }) {
 export const metadata: Metadata = withOg("/sms-terms", {
   title: "SMS Terms | The Card Doc",
   description:
-    "Terms for The Card Doc text updates: order updates and restoration-spot alerts by text, how to sign up, how often we text, and how to stop.",
+    "Terms for The Card Doc text updates: order updates and restoration-spot alerts by text, how you get them, how often we text, and how to stop.",
   robots: { index: true, follow: true },
   alternates: canonical("/sms-terms"),
 });
@@ -115,7 +117,7 @@ export default function SmsTermsPage() {
               These SMS Terms cover <strong>The Card Doc text updates</strong>, the text message
               (SMS) program run by <strong>The Card Doc LLC</strong>{" "}(&ldquo;The Card Doc,&rdquo;
               &ldquo;we,&rdquo; &ldquo;our,&rdquo; or &ldquo;us&rdquo;). They explain which texts we
-              send, how you sign up, how often we text and how to stop. They apply along with our{" "}
+              send, how you get them, how often we text and how to stop. They apply along with our{" "}
               <Link href="/terms" className={LINK}>Terms of Service</Link> and{" "}
               <Link href="/privacy" className={LINK}>Privacy Policy</Link>.
             </p>
@@ -124,10 +126,10 @@ export default function SmsTermsPage() {
           {/* ─── 1. What We Text ───────────────────────────────────────────────── */}
           <section id="what-we-text">
             <h2 className={H2}>1. What We Text</h2>
-            <p>We only text people who ask for it, and only about these two things:</p>
+            <p>We send two kinds of texts:</p>
             <ul className="list-disc space-y-2.5 pl-6">
               <li>
-                <strong>Order updates:</strong> if you sign up when you place a restoration, PSA
+                <strong>Order updates:</strong> if you give a phone number with a restoration, PSA
                 prep or card-show drop-off order, we text you to confirm your order, when we receive
                 your cards, each time your cards start a new restoration step (such as the humidor or
                 the heat press), when they are finished, and when they ship back to you, with a
@@ -144,25 +146,38 @@ export default function SmsTermsPage() {
             </p>
           </section>
 
-          {/* ─── 2. How You Sign Up ────────────────────────────────────────────── */}
+          {/* ─── 2. How You Get Our Texts ──────────────────────────────────────── */}
           <section id="sign-up">
-            <h2 className={H2}>2. How You Sign Up</h2>
+            <h2 className={H2}>2. How You Get Our Texts</h2>
             <p>
-              Texts are opt-in. You sign up by ticking a box that stays unchecked until you tick
-              it, next to these exact words:
+              <strong>Order updates are automatic.</strong>{" "}When you give a phone number with an
+              order, we text you updates about that order. At checkout, this notice is shown under
+              the Phone field:
             </p>
-            <div className="mt-4 flex flex-col gap-3">
-              <ConsentQuote where="At checkout" text={SMS_ORDER_CONSENT_TEXT} />
+            <div className="mt-4">
+              <ConsentQuote where="Under the Phone field at checkout" text={SMS_ORDER_NOTICE_TEXT} />
+            </div>
+            <p className="mt-4">
+              If you hand us your cards in person (a walk-in or at a card show) and we enter the
+              order for you, we text you order updates only when you tell us yes, and we note it
+              on your order. If your order was already with us when these texts started in
+              November 2026, your first text explained the program and how to stop.
+            </p>
+            <p>You can stop order updates at any time by replying STOP.</p>
+            <p>
+              <strong>The restoration spots alert is opt-in.</strong>{" "}You sign up by ticking a box
+              on the waitlist form that stays unchecked until you tick it, next to these exact
+              words:
+            </p>
+            <div className="mt-4">
               <ConsentQuote where="On the restoration waitlist" text={SMS_WAITLIST_CONSENT_TEXT} />
             </div>
             <p className="mt-4">
-              If you drop off cards with us in person, we sign you up for order updates only when
-              you tell us yes, and we note it on your order.
+              You never have to sign up for the alert: consent is not a condition of purchase.
             </p>
             <p>
-              You never have to sign up: consent is not a condition of purchase. We keep a record
-              of each sign-up with the phone number, the exact words you agreed to, and the date
-              and time.
+              We keep a record for each phone number we text: the number, the words shown, and
+              the date and time.
             </p>
           </section>
 
@@ -205,8 +220,8 @@ export default function SmsTermsPage() {
                 nor alerts.
               </li>
               <li>
-                <strong>To start again:</strong> reply <strong>START</strong> to rejoin and get the
-                texts you signed up for.
+                <strong>To start again:</strong> reply <strong>START</strong> to get our texts
+                again.
               </li>
               <li>
                 <strong>For help:</strong> reply <strong>HELP</strong> to any text from us, or
@@ -234,7 +249,7 @@ export default function SmsTermsPage() {
           <section id="privacy">
             <h2 className={H2}>7. Privacy</h2>
             <p>
-              We use your phone number only to send the texts you asked for and to answer texts
+              We use your phone number only to send the texts described here and to answer texts
               you send us. We never sell it.
             </p>
             <p>

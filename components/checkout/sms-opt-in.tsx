@@ -1,18 +1,17 @@
 "use client";
 
-import { useId } from "react";
-import { SMS_ORDER_CONSENT_TEXT } from "@/lib/sms/consent-text";
-import { toE164 } from "@/lib/sms/phone";
+import { SMS_ORDER_NOTICE_TEXT } from "@/lib/sms/consent-text";
 import { consentTextParts } from "@/lib/sms-checkout";
-import { CHOICE, CHOICE_FOCUS, CHOICE_ON } from "./form-styles";
 import { cn } from "@/lib/utils";
 
 /**
- * The consent wording, word for word (lib/sms/consent-text.ts), with "SMS
+ * Text-message wording, word for word (lib/sms/consent-text.ts), with "SMS
  * Terms" and "Privacy Policy" as links. They open a new tab, so the form
- * keeps what's been typed; a link inside the box's label doesn't tick it.
+ * keeps what's been typed; a link inside a checkbox's label doesn't tick it.
+ * The first sentence takes `leadClassName` (stronger by default, as in the
+ * waitlist's opt-in box).
  */
-export function SmsConsentWords({ text }: { text: string }) {
+export function SmsConsentWords({ text, leadClassName = "font-semibold text-ink" }: { text: string; leadClassName?: string }) {
   return (
     <>
       {consentTextParts(text).map((part, i) =>
@@ -27,8 +26,8 @@ export function SmsConsentWords({ text }: { text: string }) {
             {part.text}
             <span className="sr-only"> (opens in a new tab)</span>
           </a>
-        ) : part.lead ? (
-          <span key={i} className="font-semibold text-ink">{part.text}</span>
+        ) : part.lead && leadClassName ? (
+          <span key={i} className={leadClassName}>{part.text}</span>
         ) : (
           <span key={i}>{part.text}</span>
         )
@@ -38,56 +37,16 @@ export function SmsConsentWords({ text }: { text: string }) {
 }
 
 /**
- * Order text updates at checkout (Telnyx, 10DLC): one optional box, unchecked
- * until the customer ticks it, never a condition of the order. It sits right
- * under the phone field and looks like the checkout's other optional boxes (a
- * CHOICE tile that turns cobalt-wash when ticked). The form sends
- * `smsOptIn: true` only when it's ticked; the route records the consent once
- * the order exists (lib/sms-checkout.ts).
+ * Order updates by text are automatic (the owner's call, Nov 28 2026): the
+ * restoration and PSA prep checkouts say so in a small note right under the
+ * Phone field, in the forms' helper-text style. No box, nothing extra sent:
+ * a customer who doesn't want them replies STOP. Give the note an `id` and
+ * point the phone input's aria-describedby at it.
  */
-export function SmsOptIn({
-  checked,
-  onChange,
-  phone,
-  className,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  /** The phone as typed: a ticked box with a number we can't text says so */
-  phone?: string;
-  className?: string;
-}) {
-  const id = useId();
-  const noteId = `${id}-note`;
-  const cantText = checked && !!phone?.trim() && !toE164(phone);
+export function SmsOrderNotice({ id, className }: { id?: string; className?: string }) {
   return (
-    <div className={className}>
-      <label
-        htmlFor={id}
-        className={cn(
-          "flex min-h-11 cursor-pointer items-start gap-3 px-3.5 py-3 text-[14px] leading-[1.5] text-ink-soft sm:px-4",
-          CHOICE,
-          CHOICE_FOCUS,
-          checked && CHOICE_ON
-        )}
-      >
-        <input
-          id={id}
-          type="checkbox"
-          className="mt-0.5 shrink-0"
-          checked={checked}
-          onChange={(e) => onChange(e.target.checked)}
-          aria-describedby={cantText ? noteId : undefined}
-        />
-        <span>
-          <SmsConsentWords text={SMS_ORDER_CONSENT_TEXT} />
-        </span>
-      </label>
-      {cantText && (
-        <p id={noteId} className="mt-1.5 px-1 text-[13px] leading-snug text-ink-soft">
-          Texts need a 10-digit US phone number.
-        </p>
-      )}
-    </div>
+    <p id={id} className={cn("text-[13px] leading-snug text-ink-soft", className)}>
+      <SmsConsentWords text={SMS_ORDER_NOTICE_TEXT} leadClassName="" />
+    </p>
   );
 }

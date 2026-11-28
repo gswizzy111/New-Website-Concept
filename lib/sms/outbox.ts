@@ -26,7 +26,9 @@ import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
  * next opening). A step text ('progress') also needs the order still in the
  * shop and its stage event still there, and only the newest of an order's
  * waiting step texts goes (the older ones are 'superseded'), so a customer
- * never gets a burst of steps. A waitlist confirmation needs a waitlist consent, no
+ * never gets a burst of steps. An existing order's intro text goes before
+ * any other text for that order (the others wait while it's queued or
+ * sending). A waitlist confirmation needs a waitlist consent, no
  * opt-out and none sent to that phone in the last 24 hours; with no state
  * to go by it goes 12:00-20:00 Eastern, like every text without a state.
  *
@@ -56,6 +58,8 @@ export const ACCOUNT_PROBLEM_WAIT_MS = 30 * 60_000;
 /** A 'sending' row older than this was cut off mid-send: 'unknown'. */
 export const STALE_SENDING_MS = 10 * 60_000;
 export const MAX_ATTEMPTS = 12;
+/** How long an order's other texts wait for its intro text before looking again. */
+export const INTRO_WAIT_MS = 5 * 60_000;
 
 /** Telnyx refusals about the account or number, not this text or customer. */
 const ACCOUNT_PROBLEM_CODES = new Set([
@@ -109,7 +113,7 @@ export type OutboxOrder = {
   ship_from_address: unknown;
 };
 
-const ORDER_KINDS: ReadonlySet<string> = new Set(["confirmed", "received", "progress", "completed", "shipped"]);
+const ORDER_KINDS: ReadonlySet<string> = new Set(["intro", "confirmed", "received", "progress", "completed", "shipped"]);
 type OrderTextKind = OrderSmsKind | "progress";
 /** Texts that aren't about an order: sent on the phone's waitlist consent. */
 export const WAITLIST_KINDS: ReadonlySet<string> = new Set(["waitlist_confirm", "waitlist_open"]);
@@ -117,9 +121,14 @@ const STATUS_RANK: Record<string, number> = {
   awaiting_payment: 0, awaiting_cards: 1, received: 2, in_progress: 3, completed: 4, shipped_back: 5, delivered: 6,
 };
 /** The order statuses each text fits: below, the status went back; above, the text is out of date. */
-const KIND_RANKS: Record<OrderTextKind, [number, number]> = { confirmed: [0, 1], received: [2, 3], progress: [2, 3], completed: [4, 4], shipped: [5, 5] };
+const KIND_RANKS: Record<OrderTextKind, [number, number]> = {
+  // An existing order's intro fits until it's delivered (the shipped text still follows it)
+  intro: [0, 5],
+  confirmed: [0, 1], received: [2, 3], progress: [2, 3], completed: [4, 4], shipped: [5, 5],
+};
 /** Texts that make an earlier one pointless when both are waiting. */
 const LATER_KINDS: Record<OrderTextKind, OrderTextKind[]> = {
+  intro: [],
   confirmed: ["received", "completed", "shipped"],
   received: ["completed", "shipped"],
   // Step texts give way to a newer step text (newerProgress) and need the order in the shop
@@ -165,6 +174,11 @@ export function decideOrderText(i: {
   newerProgress?: boolean;
   /** Step texts: the stage event that started it was removed. */
   stageEventGone?: boolean;
+  /**
+   * The order's intro text (existing orders) hasn't gone out or been skipped
+   * yet: when it is due (its send_after). Everything else waits for it.
+   */
+  introPendingUntil?: Date | null;
   now: Date;
 }): OrderTextDecision {
   const { row, order, now } = i;
@@ -187,6 +201,10 @@ export function decideOrderText(i: {
   }
   const created = Date.parse(row.created_at);
   if (!Number.isFinite(created) || now.getTime() - created > ORDER_TEXT_MAX_AGE_MS) return { action: "expire" };
+  // The intro goes first; the rest look again in a few minutes
+  if (kind !== "intro" && i.introPendingUntil) {
+    return { action: "hold", sendAfter: new Date(Math.max(now.getTime() + INTRO_WAIT_MS, i.introPendingUntil.getTime() + INTRO_WAIT_MS)) };
+  }
   const next = nextSendTime(now, sendWindowForState(orderState(order)));
   if (next) return { action: "hold", sendAfter: next };
   const text = kind === "progress"
@@ -282,6 +300,8 @@ export interface OutboxStore {
   newerProgress(orderId: string, row: Pick<OutboxRow, "id" | "created_at">): Promise<boolean>;
   /** The stage event (order_events row) still exists. */
   stageEventExists(eventId: string): Promise<boolean>;
+  /** When the order's intro text still waiting or being sent (queued / sending) is due, or null when there's none. */
+  introPending(orderId: string, exceptId: string): Promise<Date | null>;
   /** The phone has a waitlist text consent. */
   waitlistConsent(phone: string): Promise<boolean>;
   /** Another row of this kind went (or may have gone) to the phone in the last 24 hours, whatever its text. */
@@ -350,7 +370,8 @@ export async function runOutbox(deps: {
           const progress = row.kind === "progress" && !!row.order_id;
           const newerProgress = progress ? await store.newerProgress(row.order_id!, row) : false;
           const stageEventGone = progress && row.event_id ? !(await store.stageEventExists(row.event_id)) : false;
-          d = decideOrderText({ row, order, consentPhone, optedOut, otherKinds, newerProgress, stageEventGone, now: now() });
+          const introPendingUntil = row.kind !== "intro" && row.order_id ? await store.introPending(row.order_id, row.id) : null;
+          d = decideOrderText({ row, order, consentPhone, optedOut, otherKinds, newerProgress, stageEventGone, introPendingUntil, now: now() });
         }
 
         if (d.action === "skip") {
@@ -477,6 +498,21 @@ export function supabaseOutboxStore(db: Db = createAdminClient()): OutboxStore {
         const t = Date.parse(String(r.created_at));
         return t > at || (t === at && String(r.id) > row.id);
       });
+    },
+    async introPending(orderId, exceptId) {
+      const { data, error } = await db
+        .from("sms_messages")
+        .select("id, send_after")
+        .eq("order_id", orderId)
+        .eq("kind", "intro")
+        .neq("id", exceptId)
+        .in("status", ["queued", "sending"])
+        .limit(1);
+      check(error, "intro text");
+      const row = data?.[0] as { send_after?: string | null } | undefined;
+      if (!row) return null;
+      const at = row.send_after ? new Date(row.send_after) : new Date();
+      return Number.isFinite(at.getTime()) ? at : new Date();
     },
     async stageEventExists(eventId) {
       const { data, error } = await db.from("order_events").select("id").eq("id", eventId).limit(1);

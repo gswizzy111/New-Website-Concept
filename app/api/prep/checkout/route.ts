@@ -511,10 +511,10 @@ async function createPrepCheckout(request: Request) {
 
   await admin.from("orders").update({ stripe_session_id: session.id }).eq("id", order.id);
 
-  // Optional text updates (the box under the phone): saved after this answer
-  // goes out, never holding up or failing checkout (lib/sms-checkout.ts)
+  // Order update texts are automatic for a phone we can text (the notice under
+  // the Phone field): the record is saved after this answer goes out, never
+  // holding up or failing checkout (lib/sms-checkout.ts)
   recordOrderSmsConsentLater(orderSmsConsent({
-    smsOptIn: body?.smsOptIn,
     phone: d.customer_phone,
     email: d.customer_email,
     orderId: order.id,

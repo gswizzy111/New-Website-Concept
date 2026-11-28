@@ -1,8 +1,9 @@
--- Text messages through Telnyx (lib/sms/*, docs/sms.md): order update texts
--- for customers who ticked the box at checkout (order confirmed, cards
--- received, each restoration step, finished, shipped back), the restoration
--- waitlist texts (signup confirmation, "we're open"), STOP / START / HELP,
--- delivery status and customer replies.
+-- Text messages through Telnyx (lib/sms/*, docs/sms.md): automatic order
+-- update texts for every order with a US phone (order confirmed, cards
+-- received, each restoration step, finished, shipped back; orders already in
+-- the shop get a first "we now text" intro), the restoration waitlist texts
+-- (opt-in: signup confirmation, "we're open"), STOP / START / HELP, delivery
+-- status and customer replies.
 --
 -- 1. sms_consents     append-only: who agreed to texts, the exact wording
 --                     they saw (consent_text + consent_version), for which
@@ -27,9 +28,10 @@
 --    sms_consents trigger: a consent saved after that moment queues the
 --                     same text (an order already 'received', as admin
 --                     drop-off orders are created, gets its received text;
---                     one already paid gets 'confirmed'); a waitlist consent
---                     queues the waitlist confirmation (one per phone per
---                     24 hours).
+--                     one already paid gets 'confirmed'); an existing order's
+--                     record ('existing_order') queues only the intro text;
+--                     a waitlist consent queues the waitlist confirmation
+--                     (one per phone per 24 hours).
 --    order_events trigger: the first time any card of an in-shop order
 --                     enters a restoration step in a round (a 'stage_update'
 --                     event, from either site) queues that step's text, in
@@ -54,12 +56,17 @@ create table if not exists sms_consents (
   -- The restoration_waitlist row (uuid). No foreign key, so the waitlist can
   -- still be cleaned up; the consent stays.
   waitlist_id uuid,
-  source text not null check (source in
-    ('restoration_checkout', 'prep_checkout', 'show_dropoff', 'manual_order', 'waitlist')),
+  source text not null,          -- check below: sms_consents_source_check
   consent_text text not null check (btrim(consent_text) <> ''),
   consent_version text not null,
   created_at timestamptz not null default now()
 );
+-- (Re)made on every run, so a rerun after a new source updates it.
+-- 'existing_order': an order already in the shop when texts started (its
+-- phone given with the order; the intro text says how to stop)
+alter table sms_consents drop constraint if exists sms_consents_source_check;
+alter table sms_consents add constraint sms_consents_source_check check (source in
+  ('restoration_checkout', 'prep_checkout', 'show_dropoff', 'manual_order', 'existing_order', 'waitlist'));
 create index if not exists sms_consents_order_idx on sms_consents (order_id, created_at desc) where order_id is not null;
 create index if not exists sms_consents_phone_idx on sms_consents (phone_e164, created_at desc);
 alter table sms_consents enable row level security;
@@ -156,11 +163,11 @@ alter table sms_messages add column if not exists event_id uuid;
 -- after a new kind updates them
 alter table sms_messages drop constraint if exists sms_messages_kind_check;
 alter table sms_messages add constraint sms_messages_kind_check check (kind in
-  ('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'));
+  ('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'));
 -- One of each order text per order, ever
 drop index if exists sms_messages_order_kind_key;
 create unique index if not exists sms_messages_order_kind_key on sms_messages (order_id, kind)
-  where order_id is not null and kind in ('confirmed', 'received', 'completed', 'shipped');
+  where order_id is not null and kind in ('intro', 'confirmed', 'received', 'completed', 'shipped');
 -- One text per step per round per order, whichever card got there first
 drop index if exists sms_messages_progress_key;
 create unique index if not exists sms_messages_progress_key on sms_messages (order_id, step, round)
@@ -285,6 +292,8 @@ create trigger orders_queue_sms
 --   order exactly 'received'                        -> 'received' only (a
 --     walk-in never gets two texts at once)
 --   order paid, cards not here yet                  -> 'confirmed'
+--   an existing order ('existing_order', Admin > Texts) -> 'intro' only,
+--     never the catch-up texts above (it was in the shop before texts)
 --   a waitlist consent                              -> 'waitlist_confirm'
 --     to that phone, unless one was queued for it in the last 24 hours.
 -- Never for cancelled or refunded orders. The send job's own checks (and
@@ -308,7 +317,11 @@ begin
       if v_status is null or v_status = 'cancelled' or coalesce(v_payment, '') = 'refunded' then
         return null;
       end if;
-      if v_status = 'received' then
+      if new.source = 'existing_order' then
+        insert into sms_messages (order_id, kind, to_phone, created_by)
+        values (new.order_id, 'intro', new.phone_e164, 'existing_order')
+        on conflict do nothing;
+      elsif v_status = 'received' then
         insert into sms_messages (order_id, kind, to_phone, created_by)
         values (new.order_id, 'received', new.phone_e164, 'consent')
         on conflict do nothing;
@@ -442,7 +455,7 @@ begin
        from sms_messages q
       where q.status = 'queued'
         and q.send_after <= now()
-        and q.kind in ('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open')
+        and q.kind in ('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open')
       order by q.send_after, q.created_at
       limit greatest(1, least(coalesce(p_limit, 20), 100))
       for update skip locked

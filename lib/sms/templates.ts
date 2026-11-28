@@ -8,7 +8,7 @@
 
 import { STAGE_INFO } from "@/lib/restoration-stages";
 
-export type OrderSmsKind = "confirmed" | "received" | "completed" | "shipped";
+export type OrderSmsKind = "intro" | "confirmed" | "received" | "completed" | "shipped";
 
 /** Where questions go (the same fallback as lib/resend.ts's reply-to). */
 export function smsContactEmail(): string {
@@ -21,7 +21,10 @@ export function orderSmsText(
 ): string {
   const order = gsm(String(v.orderNumber ?? "").trim());
   switch (kind) {
-    // Right after the customer opts in and the order is paid (CTIA: confirm the opt-in)
+    // The first text to an order already in the shop when texts started (Admin > Texts)
+    case "intro":
+      return `The Card Doc: We now send updates by text. You'll get one as order ${order} moves along. Msg & data rates may apply. Reply STOP to opt out.`;
+    // Right after the order is paid (CTIA: the first text confirms the program)
     case "confirmed":
       return `The Card Doc: Thanks for order ${order}! We'll text when your cards arrive, are done and ship. Msg & data rates may apply. Reply HELP for help, STOP to cancel.`;
     case "received":

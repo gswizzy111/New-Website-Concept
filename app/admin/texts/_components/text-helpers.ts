@@ -8,6 +8,7 @@ import { STAGE_INFO } from "@/lib/restoration-stages";
 import type { SmsMessageKind, SmsMessageStatus } from "@/lib/sms/messages";
 
 export const SMS_KIND_LABELS: Record<SmsMessageKind, string> = {
+  intro: "Intro (texts started)",
   confirmed: "Order confirmed",
   received: "Cards received",
   progress: "Restoration step",

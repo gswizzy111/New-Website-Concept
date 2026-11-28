@@ -9,7 +9,7 @@ import { isMissingTable } from "@/lib/sms/db";
  * Phones are E.164 ("+12015551234"): show them with formatPhone().
  */
 
-export type SmsMessageKind = "confirmed" | "received" | "progress" | "completed" | "shipped" | "waitlist_confirm" | "waitlist_open" | "reply";
+export type SmsMessageKind = "intro" | "confirmed" | "received" | "progress" | "completed" | "shipped" | "waitlist_confirm" | "waitlist_open" | "reply";
 export type SmsMessageStatus = "queued" | "sending" | "sent" | "delivered" | "failed" | "unknown" | "skipped" | "expired";
 
 export type SmsMessageRow = {

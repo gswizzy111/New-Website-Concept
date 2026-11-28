@@ -10,6 +10,8 @@ import { formatPhone } from "@/lib/sms/phone";
 import { heldUntil, setupLines, setupReady, smsKindLabel, smsStatusBadge, smsWhen } from "./_components/text-helpers";
 import { ReplyBox } from "./_components/reply-box";
 import { TestTextForm } from "./_components/test-text-form";
+import { ExistingOrdersButton } from "./_components/existing-orders-button";
+import { countExistingOrdersForTexts } from "@/lib/sms/existing-orders";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +61,8 @@ export default async function TextsPage() {
 
   const lines = setupLines(status, sms.setUp, status.fromNumber ? formatPhone(status.fromNumber) : null);
   const ready = setupReady(lines);
+  // Orders already in the shop that don't get texts yet
+  const existing = sms.setUp ? await countExistingOrdersForTexts() : { count: 0, notSetUp: true, error: null };
   const webhookUrl = `${siteUrl()}/api/webhooks/telnyx`;
   const unhandled = sms.inbound.filter((r) => !r.handled_at && !inboundKeyword(r)).length;
 
@@ -77,7 +81,7 @@ export default async function TextsPage() {
       <div className="mb-8">
         <h1 className="font-heading font-black text-3xl text-foreground">Texts</h1>
         <p className="text-muted-foreground text-sm mt-1">
-          Order update texts and the waitlist text, sent through Telnyx only to customers who agreed to texts · replies, STOP and delivery reports come back here · newest first
+          Order update texts (automatic for orders with a US phone, until the customer replies STOP) and the waitlist text (only for people who ticked its box), sent through Telnyx · replies, STOP and delivery reports come back here · newest first
         </p>
       </div>
 
@@ -119,6 +123,30 @@ export default async function TextsPage() {
         <div className="mt-5 pt-5 border-t border-border">
           <TestTextForm disabledReason={ready ? null : "Finish the setup above first (the lines marked with a red X)."} />
         </div>
+      </section>
+
+      {/* Orders already in the shop */}
+      <section className="bg-white rounded-xl border border-border p-6 mb-6" aria-labelledby="sms-existing">
+        <h2 id="sms-existing" className="font-heading font-black text-lg text-foreground mb-1">Orders already in the shop</h2>
+        <p className="text-xs text-muted-foreground mb-4">
+          New orders get text updates on their own. Orders placed before texts started (paid, awaiting cards, received, in progress or completed, with a US phone) can get them too: each gets one intro text that says how to stop, then the usual updates.
+        </p>
+        {existing.error ? (
+          <p role="alert" className="text-sm text-red-600 font-medium">Couldn&apos;t count the orders: {existing.error}</p>
+        ) : (
+          <>
+            <p className="text-sm text-foreground mb-3">
+              {existing.notSetUp
+                ? "Texts aren't set up yet."
+                : existing.count === 0
+                  ? "Every order that can get texts already does."
+                  : `${existing.count} order${existing.count === 1 ? "" : "s"} would start getting text updates.`}
+            </p>
+            {!existing.notSetUp && existing.count > 0 && (
+              <ExistingOrdersButton count={existing.count} disabledReason={ready ? null : "Finish the setup above first (the lines marked with a red X)."} />
+            )}
+          </>
+        )}
       </section>
 
       {/* Replies */}

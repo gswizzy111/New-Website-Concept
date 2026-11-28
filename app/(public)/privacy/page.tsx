@@ -451,9 +451,9 @@ export default function PrivacyPage() {
                 notices and password links).
               </li>
               <li>
-                <strong>Telnyx</strong> delivers our text messages to people who sign up for them
-                and passes on the texts they send back. It receives the phone number and the words
-                of each text, as described in section 14.
+                <strong>Telnyx</strong> delivers our text messages (order updates and
+                restoration-spot alerts) and passes on the texts people send back. It receives the
+                phone number and the words of each text, as described in section 14.
               </li>
               <li>
                 <strong>Netlify</strong> hosts our website and the server code that runs it,
@@ -749,22 +749,32 @@ export default function PrivacyPage() {
           <section id="text-messages">
             <h2 className="caps mb-5 font-display text-[28px] font-black leading-[1] text-ink md:text-[36px] [text-wrap:balance]">14. Text Messages</h2>
             <p>
-              This section covers <strong>The Card Doc text updates</strong>: order updates and
-              restoration-spot alerts by text, for people who sign up for them at checkout or on
-              the restoration waitlist. It applies from November 28, 2026. Our{" "}
+              This section covers <strong>The Card Doc text updates</strong>, our texts by SMS. It
+              applies from November 28, 2026. Our{" "}
               <a href="/sms-terms" className="font-bold text-cobalt underline decoration-2 underline-offset-4 hover:text-ink">
                 SMS Terms
               </a>{" "}
-              explain the program in full.
+              explain the program in full. We send two kinds of texts:
             </p>
-            <p>When you sign up for texts, we collect:</p>
+            <ul className="list-disc space-y-2.5 pl-6">
+              <li>
+                <strong>Order updates</strong> to the phone number you give with an order (reply
+                STOP to stop them)
+              </li>
+              <li>
+                <strong>Restoration-spot alerts</strong> to people who opt in on the restoration
+                waitlist by ticking its text box
+              </li>
+            </ul>
+            <p>For these texts, we collect:</p>
             <ul className="list-disc space-y-2.5 pl-6">
               <li>
                 <strong>Your mobile number</strong>, linked to your order or waitlist sign-up
               </li>
               <li>
-                <strong>A record of your consent:</strong> the exact words next to the box you
-                ticked, their version, and the date and time
+                <strong>A record of how texts started:</strong> the exact words shown to you (the
+                notice under the Phone field at checkout, or the waitlist box you ticked) or your
+                yes in person, their version, and the date and time
               </li>
               <li>
                 <strong>Our texts to you:</strong> what each text said and whether it was delivered
@@ -774,7 +784,7 @@ export default function PrivacyPage() {
               </li>
             </ul>
             <p>
-              We use this only to send the texts you asked for, to read and answer your replies
+              We use this only to send the texts described here, to read and answer your replies
               (we forward them to our team by email), to honor STOP requests, and to show what you
               agreed to and when. Telnyx delivers our texts and receives your phone number and the
               words of each text.
@@ -787,7 +797,8 @@ export default function PrivacyPage() {
             </p>
             <p>
               You can stop texts at any time by replying STOP, and get help by replying HELP. Msg
-              &amp; data rates may apply. Signing up for texts is never a condition of purchase.
+              &amp; data rates may apply. Signing up for restoration-spot alerts is never a
+              condition of purchase.
             </p>
             <p>
               We keep the record of your consent and of any STOP or START reply. These records

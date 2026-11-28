@@ -1,17 +1,21 @@
-import { SMS_MANUAL_CONSENT_TEXT, SMS_ORDER_CONSENT_TEXT, type SmsConsentSource } from "@/lib/sms/consent-text";
+import { SMS_MANUAL_CONSENT_TEXT, SMS_ORDER_NOTICE_TEXT, type SmsConsentSource } from "@/lib/sms/consent-text";
 import { toE164 } from "@/lib/sms/phone";
 
 /**
- * Order text updates at checkout (pure: no network, no database). The
- * restoration, PSA prep and admin manual order forms send `smsOptIn: true`
- * only when their unchecked-by-default box is ticked; each route calls
- * orderSmsConsent() once its order row exists and hands the result to
+ * Order text updates at checkout (pure: no network, no database). Order
+ * texts are automatic (the owner, Nov 28 2026): the restoration and PSA prep
+ * checkouts record a consent for every order with a phone we can text, with
+ * the notice shown under the Phone field (SMS_ORDER_NOTICE_TEXT); a
+ * `smsOptIn` they send is ignored. An order the admin enters (manual and
+ * drop-off orders) still needs the admin's box ("Customer said yes to text
+ * updates", `smsOptIn: true`) and stores SMS_MANUAL_CONSENT_TEXT. Each route
+ * calls orderSmsConsent() once its order row exists and hands the result to
  * recordOrderSmsConsentLater() (lib/sms-checkout-server.ts), which saves it
  * after the answer has gone out. Nothing here can stop or slow an order.
  */
 
-/** Where an order's consent can come from (the waitlist has its own). */
-export type OrderSmsSource = Exclude<SmsConsentSource, "waitlist">;
+/** Where an order's consent can come from at order time (the waitlist and existing orders have their own). */
+export type OrderSmsSource = Exclude<SmsConsentSource, "waitlist" | "existing_order">;
 
 /** What recordSmsConsent() (lib/sms/consents.ts) takes for one order. */
 export type OrderSmsConsent = {
@@ -24,30 +28,32 @@ export type OrderSmsConsent = {
 
 /**
  * The consent to record for a new order, or null when there's nothing to
- * record: the box wasn't ticked (only a real `true` counts), there's no order
- * id, or the phone isn't a number we can text (US/Canada, lib/sms/phone.ts).
- * The customer's own box stores SMS_ORDER_CONSENT_TEXT; an order the admin
- * enters (`byAdmin`, the default for "manual_order") stores
+ * record: no order id, a phone we can't text (US/Canada only,
+ * lib/sms/phone.ts), or an admin-entered order whose box wasn't ticked (only
+ * a real `true` counts). Checkout orders (restoration, PSA prep) store
+ * SMS_ORDER_NOTICE_TEXT whatever `smsOptIn` says; an order the admin enters
+ * (`byAdmin`, the default for "manual_order" and "show_dropoff") stores
  * SMS_MANUAL_CONSENT_TEXT, the words the admin's box shows.
  */
 export function orderSmsConsent(i: {
-  smsOptIn: unknown;
+  /** Admin-entered orders only: the admin's box. Ignored at checkout. */
+  smsOptIn?: unknown;
   phone: string | null | undefined;
   email?: string | null;
   orderId: string | null | undefined;
   source: OrderSmsSource;
   byAdmin?: boolean;
 }): OrderSmsConsent | null {
-  if (i.smsOptIn !== true) return null;
   if (!i.orderId) return null;
   const phone = typeof i.phone === "string" ? i.phone.trim() : "";
   if (!toE164(phone)) return null;
-  const byAdmin = i.byAdmin ?? i.source === "manual_order";
+  const byAdmin = i.byAdmin ?? (i.source === "manual_order" || i.source === "show_dropoff");
+  if (byAdmin && i.smsOptIn !== true) return null;
   return {
     phone,
     email: typeof i.email === "string" && i.email.trim() ? i.email.trim() : null,
     source: i.source,
-    consentText: byAdmin ? SMS_MANUAL_CONSENT_TEXT : SMS_ORDER_CONSENT_TEXT,
+    consentText: byAdmin ? SMS_MANUAL_CONSENT_TEXT : SMS_ORDER_NOTICE_TEXT,
     orderId: i.orderId,
   };
 }
