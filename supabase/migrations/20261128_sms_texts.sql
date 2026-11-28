@@ -22,6 +22,10 @@
 --                     It can never make an order update fail (the old site,
 --                     thecarddoc1.com, shares this table): any error only
 --                     raises a warning.
+--    sms_consents trigger: a consent saved for an order that is already
+--                     'received' (admin drop-off orders are created at that
+--                     status, the consent just after) queues its received
+--                     text the same way.
 -- 6. claim_sms_messages(p_limit): the send job (/api/cron/sms-send) takes
 --    due texts atomically (FOR UPDATE SKIP LOCKED): order texts, and
 --    waitlist texts that were held for texting hours.
@@ -231,6 +235,49 @@ create trigger orders_queue_sms
   for each row
   when (new.status in ('received', 'completed', 'shipped_back') and new.status is distinct from old.status)
   execute function public.queue_order_sms();
+
+-- An order created already 'received' (admin manual / drop-off orders) gets
+-- its consent just after the insert, so the status trigger above never saw a
+-- change: the consent itself queues the received text. Only while the order
+-- is exactly 'received' (not later, not cancelled, not refunded). The send
+-- job's own checks (and its 24-hour expiry) still apply. Any error only
+-- warns: a consent is always saved.
+create or replace function public.queue_order_sms_on_consent()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_status text;
+  v_payment text;
+begin
+  begin
+    if new.order_id is null then
+      return null;
+    end if;
+    select o.status, o.payment_status into v_status, v_payment
+      from orders o
+     where o.id = new.order_id;
+    if v_status is distinct from 'received' or coalesce(v_payment, '') = 'refunded' then
+      return null;
+    end if;
+    insert into sms_messages (order_id, kind, to_phone, created_by)
+    values (new.order_id, 'received', new.phone_e164, 'consent')
+    on conflict do nothing;
+  exception when others then
+    raise warning 'queue_order_sms_on_consent: order % text not queued: %', new.order_id, sqlerrm;
+  end;
+  return null;
+end $function$;
+revoke execute on function public.queue_order_sms_on_consent() from public, anon, authenticated;
+
+drop trigger if exists sms_consents_queue_received on sms_consents;
+create trigger sms_consents_queue_received
+  after insert on sms_consents
+  for each row
+  when (new.order_id is not null)
+  execute function public.queue_order_sms_on_consent();
 
 -- ── 6. The send job's claim ─────────────────────────────────────────────────
 -- Takes up to p_limit due texts (queued, send_after passed), oldest first,
