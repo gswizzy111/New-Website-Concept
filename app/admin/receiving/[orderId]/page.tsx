@@ -24,6 +24,9 @@ import { paymentState } from "../_components/payment";
 import { loadOrderShelves, type ShelfGroup } from "../shelf/_lib/order-shelves";
 import { missingTracking } from "../shelf/_lib/places";
 import { PutInShelf } from "../shelf/_components/put-in-shelf";
+import { loadInboundLabels } from "@/lib/inbound-labels/data";
+import { extraLabelTracking } from "@/lib/inbound-labels/tracking";
+import { anotherPackageLines, inboundLabelEntries, type PackageLine } from "@/lib/inbound-labels/rules";
 
 export const dynamic = "force-dynamic";
 
@@ -116,6 +119,9 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
   const admin = createAdminClient();
   const today = nyToday();
 
+  // Another package on its way: an extra label to send cards in (lib/inbound-labels; none before its migration)
+  const packagesPromise = extraPackages(admin, orderId);
+
   let intake: OrderIntake | null = null;
   let missingOrder = false;
   let schemaMissing = false;
@@ -133,6 +139,8 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
   }
   if (missingOrder) notFound();
 
+  const packageLines = await packagesPromise;
+
   if (!intake) {
     const basic = await basicOrder(orderId);
     if (!basic) notFound();
@@ -143,6 +151,7 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
           <h1 className="font-heading font-black text-3xl text-foreground mt-2">{basic.order.customer_name ?? "Order"}</h1>
           <p className="text-sm text-muted-foreground"><AdminLink href={`/admin/orders/${orderId}`} className="font-bold text-primary hover:underline">{basic.order.order_number}</AdminLink> · {basic.order.customer_email}</p>
           <PaymentBanner paymentStatus={basic.order.payment_status as string | null} />
+          <AnotherPackage lines={packageLines} />
           <p role="status" className="mt-5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
             {schemaMissing ? MIGRATION_NOTICE : `The receiving details couldn't load: ${loadError}`}
           </p>
@@ -251,6 +260,8 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
           )}
         </header>
 
+        <AnotherPackage lines={packageLines} />
+
         {/* Kept mounted after the cards are bagged, so the reload doesn't take its "Print 3 labels" away */}
         {printBox && prepare && (
           <PrintOrderLabels
@@ -340,6 +351,37 @@ export default async function ReceivingOrderPage({ params }: { params: Promise<{
           )}
         </section>
       </div>
+    </div>
+  );
+}
+
+/** The order's extra packages to point out (bought extra labels not delivered, or delivered this week). Never throws. */
+async function extraPackages(admin: ReturnType<typeof createAdminClient>, orderId: string): Promise<PackageLine[]> {
+  try {
+    const extra = await loadInboundLabels(admin, orderId);
+    if (!extra.ok) return [];
+    const rows = extra.rows.filter((r) => r.status === "purchased");
+    if (!rows.length) return [];
+    await extraLabelTracking(admin, rows);
+    return anotherPackageLines(inboundLabelEntries({ firstLabelPath: "" }, rows));
+  } catch (e) {
+    console.warn("[receiving] extra packages not shown:", e instanceof Error ? e.message : e);
+    return [];
+  }
+}
+
+/** "Another package is on its way (tracking …)": its cards are received here like any others. */
+function AnotherPackage({ lines }: { lines: PackageLine[] }) {
+  if (!lines.length) return null;
+  return (
+    <div role="status" className="mt-4 rounded-xl border-2 border-blue-300 bg-blue-50 px-4 py-3 flex flex-col gap-1.5">
+      {lines.map((l) => (
+        <p key={l.id} className={`text-sm font-bold ${l.tone === "arrived" ? "text-green-800" : "text-blue-900"}`}>
+          📦 {l.text}{" "}
+          {l.trackingUrl && <a href={l.trackingUrl} target="_blank" rel="noopener noreferrer" className="font-semibold underline underline-offset-2">Track it</a>}
+        </p>
+      ))}
+      <p className="text-xs text-blue-900">When it arrives, tick its cards below and receive them. Cards the order doesn&apos;t list yet go in with + Add a card.</p>
     </div>
   );
 }

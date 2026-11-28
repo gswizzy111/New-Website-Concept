@@ -12,6 +12,8 @@ import { INTAKE_START } from "@/lib/intake/start";
 import { isMissingSchema, MIGRATION_NOTICE } from "./_components/schema";
 import { parseAdminSearch } from "@/lib/admin-search/parse";
 import { searchOrders } from "@/lib/admin-search/search";
+import { extraLabelTracking } from "@/lib/inbound-labels/tracking";
+import { ARRIVED_DAYS, nyShortDate, type InboundLabelRow } from "@/lib/inbound-labels/rules";
 
 export const dynamic = "force-dynamic";
 
@@ -239,6 +241,9 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
     else if (q.error) loadError ||= q.error.message;
   }
 
+  // Extra packages on the way: orders that got another label to send cards in (lib/inbound-labels)
+  const extraPackages = shown.length > 1 ? await loadExtraPackages(admin) : [];
+
   // Card counts for every order on the page, and bag sizes for the label queue
   const listedOrderIds = [...new Set([...results.map((o) => o.id), ...queueData.flatMap((q) => q.orders.map((o) => o.id))])];
   const { counts, schemaMissing: countsMissing } = await cardCounts(admin, listedOrderIds);
@@ -365,6 +370,32 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
           </div>
         )}
 
+        {extraPackages.length > 0 && (
+          <section aria-labelledby="extra-packages-h" className="mb-6">
+            <h2 id="extra-packages-h" className="font-heading font-black text-lg text-foreground mb-2">
+              Extra packages on the way <span className="text-muted-foreground font-medium text-sm">({extraPackages.length})</span>
+            </h2>
+            <p className="text-xs text-muted-foreground mb-2">Orders that got another label to send cards in. When the package arrives, receive its cards on the order&apos;s page.</p>
+            <ul className="bg-white rounded-xl border border-border divide-y divide-border">
+              {extraPackages.map((p) => (
+                <li key={p.id}>
+                  <AdminLink href={`/admin/receiving/${p.order_id}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 sm:px-5 py-3 min-h-14 hover:bg-secondary/40 transition-colors">
+                    <span className="font-heading font-black text-foreground w-20 shrink-0">{p.orders?.order_number ?? "—"}</span>
+                    <span className="flex-1 min-w-[10rem] text-sm">
+                      <span className="font-semibold text-foreground">{p.orders?.customer_name ?? "—"}</span>
+                      {p.note && <span className="text-muted-foreground"> · {p.note}</span>}
+                    </span>
+                    <span className="text-xs font-mono text-muted-foreground break-all">{p.tracking_number ?? "No tracking number"}</span>
+                    <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${p.delivered_at ? "bg-green-100 text-green-700" : p.tracking_status === "TRANSIT" ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-600"}`}>
+                      {p.delivered_at ? `Delivered ${nyShortDate(p.delivered_at)}` : p.tracking_status === "TRANSIT" ? "On its way" : "Label sent"}
+                    </span>
+                  </AdminLink>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <div className="flex flex-col gap-6">
           {queueData.map((q) => {
             const meta = QUEUES[q.key];
@@ -433,6 +464,32 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
       </div>
     </div>
   );
+}
+
+type ExtraPackage = InboundLabelRow & { orders: { order_number: string; customer_name: string | null } | null };
+
+/**
+ * Bought extra labels (lib/inbound-labels) of the last 60 days not delivered
+ * yet, or delivered in the last ARRIVED_DAYS days, newest first; their live
+ * tracking is saved as it's read. Empty before the migration. Never throws.
+ */
+async function loadExtraPackages(admin: SupabaseClient): Promise<ExtraPackage[]> {
+  try {
+    const since = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString();
+    const arrivedSince = new Date(Date.now() - ARRIVED_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await admin.from("inbound_labels")
+      .select("id, order_id, status, carrier, tracking_number, tracking_url, note, created_at, delivered_at, tracking_status, orders(order_number, customer_name)")
+      .eq("status", "purchased").gte("created_at", since)
+      .or(`delivered_at.is.null,delivered_at.gte.${arrivedSince}`)
+      .order("created_at", { ascending: false }).limit(20);
+    if (error) return [];
+    const rows = (data ?? []) as unknown as ExtraPackage[];
+    await extraLabelTracking(admin, rows);
+    return rows;
+  } catch (e) {
+    console.warn("[receiving] extra packages not shown:", e instanceof Error ? e.message : e);
+    return [];
+  }
 }
 
 /** "Nov 15, 2026" for a stored New York day ("2026-11-15"). */
