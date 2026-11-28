@@ -13,6 +13,10 @@ import { siteUrl } from "@/lib/site-url";
 import { logCheckoutError, getCheckoutErrors } from "@/lib/checkout-error-log";
 import { markGiftCardHoldsPaid } from "@/lib/gift-card-holds";
 import { getSubscriptionPriceCents } from "@/lib/store-config";
+import {
+  PAYMENT_LINK_NOTE_EVENT, PAYMENT_LINK_PAID_EVENT, REPAY_SESSION_TYPE, decideRepay, parseRepayMetadata, statusLabelOf,
+  type RepayMeta,
+} from "@/lib/order-repay";
 
 /** A card added to a paid order, as the add-cards route saved it. */
 type AddedCard = {
@@ -27,7 +31,7 @@ import { RESTORATION_TIERS, UPGRADE_LADDER, getCardPriceCents, getTierById } fro
 import type { RestorationTierId } from "@/lib/restoration-tiers";
 
 type Admin = ReturnType<typeof createAdminClient>;
-type Kind = "restoration" | "prep" | "gift_card" | "shop" | "subscription" | "add_cards" | "tier_upgrade";
+type Kind = "restoration" | "prep" | "gift_card" | "shop" | "subscription" | "add_cards" | "tier_upgrade" | "order_repay";
 
 /** Customer-typed (or outside) text placed in email HTML. */
 const esc = (value: unknown) => escapeHtml(String(value ?? ""));
@@ -350,6 +354,7 @@ async function alertAdmin(session: Stripe.Checkout.Session, code: string, detail
 function sessionKind(session: Stripe.Checkout.Session): Kind | null {
   const type = session.metadata?.type;
   if (type === "gift_card" || type === "shop" || type === "subscription" || type === "add_cards" || type === "tier_upgrade") return type;
+  if (type === REPAY_SESSION_TYPE) return "order_repay";
   if (session.metadata?.order_id) return session.metadata.service_type === "prep" ? "prep" : "restoration";
   return null;
 }
@@ -372,15 +377,16 @@ async function alreadyAlerted(code: string, id: string): Promise<boolean> {
 /**
  * Something threw after the session was claimed. The steps before `stage` are
  * done (a label may be bought), so a retry must not start over: the admin is
- * told what to finish by hand, and Stripe gets a 200.
+ * told what to finish by hand, and Stripe gets a 200. A payment link reports
+ * it as REPAY_INCOMPLETE.
  */
-async function failedAfterClaim(claim: Claim, stage: string, err: unknown): Promise<Response> {
+async function failedAfterClaim(claim: Claim, stage: string, err: unknown, code = "WEBHOOK_FAILED"): Promise<Response> {
   const { session, kind } = claim;
   const message = err instanceof Error ? err.message : String(err);
   console.error(`Stripe webhook (${kind}) stopped at "${stage}" for ${session.id}:`, err);
   await alertAdmin(
     session,
-    "WEBHOOK_FAILED",
+    code,
     `Paid checkout session ${session.id} (${kind}${session.metadata?.order_id ? `, order id ${session.metadata.order_id}` : ""}) stopped at "${stage}": ${message}. The steps before it are done; finish the rest by hand.`,
   );
   await finishClaim(claim, `stopped at ${stage}: ${message}`);
@@ -461,6 +467,601 @@ async function deductWithoutRpc(admin: Admin, giftCardId: string, cents: number)
     if (done?.length) return { applied, remaining: left };
   }
   return { error: "the balance kept changing while it was being updated" };
+}
+
+/**
+ * What a paid restoration or prep checkout writes on its order, from the
+ * session's metadata (a payment link for an unpaid order copies the same
+ * keys, lib/order-repay.ts REPAY_COPIED_KEYS). Moved unchanged from the
+ * restoration branch so handleRepay builds the same update.
+ */
+async function paidOrderPayload(admin: Admin, session: Stripe.Checkout.Session): Promise<Record<string, unknown>> {
+  const gcId = session.metadata?.gift_card_id;
+  const gcDiscount = parseInt(session.metadata?.gift_card_discount_cents ?? "0", 10);
+  const amountCharged = session.amount_total ?? 0;
+  const autoPaymentMethod = gcId && gcDiscount > 0 && amountCharged === 0 ? "gift_card" : "card";
+
+  const updatePayload: Record<string, unknown> = { status: "awaiting_cards", payment_status: "paid", payment_method: autoPaymentMethod };
+  // The payment to refund against (per-card refunds, lib/work-gates.ts)
+  const paidIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+  if (paidIntent) updatePayload.stripe_payment_intent_id = paidIntent;
+
+  // Save insurance, signature, slab crack, and instagram so the admin breakdown can display them
+  const metaInsuranceCents = parseInt(session.metadata?.insurance_declared_value_cents ?? "0", 10);
+  const metaInsuranceType = session.metadata?.insurance_type ?? "";
+  if (metaInsuranceCents > 0) updatePayload.insurance_declared_value_cents = metaInsuranceCents;
+  if (metaInsuranceType && metaInsuranceType !== "none") updatePayload.insurance_type = metaInsuranceType;
+  if (session.metadata?.add_signature_confirmation === "true") updatePayload.add_signature_confirmation = true;
+  const metaSlabCount = parseInt(session.metadata?.slab_crack_count ?? "0", 10);
+  if (metaSlabCount > 0) updatePayload.slab_crack_count = metaSlabCount;
+  if (session.metadata?.instagram_feature === "true") updatePayload.instagram_feature = true;
+  const metaGcDiscount = parseInt(session.metadata?.gift_card_discount_cents ?? "0", 10);
+  if (metaGcDiscount > 0) {
+    updatePayload.gift_card_discount_cents = metaGcDiscount;
+    const metaGcId = session.metadata?.gift_card_id ?? "";
+    if (metaGcId) {
+      const { data: gc } = await admin.from("gift_cards").select("code").eq("id", metaGcId).single();
+      if (gc?.code) updatePayload.gift_card_code = gc.code;
+    }
+  }
+  return updatePayload;
+}
+
+/**
+ * Everything after a restoration or prep order turned paid: the gift card
+ * balance, the prepaid label, the order history, the admin's new-order
+ * email and the customer's confirmation. Moved unchanged from the
+ * restoration branch so a payment link for an order whose checkout expired
+ * (handleRepay) is fulfilled the same way. Returns the saves that failed (for
+ * the admin); `progress.stage` says how far it got if it throws.
+ */
+async function fulfilPaidOrder(
+  admin: Admin,
+  session: Stripe.Checkout.Session,
+  orderId: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  paidOrder: Record<string, any>,
+  progress: { stage: string },
+  /** Added to the payment_received event's metadata (a payment link names itself). */
+  paymentEventMetadata: Record<string, unknown> = {},
+): Promise<string[]> {
+  const isPrep = session.metadata?.service_type === "prep";
+  const rateObjectId = session.metadata?.shipping_rate_object_id;
+  const isInternational = session.metadata?.is_international === "true";
+  const gcId = session.metadata?.gift_card_id;
+  const gcDiscount = parseInt(session.metadata?.gift_card_discount_cents ?? "0", 10);
+  // The payment to refund against (per-card refunds, lib/work-gates.ts)
+  const paidIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+
+  // Purchase prepaid inbound label for buy_label orders (both domestic and international)
+  let shippingLabelUrl: string | null = null;
+  let inboundCustomsFormUrl: string | null = null;
+  let inboundTrackingNumber: string | null = null;
+  let inboundTransactionId: string | null = null;
+  let inboundTrackingUrl: string | null = null;
+  const inboundEta: string | null = null; // no ETA source yet
+  // Why the prepaid label could not be bought, for the admin (order timeline + email)
+  let labelError: string | null = null;
+  // Saves that failed after the order turned paid; the admin gets the list
+  const problems: string[] = [];
+
+  // Consume gift card balance if one was applied. Taken first (one quick
+  // step), so it is spent even if the run dies later, e.g. buying the label.
+  if (gcId && gcDiscount > 0) {
+    await redeemGiftCard(admin, session, gcId, gcDiscount, `Order #${paidOrder.order_number}`);
+  }
+
+  progress.stage = "prepaid label";
+  if (rateObjectId) {
+    // Read insurance and signature from Stripe metadata (passed at checkout time,
+    // avoids depending on DB columns that may not be migrated yet)
+    const insuranceCents = parseInt(session.metadata?.insurance_declared_value_cents ?? "0", 10);
+    const insuranceType = session.metadata?.insurance_type ?? "";
+    // "return" insures only the trip back, applied when the return label is bought
+    const hasInboundInsurance = insuranceCents > 0 && insuranceType !== "" && insuranceType !== "none" && insuranceType !== "return";
+    const wantsSignature = session.metadata?.add_signature_confirmation === "true";
+    try {
+      // The Shippo SDK's TransactionCreateRequest has no `extra` field — it strips it silently.
+      // Call the REST API directly so insurance and signature actually reach Shippo.
+      const txBody: Record<string, unknown> = {
+        rate: rateObjectId,
+        label_file_type: "PDF_4x6",
+        async: false,
+      };
+      if (wantsSignature || hasInboundInsurance) {
+        txBody.extra = {
+          ...(wantsSignature ? { signature_confirmation: "STANDARD" } : {}),
+          ...(hasInboundInsurance ? {
+            insurance: {
+              amount: (insuranceCents / 100).toFixed(2),
+              currency: "USD",
+              provider: "SHIPPO",
+              content: "Trading cards",
+            },
+          } : {}),
+        };
+      }
+      const txRes = await fetch("https://api.goshippo.com/transactions/", {
+        method: "POST",
+        headers: {
+          "Authorization": `ShippoToken ${process.env.SHIPPO_API_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(txBody),
+      });
+      const transaction = await txRes.json() as Record<string, unknown>;
+      if (transaction.status === "SUCCESS" && transaction.label_url) {
+        shippingLabelUrl = transaction.label_url as string;
+        inboundTrackingNumber = (transaction.tracking_number as string) ?? null;
+        inboundTransactionId = (transaction.object_id as string) ?? null;
+        inboundTrackingUrl = (transaction.tracking_url_provider as string) ?? null;
+        // For international shipments, extract customs form URL
+        if (isInternational) {
+          if (transaction.commercial_invoice_url) {
+            inboundCustomsFormUrl = transaction.commercial_invoice_url as string;
+          } else if (Array.isArray(transaction.documents) && transaction.documents.length > 0) {
+            const docs = transaction.documents as Array<{ type?: string; url?: string }>;
+            const customsDoc = docs.find((d) => d.type && /customs|invoice|declaration/i.test(d.type));
+            inboundCustomsFormUrl = (customsDoc ?? docs[0])?.url ?? null;
+          }
+        }
+      } else {
+        console.error("Shippo label purchase failed:", transaction.messages ?? transaction);
+        const messages = Array.isArray(transaction.messages) ? (transaction.messages as Array<{ text?: string }>) : [];
+        labelError = messages.map((m) => m.text).filter(Boolean).join("; ")
+          || (typeof transaction.detail === "string" ? transaction.detail : "")
+          || `Shippo status ${String(transaction.status ?? "unknown")}`;
+      }
+    } catch (err) {
+      console.error("Shippo transaction error:", err);
+      labelError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (shippingLabelUrl) {
+    progress.stage = "save the prepaid label";
+    const labelPatch: Record<string, unknown> = { shipping_label_url: shippingLabelUrl };
+    if (inboundTrackingNumber) labelPatch.inbound_tracking_number = inboundTrackingNumber;
+    if (inboundCustomsFormUrl) labelPatch.inbound_customs_form_url = inboundCustomsFormUrl;
+    // Lets the permanent label link re-sign the label later (lib/label-link.ts)
+    if (inboundTransactionId) labelPatch.inbound_shippo_transaction_id = inboundTransactionId;
+    let { error: labelSaveError } = await admin.from("orders").update(labelPatch).eq("id", orderId);
+    if (labelSaveError && inboundTransactionId && (labelSaveError.code === "42703" || labelSaveError.code === "PGRST204" || labelSaveError.message.includes("inbound_shippo_transaction_id"))) {
+      // A database without the column still gets the label itself
+      delete labelPatch.inbound_shippo_transaction_id;
+      ({ error: labelSaveError } = await admin.from("orders").update(labelPatch).eq("id", orderId));
+    }
+    if (labelSaveError) {
+      console.error(`Prepaid label bought but not saved (order ${orderId}):`, labelSaveError.message, shippingLabelUrl);
+      await alertAdmin(session, "LABEL_NOT_SAVED", `Order #${paidOrder.order_number}: the prepaid label was bought but could not be saved on the order (${labelSaveError.message}). Label: ${shippingLabelUrl}${inboundTrackingNumber ? `, tracking ${inboundTrackingNumber}` : ""}${inboundCustomsFormUrl ? `, customs form ${inboundCustomsFormUrl}` : ""}. Add it to the order by hand; don't buy another. The customer's email still has the label.`);
+    }
+  }
+
+  progress.stage = "order history";
+  const { error: paidEventError } = await admin.from("order_events").insert({
+    order_id: orderId,
+    event_type: "payment_received",
+    description: shippingLabelUrl
+      ? "Payment confirmed — prepaid shipping label generated"
+      : "Payment confirmed via Stripe",
+    is_customer_visible: true,
+    metadata: { stripe_session_id: session.id, stripe_payment_intent_id: paidIntent ?? null, ...paymentEventMetadata },
+  });
+  if (paidEventError) {
+    console.error(`payment_received event not saved (order ${orderId}):`, paidEventError.message);
+    problems.push(`its "payment received" entry was not saved in the order history, which the dashboard and sales reports date the payment from (${paidEventError.message})`);
+  }
+  if (labelError) {
+    const { error: labelEventError } = await admin.from("order_events").insert({
+      order_id: orderId,
+      event_type: "label_failed",
+      description: `Prepaid label could not be created: ${labelError.slice(0, 300)}. Use Regenerate label on this order.`,
+      is_customer_visible: false,
+    });
+    if (labelEventError) {
+      console.error(`label_failed event not saved (order ${orderId}):`, labelEventError.message);
+      problems.push(`the prepaid label could not be bought (${labelError.slice(0, 300)}) and that note was not saved on the order (${labelEventError.message}); use Regenerate label`);
+    }
+  }
+
+  // Notify admin of new restoration order
+  progress.stage = "admin new order email";
+  const adminEmail = process.env.ADMIN_NOTIFY_EMAIL ?? process.env.BUSINESS_SHIPPING_EMAIL ?? "";
+  const appUrl2 = siteUrl();
+  const o = paidOrder;
+  const shipFromAddr = o.ship_from_address as Record<string, string> | null;
+  const addressLine = shipFromAddr
+    ? `${shipFromAddr.street1}${shipFromAddr.street2 ? `, ${shipFromAddr.street2}` : ""}, ${shipFromAddr.city}, ${shipFromAddr.state} ${shipFromAddr.zip}`
+    : "—";
+
+  const inboundShippingBlock = inboundTrackingNumber
+    ? `
+    <div style="background:#fbfaf9;border:1px solid #e6e4e2;border-radius:12px;padding:16px;margin:16px 0">
+      <p style="margin:0 0 4px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#2d2b29">Inbound Tracking</p>
+      <p style="margin:0 0 8px;font-family:monospace;font-size:18px;font-weight:900;color:#1e1d1a">${esc(inboundTrackingNumber)}</p>
+      ${inboundEta ? `<p style="margin:0 0 4px;font-size:13px;color:#2d2b29">Estimated arrival: <strong>${new Date(inboundEta).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</strong></p>` : ""}
+      ${inboundTrackingUrl ? `<a href="${esc(inboundTrackingUrl)}" style="font-size:13px;color:#2d2b29">Track on carrier website →</a>` : ""}
+    </div>`
+    : labelError
+    ? `<p style="font-size:14px;color:#b91c1c;"><strong>Prepaid label failed:</strong> ${esc(labelError.slice(0, 300))}. Open the order and use Regenerate label.</p>`
+    : `<p style="font-size:14px;color:#666;">Customer is self-shipping — no prepaid label.</p>`;
+
+  await sendEmail("Admin new order email", {
+    from: fromEmail,
+    to: adminEmail,
+    subject: isPrep
+      ? `🔬 New Prep Order #${o.order_number} — ${o.customer_name}`
+      : `📦 New Restoration Order #${o.order_number} — ${o.customer_name}`,
+    html: `
+      <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
+        <h1 style="font-size:20px;font-weight:900">${isPrep ? "New prep order!" : "New restoration order!"}</h1>
+        <p><strong>${esc(o.customer_name)}</strong> just placed order <strong>#${esc(o.order_number)}</strong>.</p>
+        <table style="font-size:14px;width:100%;border-collapse:collapse;margin:12px 0">
+          <tr><td style="padding:4px 0;color:#666;width:120px">Email</td><td style="font-weight:600">${esc(o.customer_email)}</td></tr>
+          <tr><td style="padding:4px 0;color:#666">Phone</td><td style="font-weight:600">${esc(o.customer_phone ?? "—")}</td></tr>
+          <tr><td style="padding:4px 0;color:#666">Address</td><td style="font-weight:600">${esc(addressLine)}</td></tr>
+          <tr><td style="padding:4px 0;color:#666">Shipping</td><td style="font-weight:600">${esc(o.inbound_carrier ? `${o.inbound_carrier} — ${o.inbound_service_level}` : o.return_carrier ? `Self-ship; return paid: ${o.return_carrier} — ${o.return_service_level}` : "Self-ship")}</td></tr>
+        </table>
+        ${inboundShippingBlock}
+        <a href="${appUrl2}/admin/orders/${esc(orderId)}" style="display:inline-block;background:#c0392b;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;margin-top:8px">View Order</a>
+      </div>
+    `,
+  });
+
+  // Send confirmation email to restoration customer
+  progress.stage = "confirmation email";
+  const order = paidOrder;
+  const appUrl = siteUrl();
+  const trackingUrl = `${appUrl}/orders/${order.order_number}`;
+
+  const firstName = order.customer_name?.split(" ")[0] ?? "there";
+  // The signed Terms and slab authorizations, stored and attached (lib/signed-pdfs.ts)
+  const signedDocs = await signedPdfAttachments(admin, orderId!).catch((err) => {
+    console.error("Signed PDFs failed:", err);
+    return [];
+  });
+  const shippingSection = shippingLabelUrl
+    ? `<div style="background:#fff5f0;border:2px solid #feb993;border-radius:12px;padding:24px;margin:24px 0">
+      <p style="margin:0 0 6px;font-size:18px;font-weight:900;color:#5c1f08">📦 Your Prepaid Shipping Label Is Ready</p>
+      ${isInternational ? `<div style="background:#fef9c3;border:1px solid #fde047;border-radius:8px;padding:12px;margin-bottom:14px"><p style="margin:0;font-size:13px;font-weight:700;color:#92400e">⚠️ International shipment — you MUST bring this to a carrier counter or post office in person. Do not drop in a mailbox. You may also need to present the customs form to the agent.</p></div>` : ""}
+      <p style="margin:0 0 16px;color:#7c2704;font-size:14px;line-height:1.6">We've generated a prepaid label for you. Just:</p>
+      <ol style="margin:0 0 16px;padding-left:20px;color:#7c2704;font-size:14px;line-height:2">
+        <li>Package your cards securely in a bubble mailer or small box</li>
+        <li>Print the label${isInternational && inboundCustomsFormUrl ? " and customs form" : ""} and tape the label to the outside</li>
+        <li>${isInternational ? "Bring the package to your nearest post office or carrier counter — do not use a mailbox" : "Drop the package off at your nearest carrier location"}</li>
+      </ol>
+      <a href="${esc(shippingLabelUrl)}" style="display:inline-block;background:#a23200;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">⬇ Download Shipping Label (PDF)</a>
+      ${isInternational && inboundCustomsFormUrl ? `<br><br><a href="${esc(inboundCustomsFormUrl)}" style="display:inline-block;background:#1e1d1a;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">⬇ Download Customs Form (PDF)</a>` : ""}
+    </div>`
+    : `<div style="background:#fefce8;border:2px solid #fbbf24;border-radius:12px;padding:24px;margin:24px 0">
+      <p style="margin:0 0 6px;font-size:18px;font-weight:900;color:#78350f">📬 Ship Your Cards To Us</p>
+      <p style="margin:0 0 12px;color:#92400e;font-size:14px;line-height:1.6">Please send your cards using a tracked, insured shipping method (USPS Priority, UPS, or FedEx recommended).</p>
+      <ol style="margin:0 0 16px;padding-left:20px;color:#92400e;font-size:14px;line-height:2">
+        <li>Package your cards securely in a bubble mailer or small box</li>
+        <li>Write your order number <strong>#${esc(order.order_number)}</strong> on the inside</li>
+        <li>Ship to the address below and save your tracking number</li>
+      </ol>
+      <div style="background:#fff8e1;border:1px solid #fde68a;border-radius:8px;padding:14px">
+        <p style="margin:0;color:#78350f;font-weight:700;font-size:15px;line-height:1.8">
+          ${process.env.BUSINESS_SHIPPING_NAME ?? "The Card Doc"}<br>
+          ${process.env.BUSINESS_SHIPPING_STREET1 ?? ""}${process.env.BUSINESS_SHIPPING_STREET2 ? `<br>${process.env.BUSINESS_SHIPPING_STREET2}` : ""}<br>
+          ${process.env.BUSINESS_SHIPPING_CITY ?? ""}, ${process.env.BUSINESS_SHIPPING_STATE ?? ""} ${process.env.BUSINESS_SHIPPING_ZIP ?? ""}<br>
+          United States
+        </p>
+      </div>
+    </div>`;
+
+  const confirmationError = await sendEmail("Confirmation email", {
+    from: fromEmail,
+    to: order.customer_email,
+    subject: isPrep
+      ? `Prep Order Confirmed — ${businessName} #${order.order_number}`
+      : `Restoration Order Confirmed — ${businessName} #${order.order_number}`,
+    html: `
+      <div style="font-family:Helvetica,Arial,sans-serif;max-width:580px;margin:0 auto;color:#111">
+        <div style="background:#a23200;border-radius:12px 12px 0 0;padding:24px;text-align:center">
+          <p style="margin:0;color:#fed8c4;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em">${businessName}</p>
+          <h1 style="font-family:Georgia,'Times New Roman',serif;margin:6px 0 0;color:#fff;font-size:28px;font-weight:900">${isPrep ? "Prep Order Confirmed ✓" : "Restoration Order Confirmed ✓"}</h1>
+        </div>
+        <div style="background:#fff;border:1px solid #e6e4e2;border-top:0;border-radius:0 0 12px 12px;padding:28px">
+          <p style="color:#666;margin:0 0 4px;font-size:13px">Order number</p>
+          <p style="margin:0 0 20px;font-size:22px;font-weight:900;color:#111">#${esc(order.order_number)}</p>
+          <p style="margin:0 0 20px;font-size:15px;color:#333;line-height:1.6">Hi ${esc(firstName)}! 👋 Thank you for your ${isPrep ? "prep" : "restoration"} order. Here's what to do next to get your cards to us.</p>
+          ${shippingSection}
+          ${signedDocs.length ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your signed copy of the Terms of Service${signedDocs.length > 1 ? " and slab removal authorizations are" : " is"} attached as PDF${signedDocs.length > 1 ? "s" : ""}. Please keep ${signedDocs.length > 1 ? "them" : "it"} for your records.</p>` : ""}
+          <div style="text-align:center;margin:24px 0">
+            <a href="${esc(trackingUrl)}" style="display:inline-block;background:#111;color:#fff;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">View Your Order Status →</a>
+          </div>
+          <hr style="border:none;border-top:1px solid #e6e4e2;margin:24px 0">
+          <p style="font-size:13px;color:#666;margin:0 0 6px">Questions? We're always happy to help:</p>
+          <p style="font-size:13px;color:#333;margin:0">Instagram: <a href="https://instagram.com/the_card_doc" style="color:#a23200;font-weight:600">@the_card_doc</a></p>
+        </div>
+      </div>
+    `,
+    ...(signedDocs.length ? { attachments: signedDocs } : {}),
+  });
+  if (confirmationError) {
+    // Shown on the order's timeline, so the admin can send the details (and label) by hand
+    const { error: emailEventError } = await admin.from("order_events").insert({
+      order_id: orderId,
+      event_type: "email_failed",
+      description: `Order confirmation email could not be sent: ${confirmationError.slice(0, 300)}`,
+      is_customer_visible: false,
+    });
+    if (emailEventError) {
+      console.error(`email_failed event not saved (order ${orderId}):`, emailEventError.message);
+      problems.push(`the confirmation email could not be sent (${confirmationError.slice(0, 300)}) and that note was not saved on the order (${emailEventError.message}); use Resend Confirmation`);
+    }
+  }
+
+  return problems;
+}
+
+// ── Payment links (lib/payment-links.ts, lib/order-repay.ts) ─────────────────
+// The admin sends a new Stripe Checkout link for an order refunded or
+// cancelled by mistake, or one whose checkout expired. Its session carries
+// metadata.type "order_repay" and is saved in order_payment_links before it
+// is sent. handleRepay records a paid one once (the claim), and only when the
+// saved link matches the session (decideRepay); the restoration branch never
+// sees it.
+
+const LINKS_TABLE = "order_payment_links";
+const etTime = (iso: string) => new Date(iso).toLocaleString("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+}) + " ET";
+
+type LinkRow = { id: string; order_id: string; stripe_session_id: string; amount_cents: number; status: string; created_by: string | null; created_at: string };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type OrderRow = Record<string, any>;
+
+const intentOf = (session: Stripe.Checkout.Session) =>
+  (typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id) ?? null;
+
+/** Marks the link paid; returns what went wrong, or null. */
+async function markLinkPaid(admin: Admin, linkId: string, paymentIntentId: string | null): Promise<string | null> {
+  const { error } = await admin.from(LINKS_TABLE)
+    .update({ status: "paid", paid_at: new Date().toISOString(), stripe_payment_intent_id: paymentIntentId })
+    .eq("id", linkId);
+  return error ? error.message : null;
+}
+
+/** A staff-only note in the order's history; returns what went wrong, or null. */
+async function linkNote(admin: Admin, orderId: string, description: string, metadata: Record<string, unknown>): Promise<string | null> {
+  const { error } = await admin.from("order_events").insert({
+    order_id: orderId,
+    event_type: PAYMENT_LINK_NOTE_EVENT,
+    description,
+    is_customer_visible: false,
+    metadata,
+  });
+  return error ? error.message : null;
+}
+
+/** Who sent the link and when, for notes. */
+const sentBy = (link: LinkRow | null) => link ? `the payment link ${link.created_by ?? "an admin"} sent ${etTime(link.created_at)}` : "its payment link";
+
+/**
+ * A paid payment link session:
+ * - restore: a refunded order turns paid again with the status it had before
+ *   it was cancelled, and the payment is added to its total and history the
+ *   way added cards are (a "payment_link_paid" event the dashboard counts);
+ * - first_payment: an unpaid order goes through the normal paid-checkout steps
+ *   (fulfilPaidOrder), as its own checkout would have;
+ * - extra_payment: the order was paid again some other way first, so the money
+ *   is added to its total and history (a refund then balances out) and the
+ *   admin is told;
+ * - reject: the session doesn't match a link this site saved: nothing changes
+ *   and the admin is told.
+ * Problems are reported as REPAY_INCOMPLETE.
+ */
+async function handleRepay(admin: Admin, session: Stripe.Checkout.Session, eventCreated: number): Promise<Response> {
+  const meta = parseRepayMetadata(session.metadata as Record<string, string> | null);
+  const orderIdHint = meta?.orderId ?? session.metadata?.order_id ?? null;
+  const claim = await claimSession(admin, session, "order_repay", eventCreated, orderIdHint);
+  if (claim instanceof Response) return claim;
+
+  const rejected = async (why: string) => {
+    await alertAdmin(
+      session,
+      "REPAY_INCOMPLETE",
+      `Payment link session ${session.id}${orderIdHint ? ` (order id ${orderIdHint})` : ""} was paid (${usd(session.amount_total ?? 0)}${intentOf(session) ? `, payment ${intentOf(session)}` : ""}), but it was not recorded: ${why}. Nothing was changed on the order. Check the payment in Stripe, then record or refund it by hand.`,
+    );
+    await finishClaim(claim, `not recorded: ${why}`);
+    return Response.json({ received: true, ignored: "payment link not recorded" });
+  };
+  if (!meta) return rejected("its metadata is missing or incomplete");
+
+  // Reads only: nothing has changed yet, so a failure lets Stripe send it again
+  const { data: linkData, error: linkError } = await admin.from(LINKS_TABLE)
+    .select("id, order_id, stripe_session_id, amount_cents, status, created_by, created_at")
+    .eq("stripe_session_id", session.id).maybeSingle();
+  if (linkError && !missingSchema(linkError)) return retryLater(claim, `could not read the payment link (${linkError.message})`);
+  const link = (linkData ?? null) as LinkRow | null;
+  const { data: order, error: orderError } = await admin.from("orders").select("*").eq("id", meta.orderId).maybeSingle();
+  if (orderError) return retryLater(claim, `could not read the order (${orderError.message})`);
+  // A payment already in the order's history (the link row may not say so yet)
+  const { data: recorded, error: recordedError } = await admin.from("order_events").select("id")
+    .eq("order_id", meta.orderId)
+    .in("event_type", [PAYMENT_LINK_PAID_EVENT, "payment_received"])
+    .eq("metadata->>stripe_session_id", session.id)
+    .limit(1);
+  if (recordedError) return retryLater(claim, `could not check the order history (${recordedError.message})`);
+
+  const decision = decideRepay({
+    meta,
+    session: { id: session.id, amount_total: session.amount_total, currency: session.currency, mode: session.mode, payment_status: session.payment_status },
+    link: link ? { id: link.id, order_id: link.order_id, stripe_session_id: link.stripe_session_id, amount_cents: link.amount_cents, status: link.status } : null,
+    order: order ? { status: order.status ?? null, payment_status: order.payment_status ?? null } : null,
+    recordedInHistory: !!recorded?.length,
+  });
+  if (decision.action === "reject") return rejected(decision.why);
+  if (decision.action === "already_recorded") {
+    if (link && link.status !== "paid") {
+      const markError = await markLinkPaid(admin, link.id, intentOf(session));
+      if (markError) console.error(`Payment link ${link.id} not marked paid:`, markError);
+    }
+    await finishClaim(claim, "payment link already recorded");
+    return Response.json({ received: true, duplicate: true });
+  }
+  if (decision.action === "first_payment") return firstLinkPayment(claim, meta, order as OrderRow, link!, decision.keepStatus);
+  return addLinkPayment(claim, meta, order as OrderRow, link!, decision.action === "restore" ? null : decision.why);
+}
+
+/**
+ * An unpaid order paid by its link: the same steps as its own checkout's
+ * payment (paidOrderPayload, fulfilPaidOrder), so it turns paid only from
+ * pending, failed or no payment, exactly as a new checkout's payment does.
+ */
+async function firstLinkPayment(claim: Claim, meta: RepayMeta, order: OrderRow, link: LinkRow, keepStatus: boolean): Promise<Response> {
+  const { admin, session } = claim;
+  const orderId = meta.orderId;
+  const updatePayload = await paidOrderPayload(admin, session);
+  // Awaiting Cards, as a paid checkout makes it; a status changed by hand stays
+  if (keepStatus) delete updatePayload.status;
+  else updatePayload.status = meta.restoreStatus;
+  // An order whose checkout never reached Stripe gets this session, so refunds find its payment
+  if (!order.stripe_session_id) updatePayload.stripe_session_id = session.id;
+  // The admin charged less than the order's total: what was paid is its total
+  // from now on, so refunds and the reports match the money
+  const totalBefore = (order.total_cents as number | null) ?? null;
+  const lowered = totalBefore !== null && meta.amountCents < totalBefore;
+  if (lowered) updatePayload.total_cents = meta.amountCents;
+
+  // Only while it is still unpaid and as read (the same guard as a new checkout's payment)
+  let update = admin.from("orders").update(updatePayload).eq("id", orderId)
+    .or("payment_status.is.null,payment_status.in.(pending,failed)");
+  update = order.status == null ? update.is("status", null) : update.eq("status", order.status);
+  update = totalBefore === null ? update.is("total_cents", null) : update.eq("total_cents", totalBefore);
+  const { data: updated, error } = await update.select();
+  if (error) return retryLater(claim, `could not mark the order paid (${error.message})`);
+  // Paid or changed in between: Stripe sends it again, and the next try reads it afresh
+  if (!updated?.length) return retryLater(claim, "the order changed while this payment link's payment was being recorded");
+
+  const progress = { stage: "gift card" };
+  try {
+    const problems = await fulfilPaidOrder(admin, session, orderId, updated[0], progress, { payment_link_id: meta.linkId });
+    const paymentIntentId = intentOf(session);
+    progress.stage = "payment link record";
+    const markError = await markLinkPaid(admin, meta.linkId, paymentIntentId);
+    if (markError) problems.push(`the payment link was not marked paid (${markError})`);
+    if (order.inbound_method === "buy_label" && !session.metadata?.shipping_rate_object_id) {
+      problems.push("no prepaid label was bought, because the order's own checkout left no shipping rate to buy it with: use Regenerate label on the order");
+    }
+    progress.stage = "payment link note";
+    const noteError = await linkNote(
+      admin,
+      orderId,
+      `Paid ${usd(meta.amountCents)} by ${sentBy(link)}.`
+        + (lowered ? ` The order's total was ${usd(totalBefore!)}; it is now ${usd(meta.amountCents)}, the amount the link charged.` : "")
+        + (keepStatus ? ` Its status (${statusLabelOf(String(order.status))}) was kept.` : "")
+        + ` Stripe payment ${paymentIntentId ?? "unknown"}, session ${session.id}.`,
+      { payment_link_id: meta.linkId, amount_cents: meta.amountCents, stripe_payment_intent_id: paymentIntentId },
+    );
+    if (noteError) problems.push(`the payment link note was not saved in the order history (${noteError})`);
+    if (problems.length) {
+      await alertAdmin(session, "REPAY_INCOMPLETE", `Order #${updated[0].order_number} was paid by its payment link (session ${session.id}, ${usd(meta.amountCents)}), but ${problems.join("; ")}. Fix this by hand.`);
+    }
+    await finishClaim(claim, problems.join("; ") || undefined);
+    return Response.json({ received: true });
+  } catch (err) {
+    return failedAfterClaim(claim, `${progress.stage} (the order was marked paid by its payment link)`, err, "REPAY_INCOMPLETE");
+  }
+}
+
+/**
+ * A link's payment added to the order like added cards: its total and a
+ * customer-visible "payment_link_paid" entry the dashboard and reports count.
+ * `extraWhy` null: the refunded order is restored (paid again, its earlier
+ * status back), the only way a refunded order turns paid, and only for a
+ * verified link. Otherwise the order was paid again some other way first: its
+ * statuses stay, and the admin is told the customer may have paid twice.
+ */
+async function addLinkPayment(claim: Claim, meta: RepayMeta, order: OrderRow, link: LinkRow, extraWhy: string | null): Promise<Response> {
+  const { admin, session } = claim;
+  const orderId = meta.orderId;
+  const restore = extraWhy === null;
+  const totalBefore = (order.total_cents as number | null) ?? null;
+  const totalAfter = (totalBefore ?? 0) + meta.amountCents;
+  const values: Record<string, unknown> = { total_cents: totalAfter };
+  if (restore) {
+    values.payment_status = "paid";
+    values.status = meta.restoreStatus;
+  }
+  // Writes only if the order is still as read: a payment, refund or status
+  // change in between makes it write nothing, and Stripe sends it again
+  let update = admin.from("orders").update(values).eq("id", orderId);
+  update = totalBefore === null ? update.is("total_cents", null) : update.eq("total_cents", totalBefore);
+  update = order.payment_status == null ? update.is("payment_status", null) : update.eq("payment_status", order.payment_status);
+  update = order.status == null ? update.is("status", null) : update.eq("status", order.status);
+  const { data: changed, error } = await update.select("id, order_number");
+  if (error) return retryLater(claim, `could not add the payment to the order (${error.message})`);
+  if (!changed?.length) return retryLater(claim, "the order changed while this payment link's payment was being recorded");
+
+  const orderNumber = changed[0].order_number ?? order.order_number;
+  const paymentIntentId = intentOf(session);
+  let stage = "payment link record";
+  try {
+    const problems: string[] = [];
+    const markError = await markLinkPaid(admin, meta.linkId, paymentIntentId);
+    if (markError) problems.push(`the payment link was not marked paid (${markError})`);
+
+    stage = "order history";
+    const { error: eventError } = await admin.from("order_events").insert({
+      order_id: orderId,
+      event_type: PAYMENT_LINK_PAID_EVENT,
+      // The dashboard and reports read the amount from the first "$" here
+      description: `Payment received — ${usd(meta.amountCents)} through a new payment link`,
+      is_customer_visible: true,
+      // The payment behind it, for refunds and for spotting a repeat
+      metadata: { stripe_session_id: session.id, stripe_payment_intent_id: paymentIntentId, amount_cents: meta.amountCents, payment_link_id: meta.linkId },
+    });
+    if (eventError) problems.push(`the "payment received" entry was not saved in the order history, which the dashboard and reports count the payment from (${eventError.message})`);
+
+    stage = "payment link note";
+    const refunded = (order.refunded_cents as number | null) ?? 0;
+    const noteError = await linkNote(
+      admin,
+      orderId,
+      restore
+        ? `Paid ${usd(meta.amountCents)} by ${sentBy(link)}: the order is paid again and back to ${statusLabelOf(meta.restoreStatus)} (it was cancelled and refunded). Its total is now ${usd(totalAfter)}, with ${usd(refunded)} refunded. Stripe payment ${paymentIntentId ?? "unknown"}, session ${session.id}.`
+        : `Paid ${usd(meta.amountCents)} by ${sentBy(link)}, but ${extraWhy}. The payment was added to the order's total (now ${usd(totalAfter)}) so it can be refunded; nothing else changed. Stripe payment ${paymentIntentId ?? "unknown"}, session ${session.id}.`,
+      { payment_link_id: meta.linkId, amount_cents: meta.amountCents, stripe_payment_intent_id: paymentIntentId },
+    );
+    if (noteError) problems.push(`the payment link note was not saved in the order history (${noteError})`);
+
+    stage = "admin email";
+    const adminEmail = process.env.ADMIN_NOTIFY_EMAIL ?? process.env.BUSINESS_SHIPPING_EMAIL ?? "";
+    if (adminEmail) {
+      await sendEmail("Payment link paid email", {
+        from: fromEmail,
+        to: adminEmail,
+        subject: `💳 Payment link paid — Order #${orderNumber} — ${order.customer_name ?? ""}`,
+        html: `
+          <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
+            <h1 style="font-size:20px;font-weight:900">Payment link paid</h1>
+            <p><strong>${esc(order.customer_name)}</strong> paid <strong>${usd(meta.amountCents)}</strong> on order <strong>#${esc(orderNumber)}</strong>.</p>
+            <p style="font-size:14px">${restore ? `The order is paid again and back to <strong>${esc(statusLabelOf(meta.restoreStatus))}</strong>.` : `The order was already paid another way, so check whether the customer paid twice.`}</p>
+            <a href="${siteUrl()}/admin/orders/${esc(orderId)}" style="display:inline-block;background:#c0392b;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;margin-top:8px">View Order</a>
+          </div>
+        `,
+      });
+    }
+
+    if (!restore) {
+      const issueRefundOff = order.payment_status !== "paid";
+      await alertAdmin(
+        session,
+        "REPAY_INCOMPLETE",
+        `Order #${orderNumber}: payment link session ${session.id} was paid (${usd(meta.amountCents)}${paymentIntentId ? `, payment ${paymentIntentId}` : ""}), but ${extraWhy}${link.status === "void" ? " (this link had been replaced by a newer one)" : ""}. The customer may have paid twice. The payment was added to the order's total and history so a refund balances out; its status and payment status were not changed. If it isn't owed, refund ${usd(meta.amountCents)}${issueRefundOff ? ` from the Stripe Dashboard (payment ${paymentIntentId ?? "of this session"}): the order isn't marked paid, so Issue Refund is off` : " with Issue Refund"}.${problems.length ? ` Also: ${problems.join("; ")}.` : ""}`,
+      );
+    } else if (problems.length) {
+      await alertAdmin(session, "REPAY_INCOMPLETE", `Order #${orderNumber} was paid again by its payment link (session ${session.id}, ${usd(meta.amountCents)}) and is back to ${statusLabelOf(meta.restoreStatus)}, but ${problems.join("; ")}. Fix this by hand.`);
+    }
+    await finishClaim(claim, [restore ? "" : `extra payment: ${extraWhy}`, ...problems].filter(Boolean).join("; ") || undefined);
+    return Response.json({ received: true });
+  } catch (err) {
+    return failedAfterClaim(claim, `${stage} (the payment was added to the order's total${restore ? " and the order was marked paid" : ""})`, err, "REPAY_INCOMPLETE");
+  }
 }
 
 export async function POST(request: Request) {
@@ -1298,6 +1899,13 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
       return Response.json({ received: true });
     }
 
+    // ── Payment link (lib/payment-links.ts) ─────────────────────────────
+    // Before the restoration branch: its session names an order too, but only
+    // handleRepay may record it (and never as a new checkout's payment)
+    if (session.metadata?.type === REPAY_SESSION_TYPE) {
+      return handleRepay(admin, session, event.created);
+    }
+
     // ── Restoration order ─────────────────────────────────────────────────
     const orderId = session.metadata?.order_id;
     // Stripe Payment Link sales (and anything else this site didn't start) carry
@@ -1306,37 +1914,7 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
 
     const isPrep = session.metadata?.service_type === "prep";
     const kind: Kind = isPrep ? "prep" : "restoration";
-    const rateObjectId = session.metadata?.shipping_rate_object_id;
-    const isInternational = session.metadata?.is_international === "true";
-
-    const gcId = session.metadata?.gift_card_id;
-    const gcDiscount = parseInt(session.metadata?.gift_card_discount_cents ?? "0", 10);
-    const amountCharged = session.amount_total ?? 0;
-    const autoPaymentMethod = gcId && gcDiscount > 0 && amountCharged === 0 ? "gift_card" : "card";
-
-    const updatePayload: Record<string, unknown> = { status: "awaiting_cards", payment_status: "paid", payment_method: autoPaymentMethod };
-    // The payment to refund against (per-card refunds, lib/work-gates.ts)
-    const paidIntent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
-    if (paidIntent) updatePayload.stripe_payment_intent_id = paidIntent;
-
-    // Save insurance, signature, slab crack, and instagram so the admin breakdown can display them
-    const metaInsuranceCents = parseInt(session.metadata?.insurance_declared_value_cents ?? "0", 10);
-    const metaInsuranceType = session.metadata?.insurance_type ?? "";
-    if (metaInsuranceCents > 0) updatePayload.insurance_declared_value_cents = metaInsuranceCents;
-    if (metaInsuranceType && metaInsuranceType !== "none") updatePayload.insurance_type = metaInsuranceType;
-    if (session.metadata?.add_signature_confirmation === "true") updatePayload.add_signature_confirmation = true;
-    const metaSlabCount = parseInt(session.metadata?.slab_crack_count ?? "0", 10);
-    if (metaSlabCount > 0) updatePayload.slab_crack_count = metaSlabCount;
-    if (session.metadata?.instagram_feature === "true") updatePayload.instagram_feature = true;
-    const metaGcDiscount = parseInt(session.metadata?.gift_card_discount_cents ?? "0", 10);
-    if (metaGcDiscount > 0) {
-      updatePayload.gift_card_discount_cents = metaGcDiscount;
-      const metaGcId = session.metadata?.gift_card_id ?? "";
-      if (metaGcId) {
-        const { data: gc } = await admin.from("gift_cards").select("code").eq("id", metaGcId).single();
-        if (gc?.code) updatePayload.gift_card_code = gc.code;
-      }
-    }
+    const updatePayload = await paidOrderPayload(admin, session);
 
     const claim = await claimSession(admin, session, kind, event.created, orderId);
     if (claim instanceof Response) return claim;
@@ -1363,275 +1941,16 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
       return Response.json({ received: true, duplicate: true });
     }
 
-    // Purchase prepaid inbound label for buy_label orders (both domestic and international)
-    let shippingLabelUrl: string | null = null;
-    let inboundCustomsFormUrl: string | null = null;
-    let inboundTrackingNumber: string | null = null;
-    let inboundTransactionId: string | null = null;
-    let inboundTrackingUrl: string | null = null;
-    const inboundEta: string | null = null; // no ETA source yet
-    // Why the prepaid label could not be bought, for the admin (order timeline + email)
-    let labelError: string | null = null;
-    // Saves that failed after the order turned paid; the admin gets the list
-    const problems: string[] = [];
-    let stage = "gift card";
+    const progress = { stage: "gift card" };
     try {
-      // Consume gift card balance if one was applied. Taken first (one quick
-      // step), so it is spent even if the run dies later, e.g. buying the label.
-      if (gcId && gcDiscount > 0) {
-        await redeemGiftCard(admin, session, gcId, gcDiscount, `Order #${updated[0].order_number}`);
-      }
-
-      stage = "prepaid label";
-      if (rateObjectId) {
-        // Read insurance and signature from Stripe metadata (passed at checkout time,
-        // avoids depending on DB columns that may not be migrated yet)
-        const insuranceCents = parseInt(session.metadata?.insurance_declared_value_cents ?? "0", 10);
-        const insuranceType = session.metadata?.insurance_type ?? "";
-        // "return" insures only the trip back, applied when the return label is bought
-        const hasInboundInsurance = insuranceCents > 0 && insuranceType !== "" && insuranceType !== "none" && insuranceType !== "return";
-        const wantsSignature = session.metadata?.add_signature_confirmation === "true";
-        try {
-          // The Shippo SDK's TransactionCreateRequest has no `extra` field — it strips it silently.
-          // Call the REST API directly so insurance and signature actually reach Shippo.
-          const txBody: Record<string, unknown> = {
-            rate: rateObjectId,
-            label_file_type: "PDF_4x6",
-            async: false,
-          };
-          if (wantsSignature || hasInboundInsurance) {
-            txBody.extra = {
-              ...(wantsSignature ? { signature_confirmation: "STANDARD" } : {}),
-              ...(hasInboundInsurance ? {
-                insurance: {
-                  amount: (insuranceCents / 100).toFixed(2),
-                  currency: "USD",
-                  provider: "SHIPPO",
-                  content: "Trading cards",
-                },
-              } : {}),
-            };
-          }
-          const txRes = await fetch("https://api.goshippo.com/transactions/", {
-            method: "POST",
-            headers: {
-              "Authorization": `ShippoToken ${process.env.SHIPPO_API_TOKEN}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(txBody),
-          });
-          const transaction = await txRes.json() as Record<string, unknown>;
-          if (transaction.status === "SUCCESS" && transaction.label_url) {
-            shippingLabelUrl = transaction.label_url as string;
-            inboundTrackingNumber = (transaction.tracking_number as string) ?? null;
-            inboundTransactionId = (transaction.object_id as string) ?? null;
-            inboundTrackingUrl = (transaction.tracking_url_provider as string) ?? null;
-            // For international shipments, extract customs form URL
-            if (isInternational) {
-              if (transaction.commercial_invoice_url) {
-                inboundCustomsFormUrl = transaction.commercial_invoice_url as string;
-              } else if (Array.isArray(transaction.documents) && transaction.documents.length > 0) {
-                const docs = transaction.documents as Array<{ type?: string; url?: string }>;
-                const customsDoc = docs.find((d) => d.type && /customs|invoice|declaration/i.test(d.type));
-                inboundCustomsFormUrl = (customsDoc ?? docs[0])?.url ?? null;
-              }
-            }
-          } else {
-            console.error("Shippo label purchase failed:", transaction.messages ?? transaction);
-            const messages = Array.isArray(transaction.messages) ? (transaction.messages as Array<{ text?: string }>) : [];
-            labelError = messages.map((m) => m.text).filter(Boolean).join("; ")
-              || (typeof transaction.detail === "string" ? transaction.detail : "")
-              || `Shippo status ${String(transaction.status ?? "unknown")}`;
-          }
-        } catch (err) {
-          console.error("Shippo transaction error:", err);
-          labelError = err instanceof Error ? err.message : String(err);
-        }
-      }
-
-      if (shippingLabelUrl) {
-        stage = "save the prepaid label";
-        const labelPatch: Record<string, unknown> = { shipping_label_url: shippingLabelUrl };
-        if (inboundTrackingNumber) labelPatch.inbound_tracking_number = inboundTrackingNumber;
-        if (inboundCustomsFormUrl) labelPatch.inbound_customs_form_url = inboundCustomsFormUrl;
-        // Lets the permanent label link re-sign the label later (lib/label-link.ts)
-        if (inboundTransactionId) labelPatch.inbound_shippo_transaction_id = inboundTransactionId;
-        let { error: labelSaveError } = await admin.from("orders").update(labelPatch).eq("id", orderId);
-        if (labelSaveError && inboundTransactionId && (labelSaveError.code === "42703" || labelSaveError.code === "PGRST204" || labelSaveError.message.includes("inbound_shippo_transaction_id"))) {
-          // A database without the column still gets the label itself
-          delete labelPatch.inbound_shippo_transaction_id;
-          ({ error: labelSaveError } = await admin.from("orders").update(labelPatch).eq("id", orderId));
-        }
-        if (labelSaveError) {
-          console.error(`Prepaid label bought but not saved (order ${orderId}):`, labelSaveError.message, shippingLabelUrl);
-          await alertAdmin(session, "LABEL_NOT_SAVED", `Order #${updated[0].order_number}: the prepaid label was bought but could not be saved on the order (${labelSaveError.message}). Label: ${shippingLabelUrl}${inboundTrackingNumber ? `, tracking ${inboundTrackingNumber}` : ""}${inboundCustomsFormUrl ? `, customs form ${inboundCustomsFormUrl}` : ""}. Add it to the order by hand; don't buy another. The customer's email still has the label.`);
-        }
-      }
-
-      stage = "order history";
-      const { error: paidEventError } = await admin.from("order_events").insert({
-        order_id: orderId,
-        event_type: "payment_received",
-        description: shippingLabelUrl
-          ? "Payment confirmed — prepaid shipping label generated"
-          : "Payment confirmed via Stripe",
-        is_customer_visible: true,
-        metadata: { stripe_session_id: session.id, stripe_payment_intent_id: paidIntent ?? null },
-      });
-      if (paidEventError) {
-        console.error(`payment_received event not saved (order ${orderId}):`, paidEventError.message);
-        problems.push(`its "payment received" entry was not saved in the order history, which the dashboard and sales reports date the payment from (${paidEventError.message})`);
-      }
-      if (labelError) {
-        const { error: labelEventError } = await admin.from("order_events").insert({
-          order_id: orderId,
-          event_type: "label_failed",
-          description: `Prepaid label could not be created: ${labelError.slice(0, 300)}. Use Regenerate label on this order.`,
-          is_customer_visible: false,
-        });
-        if (labelEventError) {
-          console.error(`label_failed event not saved (order ${orderId}):`, labelEventError.message);
-          problems.push(`the prepaid label could not be bought (${labelError.slice(0, 300)}) and that note was not saved on the order (${labelEventError.message}); use Regenerate label`);
-        }
-      }
-
-      // Notify admin of new restoration order
-      stage = "admin new order email";
-      const adminEmail = process.env.ADMIN_NOTIFY_EMAIL ?? process.env.BUSINESS_SHIPPING_EMAIL ?? "";
-      const appUrl2 = siteUrl();
-      const o = updated[0];
-      const shipFromAddr = o.ship_from_address as Record<string, string> | null;
-      const addressLine = shipFromAddr
-        ? `${shipFromAddr.street1}${shipFromAddr.street2 ? `, ${shipFromAddr.street2}` : ""}, ${shipFromAddr.city}, ${shipFromAddr.state} ${shipFromAddr.zip}`
-        : "—";
-
-      const inboundShippingBlock = inboundTrackingNumber
-        ? `
-        <div style="background:#fbfaf9;border:1px solid #e6e4e2;border-radius:12px;padding:16px;margin:16px 0">
-          <p style="margin:0 0 4px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:#2d2b29">Inbound Tracking</p>
-          <p style="margin:0 0 8px;font-family:monospace;font-size:18px;font-weight:900;color:#1e1d1a">${esc(inboundTrackingNumber)}</p>
-          ${inboundEta ? `<p style="margin:0 0 4px;font-size:13px;color:#2d2b29">Estimated arrival: <strong>${new Date(inboundEta).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</strong></p>` : ""}
-          ${inboundTrackingUrl ? `<a href="${esc(inboundTrackingUrl)}" style="font-size:13px;color:#2d2b29">Track on carrier website →</a>` : ""}
-        </div>`
-        : labelError
-        ? `<p style="font-size:14px;color:#b91c1c;"><strong>Prepaid label failed:</strong> ${esc(labelError.slice(0, 300))}. Open the order and use Regenerate label.</p>`
-        : `<p style="font-size:14px;color:#666;">Customer is self-shipping — no prepaid label.</p>`;
-
-      await sendEmail("Admin new order email", {
-        from: fromEmail,
-        to: adminEmail,
-        subject: isPrep
-          ? `🔬 New Prep Order #${o.order_number} — ${o.customer_name}`
-          : `📦 New Restoration Order #${o.order_number} — ${o.customer_name}`,
-        html: `
-          <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#111">
-            <h1 style="font-size:20px;font-weight:900">${isPrep ? "New prep order!" : "New restoration order!"}</h1>
-            <p><strong>${esc(o.customer_name)}</strong> just placed order <strong>#${esc(o.order_number)}</strong>.</p>
-            <table style="font-size:14px;width:100%;border-collapse:collapse;margin:12px 0">
-              <tr><td style="padding:4px 0;color:#666;width:120px">Email</td><td style="font-weight:600">${esc(o.customer_email)}</td></tr>
-              <tr><td style="padding:4px 0;color:#666">Phone</td><td style="font-weight:600">${esc(o.customer_phone ?? "—")}</td></tr>
-              <tr><td style="padding:4px 0;color:#666">Address</td><td style="font-weight:600">${esc(addressLine)}</td></tr>
-              <tr><td style="padding:4px 0;color:#666">Shipping</td><td style="font-weight:600">${esc(o.inbound_carrier ? `${o.inbound_carrier} — ${o.inbound_service_level}` : o.return_carrier ? `Self-ship; return paid: ${o.return_carrier} — ${o.return_service_level}` : "Self-ship")}</td></tr>
-            </table>
-            ${inboundShippingBlock}
-            <a href="${appUrl2}/admin/orders/${esc(orderId)}" style="display:inline-block;background:#c0392b;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;margin-top:8px">View Order</a>
-          </div>
-        `,
-      });
-
-      // Send confirmation email to restoration customer
-      stage = "confirmation email";
-      const order = updated[0];
-      const appUrl = siteUrl();
-      const trackingUrl = `${appUrl}/orders/${order.order_number}`;
-
-      const firstName = order.customer_name?.split(" ")[0] ?? "there";
-      // The signed Terms and slab authorizations, stored and attached (lib/signed-pdfs.ts)
-      const signedDocs = await signedPdfAttachments(admin, orderId!).catch((err) => {
-        console.error("Signed PDFs failed:", err);
-        return [];
-      });
-      const shippingSection = shippingLabelUrl
-        ? `<div style="background:#fff5f0;border:2px solid #feb993;border-radius:12px;padding:24px;margin:24px 0">
-          <p style="margin:0 0 6px;font-size:18px;font-weight:900;color:#5c1f08">📦 Your Prepaid Shipping Label Is Ready</p>
-          ${isInternational ? `<div style="background:#fef9c3;border:1px solid #fde047;border-radius:8px;padding:12px;margin-bottom:14px"><p style="margin:0;font-size:13px;font-weight:700;color:#92400e">⚠️ International shipment — you MUST bring this to a carrier counter or post office in person. Do not drop in a mailbox. You may also need to present the customs form to the agent.</p></div>` : ""}
-          <p style="margin:0 0 16px;color:#7c2704;font-size:14px;line-height:1.6">We've generated a prepaid label for you. Just:</p>
-          <ol style="margin:0 0 16px;padding-left:20px;color:#7c2704;font-size:14px;line-height:2">
-            <li>Package your cards securely in a bubble mailer or small box</li>
-            <li>Print the label${isInternational && inboundCustomsFormUrl ? " and customs form" : ""} and tape the label to the outside</li>
-            <li>${isInternational ? "Bring the package to your nearest post office or carrier counter — do not use a mailbox" : "Drop the package off at your nearest carrier location"}</li>
-          </ol>
-          <a href="${esc(shippingLabelUrl)}" style="display:inline-block;background:#a23200;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">⬇ Download Shipping Label (PDF)</a>
-          ${isInternational && inboundCustomsFormUrl ? `<br><br><a href="${esc(inboundCustomsFormUrl)}" style="display:inline-block;background:#1e1d1a;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">⬇ Download Customs Form (PDF)</a>` : ""}
-        </div>`
-        : `<div style="background:#fefce8;border:2px solid #fbbf24;border-radius:12px;padding:24px;margin:24px 0">
-          <p style="margin:0 0 6px;font-size:18px;font-weight:900;color:#78350f">📬 Ship Your Cards To Us</p>
-          <p style="margin:0 0 12px;color:#92400e;font-size:14px;line-height:1.6">Please send your cards using a tracked, insured shipping method (USPS Priority, UPS, or FedEx recommended).</p>
-          <ol style="margin:0 0 16px;padding-left:20px;color:#92400e;font-size:14px;line-height:2">
-            <li>Package your cards securely in a bubble mailer or small box</li>
-            <li>Write your order number <strong>#${esc(order.order_number)}</strong> on the inside</li>
-            <li>Ship to the address below and save your tracking number</li>
-          </ol>
-          <div style="background:#fff8e1;border:1px solid #fde68a;border-radius:8px;padding:14px">
-            <p style="margin:0;color:#78350f;font-weight:700;font-size:15px;line-height:1.8">
-              ${process.env.BUSINESS_SHIPPING_NAME ?? "The Card Doc"}<br>
-              ${process.env.BUSINESS_SHIPPING_STREET1 ?? ""}${process.env.BUSINESS_SHIPPING_STREET2 ? `<br>${process.env.BUSINESS_SHIPPING_STREET2}` : ""}<br>
-              ${process.env.BUSINESS_SHIPPING_CITY ?? ""}, ${process.env.BUSINESS_SHIPPING_STATE ?? ""} ${process.env.BUSINESS_SHIPPING_ZIP ?? ""}<br>
-              United States
-            </p>
-          </div>
-        </div>`;
-
-      const confirmationError = await sendEmail("Confirmation email", {
-        from: fromEmail,
-        to: order.customer_email,
-        subject: isPrep
-          ? `Prep Order Confirmed — ${businessName} #${order.order_number}`
-          : `Restoration Order Confirmed — ${businessName} #${order.order_number}`,
-        html: `
-          <div style="font-family:Helvetica,Arial,sans-serif;max-width:580px;margin:0 auto;color:#111">
-            <div style="background:#a23200;border-radius:12px 12px 0 0;padding:24px;text-align:center">
-              <p style="margin:0;color:#fed8c4;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em">${businessName}</p>
-              <h1 style="font-family:Georgia,'Times New Roman',serif;margin:6px 0 0;color:#fff;font-size:28px;font-weight:900">${isPrep ? "Prep Order Confirmed ✓" : "Restoration Order Confirmed ✓"}</h1>
-            </div>
-            <div style="background:#fff;border:1px solid #e6e4e2;border-top:0;border-radius:0 0 12px 12px;padding:28px">
-              <p style="color:#666;margin:0 0 4px;font-size:13px">Order number</p>
-              <p style="margin:0 0 20px;font-size:22px;font-weight:900;color:#111">#${esc(order.order_number)}</p>
-              <p style="margin:0 0 20px;font-size:15px;color:#333;line-height:1.6">Hi ${esc(firstName)}! 👋 Thank you for your ${isPrep ? "prep" : "restoration"} order. Here's what to do next to get your cards to us.</p>
-              ${shippingSection}
-              ${signedDocs.length ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your signed copy of the Terms of Service${signedDocs.length > 1 ? " and slab removal authorizations are" : " is"} attached as PDF${signedDocs.length > 1 ? "s" : ""}. Please keep ${signedDocs.length > 1 ? "them" : "it"} for your records.</p>` : ""}
-              <div style="text-align:center;margin:24px 0">
-                <a href="${esc(trackingUrl)}" style="display:inline-block;background:#111;color:#fff;padding:13px 28px;border-radius:8px;text-decoration:none;font-weight:700;font-size:15px">View Your Order Status →</a>
-              </div>
-              <hr style="border:none;border-top:1px solid #e6e4e2;margin:24px 0">
-              <p style="font-size:13px;color:#666;margin:0 0 6px">Questions? We're always happy to help:</p>
-              <p style="font-size:13px;color:#333;margin:0">Instagram: <a href="https://instagram.com/the_card_doc" style="color:#a23200;font-weight:600">@the_card_doc</a></p>
-            </div>
-          </div>
-        `,
-        ...(signedDocs.length ? { attachments: signedDocs } : {}),
-      });
-      if (confirmationError) {
-        // Shown on the order's timeline, so the admin can send the details (and label) by hand
-        const { error: emailEventError } = await admin.from("order_events").insert({
-          order_id: orderId,
-          event_type: "email_failed",
-          description: `Order confirmation email could not be sent: ${confirmationError.slice(0, 300)}`,
-          is_customer_visible: false,
-        });
-        if (emailEventError) {
-          console.error(`email_failed event not saved (order ${orderId}):`, emailEventError.message);
-          problems.push(`the confirmation email could not be sent (${confirmationError.slice(0, 300)}) and that note was not saved on the order (${emailEventError.message}); use Resend Confirmation`);
-        }
-      }
-
+      const problems = await fulfilPaidOrder(admin, session, orderId, updated[0], progress);
       if (problems.length) {
-        await alertAdmin(session, "ORDER_INCOMPLETE", `Order #${order.order_number} is paid (session ${session.id}), but ${problems.join("; ")}. Fix this by hand.`);
+        await alertAdmin(session, "ORDER_INCOMPLETE", `Order #${updated[0].order_number} is paid (session ${session.id}), but ${problems.join("; ")}. Fix this by hand.`);
       }
       await finishClaim(claim, problems.join("; ") || undefined);
       return Response.json({ received: true });
     } catch (err) {
-      return failedAfterClaim(claim, stage, err);
+      return failedAfterClaim(claim, progress.stage, err);
     }
   }
 

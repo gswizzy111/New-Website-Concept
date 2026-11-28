@@ -26,7 +26,8 @@ export function statusLabel(status: string) {
 
 // Activity entries about money stay off the support view entirely; any other
 // entry that happens to mention an amount has it blanked out.
-export const MONEY_EVENT_TYPES = ["checkout_initiated", "payment_received", "refund_issued"];
+// payment_link / payment_link_paid: payment links (lib/payment-links.ts)
+export const MONEY_EVENT_TYPES = ["checkout_initiated", "payment_received", "refund_issued", "payment_link", "payment_link_paid"];
 export function withoutAmounts(text: string) {
   return text.replace(/-?\$\s?\d[\d,]*(\.\d+)?/g, "$•••");
 }

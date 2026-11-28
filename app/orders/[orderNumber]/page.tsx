@@ -19,6 +19,7 @@ import { Eyebrow, PAGE_TITLE, PANEL, PANEL_TITLE, PORTAL_LINK, PortalHeader, Sta
 import { cta } from "@/components/brand";
 import { labelHref } from "@/lib/label-link";
 import { replyToAddress } from "@/lib/resend";
+import { repaidCentsFromEvents } from "@/lib/order-repay";
 
 // "Questions? Email us at …", as on thecarddoc1.com (CONTACT_EMAIL, else the business email)
 const QUESTIONS_EMAIL = process.env.CONTACT_EMAIL?.trim() || process.env.BUSINESS_SHIPPING_EMAIL?.trim() || replyToAddress;
@@ -543,7 +544,8 @@ export default async function OrderDetailPage({
           ))}
           <div className="mt-2 flex items-baseline justify-between border-t-2 border-ink pt-3 font-heading text-[1.75rem] leading-none font-black">
             <span>Total</span>
-            <span>{formatCurrency(order.total_cents)}</span>
+            {/* A payment link's payment after a refund is in total_cents, but the order didn't grow */}
+            <span>{formatCurrency((order.total_cents ?? 0) - repaidCentsFromEvents(visibleEvents))}</span>
           </div>
         </div>
       </div>

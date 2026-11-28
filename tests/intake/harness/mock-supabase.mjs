@@ -193,6 +193,26 @@ export const SCHEMA = {
   consents: { pk: ["id"], fks: { order_id: { table: "orders" } } },
   email_problems: { pk: ["id"], defaults: () => ({ received_at: now() }) },
   metrics_settings: { pk: ["key"], noCreatedAt: true },
+  // The Stripe webhook's one claim per checkout session (20261027_webhook.sql)
+  stripe_webhook_claims: {
+    pk: ["stripe_session_id"],
+    notNull: ["kind"],
+    defaults: () => ({ claimed_at: now(), attempts: 1 }),
+    noCreatedAt: true,
+  },
+  // Payment links (20261128_order_payment_links.sql)
+  order_payment_links: {
+    pk: ["id"],
+    unique: [{ name: "order_payment_links_stripe_session_id_key", cols: ["stripe_session_id"] }],
+    notNull: ["order_id", "stripe_session_id", "amount_cents", "kind", "restore_status", "status"],
+    checks: {
+      order_payment_links_amount_cents_check: (r) => r.amount_cents > 50,
+      order_payment_links_kind_check: (r) => ["refunded", "unpaid"].includes(r.kind),
+      order_payment_links_status_check: (r) => ["created", "paid", "expired", "void"].includes(r.status),
+    },
+    fks: { order_id: { table: "orders", onDelete: "cascade" } },
+    defaults: () => ({ status: "created" }),
+  },
   affiliate_sessions: { pk: ["token_hash"], fks: { affiliate_id: { table: "affiliates" } } },
   partner_sessions: { pk: ["token_hash"], fks: { partner_id: { table: "partners" } } },
 };
