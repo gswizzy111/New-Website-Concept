@@ -1,11 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { etToday } from "@/lib/dashboard-metrics";
-import { dayRange, etDayStart, loadReport, monthStartDay, refundShare, tierNames, type Range } from "@/lib/sales-report";
+import { dayRange, etDayStart, loadReport, monthStartDay, orderBaseTotal, refundShare, tierNames, type Range } from "@/lib/sales-report";
 
 /**
  * The Sales Statement (page and CSV): service orders (restoration and PSA Prep)
  * paid in the period, each on the New York day it was paid, plus money added to
- * an order later (added cards, tier upgrades) on its own day; and every refund
+ * an order later (added cards, tier upgrades, a payment link that brought a
+ * refunded order back) on its own day; and every refund
  * of a service order made in the period, on the day the money went back, from
  * the refund ledger. Gross is what was paid in the period, Refunds what went
  * back in it, and Net the difference, as on the dashboard.
@@ -50,7 +51,7 @@ export function statementRange(preset: Preset, from?: string | null, to?: string
 export type StatementRow = {
   key: string;
   kind: "sale" | "refund";
-  /** "Sale", "Added cards", "Tier upgrade", "Refund" or "Refund (pending)" */
+  /** "Sale", "Added cards", "Tier upgrade", "Paid again (payment link)", "Refund" or "Refund (pending)" */
   type: string;
   at: string;
   order_id: string | null;
@@ -92,12 +93,12 @@ export async function loadStatement(admin: SupabaseClient, range: Range): Promis
   for (const s of data.sales) {
     const o = s.order;
     const own = s.type === "order";
-    const discount = own ? o.discount_cents ?? 0 : 0;
+    const discount = s.discount_cents;
     const giftCard = own ? o.gift_card_discount_cents ?? 0 : 0;
     rows.push({
       key: `${s.type}-${o.id}-${s.at}`,
       kind: "sale",
-      type: s.type === "cards_added" ? "Added cards" : s.type === "tier_upgraded" ? "Tier upgrade" : "Sale",
+      type: s.type === "cards_added" ? "Added cards" : s.type === "tier_upgraded" ? "Tier upgrade" : s.type === "payment_link_paid" ? "Paid again (payment link)" : "Sale",
       at: s.at,
       order_id: o.id,
       order_number: o.order_number,
@@ -134,7 +135,8 @@ export async function loadStatement(admin: SupabaseClient, range: Range): Promis
       discount_cents: 0,
       gift_card_discount_cents: 0,
       shipping_cents: 0,
-      tax_cents: o ? 0 - refundShare(r.amount_cents, orderTax, o.total_cents) : 0, // 0 - x: never "-0"
+      // The order's tax share, from its total without payment links' repayments
+      tax_cents: o ? 0 - refundShare(r.amount_cents, orderTax, orderBaseTotal(o)) : 0, // 0 - x: never "-0"
       total_cents: 0,
       refunded_cents: r.amount_cents,
       affiliate_code: o?.affiliate_code ?? "",

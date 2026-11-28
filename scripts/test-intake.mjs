@@ -42,7 +42,9 @@ const aliases = {
     // next/headers and next/server are CommonJS files with no exports map, so
     // Node's ESM loader needs their ".js" (route tests: return-shipping-routes.test.ts)
     b.onResolve({ filter: /^next\/(headers|server)$/ }, (args) => ({ path: `${args.path}.js`, external: true }));
-    // and shippo's model folders need their index.js
+    // The Shippo SDK is imported by directory (lib/kit-shipping.ts, through the
+    // Stripe webhook), which Next.js's bundler resolves and Node's ESM loader
+    // doesn't: point it at the directory's index.js (still external)
     b.onResolve({ filter: /^shippo\/models\/[a-z]+$/ }, (args) => ({ path: `${args.path}/index.js`, external: true }));
     b.onLoad({ filter: /.*/, namespace: "intake-empty" }, () => ({ contents: "", loader: "js" }));
   },

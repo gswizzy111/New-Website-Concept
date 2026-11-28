@@ -13,6 +13,7 @@ import {
 } from "@/lib/return-shipping";
 import { computeOrderTotals } from "@/lib/order-totals";
 import { addonReturnShipping, type PendingReturnShipping } from "@/lib/sales-report";
+import { copiedCheckoutKeys } from "@/lib/order-repay";
 import type { CardEntry, ShippingRate } from "@/lib/types";
 import type { RestorationTierId } from "@/lib/restoration-tiers";
 
@@ -239,4 +240,14 @@ test("reports: each checkout matches one payment at most", () => {
     ev("e2", "o1", "2026-12-01T12:00:00+00:00", 9290),
   ], [pending("p1", "o1", "2026-12-01T09:59:00+00:00", 1295, 9290)]);
   assert.deepEqual([...out], [["e1", 1295]]);
+});
+
+test("payment link for an expired checkout: the packages back go with it, for the confirmation email", () => {
+  // lib/order-repay.ts copies the keys fulfilPaidOrder reads; the amount is the order's total, which holds the packages
+  const original = { order_id: "o1", shipping_rate_object_id: "rate_1", return_shipments: "2", return_bags: "Gold bag, Silver bag" };
+  assert.deepEqual(copiedCheckoutKeys(original, { giftCardTaken: false, isPrep: false }), {
+    shipping_rate_object_id: "rate_1", return_shipments: "2", return_bags: "Gold bag, Silver bag",
+  });
+  // One tier: checkout set neither key, so nothing is copied
+  assert.deepEqual(copiedCheckoutKeys({ shipping_rate_object_id: "rate_1" }, { giftCardTaken: false, isPrep: false }), { shipping_rate_object_id: "rate_1" });
 });

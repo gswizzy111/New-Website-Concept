@@ -42,7 +42,17 @@ import { labelHref } from "@/lib/label-link";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
+import { InboundLabelsPanel, type PanelEntry } from "./inbound-labels-panel";
+import { loadInboundLabels } from "@/lib/inbound-labels/data";
+import { extraLabelTracking } from "@/lib/inbound-labels/tracking";
+import { siteUrl } from "@/lib/site-url";
+import {
+  NOT_SET_UP_TEXT, anotherPackageLines, dollars, extraLabelPath, inboundInsuranceCents, inboundLabelEntries, labelRefusal, paidInboundService,
+} from "@/lib/inbound-labels/rules";
+import { loadPaymentLinkPanel } from "@/lib/payment-links";
+import { PaymentLinkPanel } from "./payment-link-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -90,7 +100,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
 
   // Terms of Service v1.0 and later: signatures, consents and each card's work gates
   // ...and emails to this customer that didn't arrive (Resend's webhook, lib/email-problems.ts)
-  const [{ data: sigRows }, { data: consentRows }, facts, emailProblems, { data: openRefundRequest }, { data: showDropoff }] = await Promise.all([
+  const [{ data: sigRows }, { data: consentRows }, facts, emailProblems, { data: openRefundRequest }, { data: showDropoff }, extraLabels] = await Promise.all([
     admin.from("signatures").select("id, type, order_item_id, typed_full_name, signed_at, email_verified, terms_version_id").eq("order_id", id).order("signed_at"),
     admin.from("consents").select("type, granted, granted_at").eq("order_id", id).order("granted_at"),
     gateFacts(admin, id),
@@ -99,7 +109,11 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
     admin.from("refund_requests").select("requested_by, reason, created_at").eq("order_id", id).in("status", ["pending", "processing"]).maybeSingle(),
     // Made from a show drop-off: its total shows here but isn't counted in revenue reports
     admin.from("show_dropoffs").select("id, dropoff_number").eq("order_id", id).limit(1).maybeSingle(),
+    // Extra labels to send cards in (lib/inbound-labels; the first label stays on the order)
+    loadInboundLabels(admin, id),
   ]);
+  // Send payment link: the links sent, and whether a new one can go (lib/payment-links.ts)
+  const linkPanel = await loadPaymentLinkPanel(admin, order, events ?? [], { showDropoff: !!showDropoff });
   const versionIds = [...new Set((sigRows ?? []).map((s) => s.terms_version_id))];
   const { data: versionRows } = versionIds.length ? await admin.from("terms_versions").select("id, version").in("id", versionIds) : { data: [] };
   const versionOf = new Map((versionRows ?? []).map((v) => [v.id, v.version as string]));
@@ -154,6 +168,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
     order = { ...order, status: "shipped_back" };
   }
 
+  // Extra inbound labels' live tracking (saves delivered_at; never changes the order), alongside the lookups below
+  const extraTrackPromise = extraLabels.ok ? extraLabelTracking(admin, extraLabels.rows) : Promise.resolve(new Map<string, TrackingSnapshot>());
+
   // Live inbound tracking, and return tracking when shipped back (both at once),
   // the return with the bought label's carrier. The carrier saved with the
   // bought return label counts only while the order still has that label's number
@@ -185,7 +202,38 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   }
 
   const address = order.ship_from_address as Record<string, string> | null;
+  // Refunded (payment, or every card): its bag label still prints, marked REFUNDED (lib/intake/refunded-order.ts)
+  const refundedForLabels = isRefundedOrder(order, cards ?? []);
   const orderDueDate = (order as Record<string, unknown>).due_date as string | null ?? null;
+
+  // Every label to send cards in: the order's first, then each extra (lib/inbound-labels/rules.ts)
+  const extraTrack = await extraTrackPromise;
+  const labelEntries: PanelEntry[] = inboundLabelEntries(
+    { ...order, firstLabelPath: labelHref(order.id) },
+    extraLabels.ok ? extraLabels.rows : [],
+  ).map((e) => {
+    const track = e.first ? inboundTrack : extraTrack.get(e.id) ?? null;
+    return {
+      ...e,
+      link: e.labelPath ? (e.first ? labelHref(order.id, true) : `${siteUrl()}${extraLabelPath(e.id)}`) : null,
+      track: track ? { status: track.trackingStatus?.status ?? null, details: track.trackingStatus?.statusDetails ?? null, eta: track.eta } : null,
+    };
+  });
+  const packageLines = anotherPackageLines(labelEntries);
+  const paidService = paidInboundService(order);
+  const insuranceCents = inboundInsuranceCents(order);
+  const labelSummary = {
+    from: address
+      ? [order.customer_name, address.street1, address.street2, address.city, [address.state, address.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")
+      : "No address on the order",
+    to: [process.env.BUSINESS_SHIPPING_NAME || "The shop", process.env.BUSINESS_SHIPPING_CITY, process.env.BUSINESS_SHIPPING_STATE].filter(Boolean).join(", "),
+    service: paidService
+      ? `${[paidService.carrier, paidService.service].join(" ").trim()}, what the customer paid for (else the cheapest USPS rate)`
+      : "The cheapest USPS rate (this order has no paid service for the trip in)",
+    insurance: insuranceCents > 0 ? `${dollars(insuranceCents)} declared value, as on the first label` : null,
+    signature: order.add_signature_confirmation === true,
+    email: (order.customer_email as string | null) || null,
+  };
 
   return (
     <div className="min-h-screen bg-secondary/30">
@@ -203,7 +251,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               📥 Receiving &amp; labels
             </AdminLink>
             {/* One tap: fills missing tiers, bags the cards, prints every bag's label */}
-            <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} size="sm" refreshAfterBagging />
+            <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} size="sm" refreshAfterBagging />
             <ResendConfirmationButton orderId={order.id} />
             <AccountInviteButton orderId={order.id} customerEmail={order.customer_email} />
             <DeleteOrderButton orderId={order.id} orderNumber={order.order_number} />
@@ -231,7 +279,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   {isFull ? "Fully Refunded" : "Partial Refund Issued"}
                 </p>
                 <p className={`text-sm font-semibold ${isFull ? "text-red-600" : "text-amber-700"}`}>
-                  {formatCurrency(refunded)} refunded{isFull ? "" : ` · ${formatCurrency(total - refunded)} remaining`}
+                  {formatCurrency(refunded)} refunded{linkPanel.repaidCents > 0 ? ` · paid again by payment link: ${formatCurrency(linkPanel.repaidCents)}` : ""}{isFull ? "" : ` · ${formatCurrency(total - refunded)} remaining`}
                 </p>
               </div>
               {isFull && (
@@ -293,6 +341,18 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 </div>
               </div>
             </div>
+
+            {/* Another package on its way: an extra label to send cards in (lib/inbound-labels) */}
+            {packageLines.length > 0 && (
+              <div role="status" className="rounded-xl border-2 border-blue-300 bg-blue-50 p-4 flex flex-col gap-1">
+                {packageLines.map((l) => (
+                  <p key={l.id} className={`text-sm font-bold ${l.tone === "arrived" ? "text-green-800" : "text-blue-900"}`}>
+                    📦 {l.text}{l.tone === "arrived" ? " Receive its cards in Receiving." : ""}
+                  </p>
+                ))}
+                <a href="#inbound-labels" className="text-xs font-semibold text-blue-800 underline underline-offset-2 self-start">See the labels</a>
+              </div>
+            )}
 
             {/* Pre-grade owed — same weight as the Instagram banner */}
             {pregradesOwed > 0 && !["delivered", "cancelled"].includes(order.status) && (
@@ -356,6 +416,17 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 />
               </div>
             )}
+
+            {/* Every label to send cards in, and "Buy another label to send cards in" (any paid order) */}
+            <InboundLabelsPanel
+              orderId={order.id}
+              entries={labelEntries}
+              setUp={extraLabels.ok}
+              loadError={extraLabels.ok ? null : extraLabels.notSetUp ? NOT_SET_UP_TEXT : `The labels history couldn't load: ${extraLabels.error}`}
+              refusal={labelRefusal(order)}
+              firstMissing={order.inbound_method === "buy_label" && !order.shipping_label_url}
+              summary={labelSummary}
+            />
 
             {/* Completion notes + photos */}
             <div className="bg-white rounded-xl border border-border p-6">
@@ -679,7 +750,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               const loyaltyPct: number = (order.loyalty_discount_percent as number) ?? 0;
               const loyaltyCents = loyaltyPct > 0 ? Math.round(subtotalCents * loyaltyPct / 100) : 0;
               const effectiveDiscountCents = Math.max(discountCents, loyaltyCents);
-              const knownSum = subtotalCents - effectiveDiscountCents + taxCents + shippingCents + instagramCents + insuranceCents + slabCents + pregradeCents + signatureCents - gcApplied;
+              // Paid again by payment link after a refund: in the total, not in its parts
+              const repaidCents = linkPanel.repaidCents;
+              const knownSum = subtotalCents - effectiveDiscountCents + taxCents + shippingCents + instagramCents + insuranceCents + slabCents + pregradeCents + signatureCents - gcApplied + repaidCents;
               const residual = totalCents - knownSum;
               // Any unaccounted residual > $0.50 is shown as a catch-all for older orders missing data
               const unaccountedCents = residual > 50 ? residual : 0;
@@ -712,6 +785,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               if (signatureCents > 0) rows.push({ label: "Signature Confirmation", cents: signatureCents, style: "text-muted-foreground" });
               if (unaccountedCents > 0) rows.push({ label: "Other charges (slab crack, add-ons — check Stripe)", cents: unaccountedCents, style: "text-amber-700" });
               if (gcApplied > 0) rows.push({ label: "Gift Card Applied", cents: -gcApplied, style: "text-green-600" });
+              if (repaidCents > 0) rows.push({ label: "Paid again by payment link (after the refund)", cents: repaidCents });
 
               return (
                 <div className="bg-white rounded-xl border border-border p-6">
@@ -813,6 +887,26 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               </div>
             ) : null}
 
+            {/* Send payment link: orders refunded or cancelled by mistake, and unpaid orders whose checkout expired */}
+            <PaymentLinkPanel
+              orderId={order.id}
+              offer={linkPanel.offer}
+              unavailable={linkPanel.unavailable}
+              tableMissing={linkPanel.tableMissing}
+              links={linkPanel.links.map((l) => ({
+                id: l.id,
+                amountCents: l.amount_cents,
+                status: l.effective,
+                url: l.effective === "created" ? l.checkout_url : null,
+                createdBy: l.created_by,
+                createdAt: l.created_at,
+                expiresAt: l.expires_at,
+                emailedTo: l.emailed_to,
+                emailError: l.email_error,
+                paidAt: l.paid_at,
+              }))}
+            />
+
             {/* Shipping (the ship check's "All good: ready to ship" links here) */}
             <div id="shipping" className="scroll-mt-20 bg-white rounded-xl border border-border p-6">
               <h2 className="font-heading font-black text-lg text-foreground mb-3">Shipping</h2>
@@ -878,9 +972,10 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 insuranceDeclaredValueCents={order.insurance_declared_value_cents}
               />
 
-              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels */}
+              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels;
+                  a refunded order's too (owner, Nov 28 2026), its label marked REFUNDED */}
               <div className="mt-3">
-                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} variant="primary" refreshAfterBagging>
+                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} variant="primary" refreshAfterBagging>
                   Print baggy label
                 </PrintOrderLabels>
               </div>

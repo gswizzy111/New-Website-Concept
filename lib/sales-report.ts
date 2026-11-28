@@ -12,8 +12,9 @@ import { RESTORATION_TIERS } from "@/lib/restoration-tiers";
  * - A service order (restoration or PSA Prep) is a sale once it is paid: payment
  *   status paid or refunded, status not Awaiting Payment. It is dated when it was
  *   paid (its first "payment_received" event, else when it was created). Money
- *   paid later on the same order (added cards, a tier upgrade) is a sale of its
- *   own, on the day it was paid.
+ *   paid later on the same order (added cards, a tier upgrade, a payment link
+ *   that brought a refunded order back: "payment_link_paid", lib/order-repay.ts)
+ *   is a sale of its own, on the day it was paid.
  * - An order made from a show drop-off (its id in show_dropoffs.order_id) is not
  *   a sale: its revenue is on the Show Dropoffs tab. Money paid on it later
  *   through Stripe (added cards, a tier upgrade) is, as above.
@@ -112,7 +113,19 @@ export type ReportOrder = {
    * without a tier, what its service lines show (see untieredService).
    */
   tier_key: string;
+  /**
+   * Set by loadReport: what payment links brought back to the order after it
+   * was refunded ("payment_link_paid"). It is in total_cents but the order
+   * didn't grow, so a payment's or refund's share of the order's parts is
+   * taken from the total without it (orderBaseTotal).
+   */
+  repaid_cents: number;
 };
+
+/** The order's total without payment links' repayments: what its parts (subtotal, shipping, tax) add up to. */
+export function orderBaseTotal(o: { total_cents: number | null; repaid_cents?: number | null }): number {
+  return (o.total_cents ?? 0) - (o.repaid_cents ?? 0);
+}
 
 export type ReportKit = {
   id: string;
@@ -131,13 +144,19 @@ export type ReportKit = {
 
 /** One payment on a service order: the order itself, or money added to it later. */
 export type ServiceSale = {
-  type: "order" | "cards_added" | "tier_upgraded";
+  type: "order" | "cards_added" | "tier_upgraded" | "payment_link_paid";
   at: string;
   order: ReportOrder;
   /** This payment's part of the order (the order's own figures less later payments). */
   subtotal_cents: number;
   shipping_cents: number;
   total_cents: number;
+  /**
+   * The order discount (bulk, code or loyalty) this payment carries, which tax
+   * is charged after: all of it on the order's own payment, none on added
+   * cards and upgrades (priced net), and a payment link its share.
+   */
+  discount_cents: number;
 };
 
 export type ReportRefund = {
@@ -259,7 +278,7 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
   const eventsTo = range.end ? new Date(range.end.getTime() + PAYMENT_SLACK_MS).toISOString() : null;
 
   type PaidEvent = { id: string; order_id: string; created_at: string };
-  type AddonEvent = PaidEvent & { event_type: "cards_added" | "tier_upgraded"; description: string | null; metadata: unknown };
+  type AddonEvent = PaidEvent & { event_type: "cards_added" | "tier_upgraded" | "payment_link_paid"; description: string | null; metadata: unknown };
   type LedgerRow = { id: string; amount_cents: number; status: string; refunded_at: string; order_id: string | null; shop_order_id: string | null; kind: string };
 
   const [orders, paidEvents, addonEvents, kits, ledger, showDropoffOrders, pendingShipping] = await Promise.all([
@@ -277,7 +296,7 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
     }),
     // Every add-on payment: each order's own figures include them
     fetchAll<AddonEvent>((a, b) => admin.from("order_events").select("id, order_id, created_at, event_type, description, metadata")
-      .in("event_type", ["cards_added", "tier_upgraded"])
+      .in("event_type", ["cards_added", "tier_upgraded", "payment_link_paid"])
       .order("created_at", { ascending: true }).order("id", { ascending: true }).range(a, b)),
     withKits
       ? fetchAll<ReportKit>((a, b) => {
@@ -315,12 +334,17 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
   // package back that cards on a new tier paid for (addonReturnShipping)
   const addonShipping = addonReturnShipping(addonEvents, pendingShipping);
   const addonSubtotal = (cents: number, shipping: number) => Math.round((cents - shipping) / (1 + ADDON_TAX_RATE));
-  const addonsByOrder = new Map<string, { cents: number; subtotal: number }>();
+  const addonsByOrder = new Map<string, { cents: number; subtotal: number; repaid: number }>();
   for (const e of addonEvents) {
     const cents = addonCents(e.description);
-    const sum = addonsByOrder.get(e.order_id) ?? { cents: 0, subtotal: 0 };
-    sum.cents += cents;
-    sum.subtotal += addonSubtotal(cents, addonShipping.get(e.id) ?? 0);
+    const sum = addonsByOrder.get(e.order_id) ?? { cents: 0, subtotal: 0, repaid: 0 };
+    if (e.event_type === "payment_link_paid") {
+      // The order paid again after a refund: in its total, not in its subtotal
+      sum.repaid += cents;
+    } else {
+      sum.cents += cents;
+      sum.subtotal += addonSubtotal(cents, addonShipping.get(e.id) ?? 0);
+    }
     addonsByOrder.set(e.order_id, sum);
   }
 
@@ -350,6 +374,7 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
   for (const o of orderById.values()) {
     o.tier_key = o.restoration_tier === "prep_standard" ? "prep"
       : o.restoration_tier || untieredService(linesByOrder.get(o.id) ?? []);
+    o.repaid_cents = addonsByOrder.get(o.id)?.repaid ?? 0;
   }
 
   const sales: ServiceSale[] = [];
@@ -365,7 +390,8 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
       order: o,
       subtotal_cents: (o.subtotal_cents ?? 0) - (addons?.subtotal ?? 0),
       shipping_cents: o.shipping_cents ?? 0,
-      total_cents: (o.total_cents ?? 0) - (addons?.cents ?? 0),
+      total_cents: (o.total_cents ?? 0) - (addons?.cents ?? 0) - (addons?.repaid ?? 0),
+      discount_cents: o.discount_cents ?? 0,
     });
   }
   for (const e of addonsInRange) {
@@ -373,8 +399,19 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
     // Only on orders that count as paid sales (as the dashboard joins them)
     if (!o || !PAID.includes(o.payment_status ?? "") || o.status === "awaiting_payment") continue;
     const cents = addonCents(e.description);
+    if (e.event_type === "payment_link_paid") {
+      // The same order bought again: its share of each of the order's parts
+      const base = orderBaseTotal(o);
+      sales.push({
+        type: e.event_type, at: e.created_at, order: o, total_cents: cents,
+        subtotal_cents: refundShare(cents, o.subtotal_cents, base),
+        shipping_cents: refundShare(cents, o.shipping_cents, base),
+        discount_cents: refundShare(cents, o.discount_cents, base),
+      });
+      continue;
+    }
     const shipping = addonShipping.get(e.id) ?? 0;
-    sales.push({ type: e.event_type, at: e.created_at, order: o, subtotal_cents: addonSubtotal(cents, shipping), shipping_cents: shipping, total_cents: cents });
+    sales.push({ type: e.event_type, at: e.created_at, order: o, subtotal_cents: addonSubtotal(cents, shipping), shipping_cents: shipping, total_cents: cents, discount_cents: 0 });
   }
   sales.sort((a, b) => a.at.localeCompare(b.at));
 

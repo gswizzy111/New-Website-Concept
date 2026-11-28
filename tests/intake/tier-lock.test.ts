@@ -27,9 +27,11 @@ test("order switch: only bagged cards that follow the order and change tier", ()
     bagged("a", null, "CD-1-G"), // follows the order
     bagged("b", "premium", "CD-1-G"), // carries the old order tier: follows
     bagged("c", "ultra_premium", "CD-1-P"), // its own tier: stays
-    bagged("d", "prep", "CD-1-R"), // prep follows the order
+    bagged("d", "prep", "CD-1-R"), // a restoration order's prep card keeps prep (its own Prep bag)
   ];
-  assert.deepEqual(cardsMovedByOrderTier(cards, "premium", "elite").map((c) => c.id), ["a", "b", "d"]);
+  assert.deepEqual(cardsMovedByOrderTier(cards, "premium", "elite").map((c) => c.id), ["a", "b"]);
+  // A prep order turned restoration: its prep cards follow, under either name
+  assert.deepEqual(cardsMovedByOrderTier([bagged("g", "prep", "CD-1-R"), bagged("h", "prep_standard", "CD-1-R")], "prep", "premium").map((c) => c.id), ["g", "h"]);
   assert.deepEqual(cardsMovedByOrderTier(cards.slice(2, 3), "premium", "elite"), [], "a card with its own tier is untouched");
   assert.deepEqual(cardsMovedByOrderTier([bagged("e", "prep_standard")], "prep", "prep"), [], "no effective change");
   assert.deepEqual(cardsMovedByOrderTier([bagged("f", null)], null, "premium").map((c) => c.id), ["f"], "no order tier before");
