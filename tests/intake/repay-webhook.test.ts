@@ -240,7 +240,7 @@ test("paid after the order was already paid again (a second link): recorded so i
   const alert = alerts();
   assert.equal(alert.length, 1);
   assert.match(String(alert[0].html), /REPAY_INCOMPLETE/);
-  assert.match(String(alert[0].html), /no longer cancelled and refunded \(in_progress, payment paid\).*this link had been replaced by a newer one.*may have paid twice.*with Issue Refund/s);
+  assert.match(String(alert[0].html), /no longer cancelled and refunded \(in_progress, payment paid\)[\s\S]*this link had been replaced by a newer one[\s\S]*may have paid twice[\s\S]*with Issue Refund/);
 });
 
 test("an unpaid order's link is its own checkout's payment: Awaiting Cards, label, confirmation, its payment", async () => {
@@ -286,7 +286,7 @@ test("an unpaid order's link for less than its total: the total becomes what was
   assert.equal(shippoCalls.length, 0);
   const alert = alerts();
   assert.equal(alert.length, 1);
-  assert.match(String(alert[0].html), /REPAY_INCOMPLETE.*no prepaid label was bought.*Regenerate label/s);
+  assert.match(String(alert[0].html), /REPAY_INCOMPLETE[\s\S]*no prepaid label was bought[\s\S]*Regenerate label/);
 });
 
 test("an unpaid order moved on by hand keeps its status when its link is paid", async () => {
@@ -310,7 +310,7 @@ test("an unpaid order's link paid after the order was paid another way: an extra
   assert.deepEqual([orderRow().status, orderRow().payment_status, orderRow().total_cents], ["awaiting_cards", "paid", 10000]);
   assert.equal(events("payment_link_paid").length, 1);
   assert.equal(linkRow(LINK2).status, "paid");
-  assert.match(String(alerts()[0].html), /already paid \(awaiting_cards, payment paid\).*may have paid twice/s);
+  assert.match(String(alerts()[0].html), /already paid \(awaiting_cards, payment paid\)[\s\S]*may have paid twice/);
 });
 
 test("a delayed payment method on a link is never fulfilled; the admin is told", async () => {
@@ -318,5 +318,5 @@ test("a delayed payment method on a link is never fulfilled; the admin is told",
   const r = await deliver(session({ payment_status: "unpaid" }));
   assert.deepEqual(r.body, { received: true, ignored: "awaiting payment" });
   assert.deepEqual([orderRow().status, orderRow().payment_status], ["cancelled", "refunded"]);
-  assert.match(String(alerts()[0].html), /PAYMENT_PENDING.*order_repay/s);
+  assert.match(String(alerts()[0].html), /PAYMENT_PENDING[\s\S]*order_repay/);
 });
