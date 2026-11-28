@@ -150,8 +150,9 @@ export async function middleware(request: NextRequest) {
   }
 
   // Coming soon — rewrite all public pages to homepage.
-  // /privacy must always be accessible (Meta Platform Terms require it to be public).
-  if (COMING_SOON && pathname !== "/" && pathname !== "/privacy" && !pathname.startsWith("/privacy/")) {
+  // /privacy must always be accessible (Meta Platform Terms require it to be public),
+  // and /sms-terms too (carriers check it when they vet the text-message campaign).
+  if (COMING_SOON && pathname !== "/" && pathname !== "/privacy" && !pathname.startsWith("/privacy/") && pathname !== "/sms-terms") {
     return NextResponse.rewrite(new URL("/", request.url));
   }
 

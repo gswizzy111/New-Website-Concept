@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { href: "/admin",              label: "Orders",       icon: "📋" },
   { href: "/admin/support",      label: "Customer Support", icon: "🎧" },
   { href: "/admin/email-problems", label: "Email Problems", icon: "📭" },
+  { href: "/admin/texts",        label: "Texts",        icon: "💬" },
   { href: "/admin/backlog",      label: "Backlog",      icon: "📈" },
   { href: "/admin/services",     label: "Prep vs Restoration", icon: "⚖️" },
   { href: "/admin/fast-pass",    label: "Fast Pass",    icon: "⚡" },
