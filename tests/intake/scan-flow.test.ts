@@ -18,11 +18,11 @@ import { pathToFileURL } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
   MOVED_SHOW_MS, PENDING_MS, afterLookup, afterSave, afterScanProblem, autoPick, backToList, bagCardList, cancelPending, canMove, cardActions,
-  clearShownMessage, expirePending, hideMessage, listOfBag, listOfCard, listOfOrder, panelOf, pickCard, pickedCard, planScan, quickRepeat, refreshCard, saveCall,
+  clearShownMessage, expirePending, hideMessage, listOfBag, listOfCard, listOfOrder, panelOf, pickCard, pickedCard, planScan, quickRepeat, refreshCard, refreshList, saveCall,
   spotRole, startFlow, startSave, tapSave, tapStep, toDo, type FlowState, type Found, type Panel, type SaveCall, type SaveOutcome, type Step,
 } from "@/components/intake/scan/scan-flow";
 import {
-  DONE_HINT, DONE_IN_BAG_HINT, DONE_OUT_HINT, NOTE_TITLES, PENDING_SUB, PICKED_SUB, READY_SUB, RECEIVE_LINK_LABEL, SAVE_BUSY_TEXT, STEP_NOT_NOW_TEXT, SWITCHED_OFF_TEXT,
+  DONE_HINT, DONE_IN_BAG_HINT, DONE_OUT_HINT, NOTE_TITLES, PENDING_SUB, PICKED_SUB, READY_SUB, OPEN_ORDER_LABEL, SAVE_BUSY_TEXT, STEP_NOT_NOW_TEXT, SWITCHED_OFF_TEXT,
   TAKE_OUT_HINT, addAnywayText, backLabel, bagGroupTitle, holderFullTitle, cardDetails, cardNoteList, dueLine, closeMatchesText, emptyListText, emptySpotText, hasCardNotes,
   inItNowText, listCountText, moveHints, movedTitle, noExactMatchText, placeLine, rowStepLine, savingTitle, searchHeading, seeAllLabel, stationForStep, stepLine,
   stepSetTitle, takenOutText, whereText,
@@ -176,7 +176,7 @@ test("a bag or order with ONE card to work on: picked at once (wherever it is), 
   assert.equal(autoPick(listOfBag(bag([card(1), card(2)]))), null, "two to work on: tap one");
 });
 
-test("an order: every card grouped by bag (fastest tier first), its cards not received yet last; Awaiting Cards: 'Cards arrived?' to its scan landing", () => {
+test("an order: every card grouped by bag (fastest tier first), its cards not received yet last; Awaiting Cards: receive and print, and 'Open the order'", () => {
   const platinum: TrackBagSummary = { ...bag([card(7, at(HUMIDITY3, atStep("Humidity Press"))), card(8)]), id: "bag-2", code: "CD-2549-P", tier: "ultra_premium", tierName: "Platinum", dueDate: "2026-12-01" };
   const order: TrackOrderSummary = {
     id: "order-1", orderNumber: "CD-2549", customer: "Maria Reyes", status: "in_progress", paymentStatus: "paid", photosUrl: "/p",
@@ -192,16 +192,30 @@ test("an order: every card grouped by bag (fastest tier first), its cards not re
     ["loose", "Not received yet", null, ["card-9"]],
   ]);
   assert.deepEqual(list.cards.map((c) => c.id), ["card-7", "card-8", "card-1", "card-2", "card-3", "card-4", "card-9"]);
-  assert.deepEqual([list.total, list.done, list.awaiting], [7, 1, undefined], "an order in progress: no 'Cards arrived?'");
+  assert.deepEqual([list.total, list.done, list.awaiting], [7, 1, undefined], "an order in progress: no receive button");
   assert.equal(bagGroupTitle({ tierName: "Gold", code: "CD-2549-G" }), "Gold bag CD-2549-G");
-  // An order still Awaiting Cards: every card is on its way; the receive and print step is on its scan landing
+  // An order still Awaiting Cards: every card is on its way; "Cards arrived: receive and print bag label"
+  // (ReceiveAndPrint, with these props) and "Open the order" (its scan landing)
   const waiting: TrackOrderSummary = { ...order, status: "awaiting_cards", paymentStatus: "paid", bags: [], looseCards: [card(1, { awaiting: true, received: false, bagId: null }), card(2, { received: false, bagId: null })] };
   const w = listOfOrder(waiting);
   assert.deepEqual(w.awaiting, { orderId: "order-1", orderNumber: "CD-2549", status: "awaiting_cards", paymentStatus: "paid", href: "/admin/receiving/open/CD-2549" });
-  assert.equal(RECEIVE_LINK_LABEL, "Cards arrived? Open the order to receive and print");
+  assert.equal(OPEN_ORDER_LABEL, "Open the order");
   assert.deepEqual(w.cards.map(placeLine), ["Not received yet", "Not received yet"]);
   assert.equal(autoPick(w), null, "nothing to work on: the list");
   assert.equal(emptyListText("order"), "No cards on this order.");
+
+  // Received through the button: the list is read again (the cards in their bags), the button's panel stays
+  const shown = scan(startFlow(), "CD-2549", { kind: "order", order: waiting }, T0).state;
+  const received = listOfOrder({ ...waiting, status: "received", bags: [bag([card(1), card(2)])], looseCards: [] });
+  assert.equal(received.awaiting, undefined);
+  const after = refreshList(shown, received);
+  assert.equal(after.screen.kind, "list");
+  const l = after.screen.kind === "list" ? after.screen.list : null;
+  assert.deepEqual([l?.groups?.map((g) => g.title), l?.cards.map(placeLine), l?.awaiting?.status], [["Gold bag CD-2549-G"], ["In the bag", "In the bag"], "awaiting_cards"]);
+  // Something else on screen by then (another scan): left as it is
+  const other = scan(startFlow(), "CD-2549-G", { kind: "bag", bag: bag([card(1), card(2)]) }, T0).state;
+  assert.equal(refreshList(other, received), other);
+  assert.equal(refreshList(picking(card(1)), received).screen.kind, "card");
 });
 
 test("a typed Card ID: that card, picked, with its bag's every card behind 'See all N cards' (its order's when it is in no bag)", () => {

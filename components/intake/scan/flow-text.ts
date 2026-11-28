@@ -452,11 +452,11 @@ export function bagGroupTitle(bag: Pick<TrackBagSummary, "tierName" | "code">): 
 /** An order's cards in no bag yet (on their way, or not checked in). */
 export const NOT_RECEIVED_GROUP = "Not received yet";
 /**
- * An order still Awaiting Cards (its "Cards arrived: receive and print" is on
- * its scan landing, /admin/receiving/open/<order>, until that button can be
- * shown here).
+ * An order still Awaiting Cards: under its "Cards arrived: receive and print
+ * bag label" (components/intake/receive-and-print.tsx), a small link to its
+ * scan landing (/admin/receiving/open/<order>).
  */
-export const RECEIVE_LINK_LABEL = "Cards arrived? Open the order to receive and print";
+export const OPEN_ORDER_LABEL = "Open the order";
 
 /** The kicker over a list's title. */
 export function listKicker(source: "bag" | "order" | "desk" | "holder" | "search"): string {

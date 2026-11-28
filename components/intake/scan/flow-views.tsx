@@ -6,6 +6,7 @@ import {
   MapPin, PackageCheck, ScanLine, StickyNote, TriangleAlert, X,
 } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
+import { ReceiveAndPrint } from "@/components/intake/receive-and-print";
 import { DONE_TARGET, pickerChips } from "@/lib/intake/step-picker";
 import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
 import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/types";
@@ -13,8 +14,8 @@ import { CardPhotos, cardPhotoLabel } from "./card-photos";
 import { placeSubtitle } from "./format";
 import {
   ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CHANGE_STEP_LABEL, CLOSE_MATCHES_TITLE, CLOSE_STEPS_LABEL, DONE_LABEL, DONE_QUESTION,
-  DONE_YES_LABEL, HAS_NOTES_LABEL, HIDE_MESSAGE_LABEL, HINTS_TITLE, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, PACK_AND_SHIP_LABEL,
-  RECEIVE_LINK_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL, TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine,
+  DONE_YES_LABEL, HAS_NOTES_LABEL, HIDE_MESSAGE_LABEL, HINTS_TITLE, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, OPEN_ORDER_LABEL, PACK_AND_SHIP_LABEL,
+  REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL, TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine,
   cardDetails, cardNoteList, customerTierLine, dueLine, closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listCountText,
   listKicker, moveHints, noExactMatchText, orderLine, placeLine, rowStepLine, searchHeading, seeAllLabel, stepGroupLabel, whereText, type CardNote,
 } from "./flow-text";
@@ -544,8 +545,17 @@ function CardPickItem({ card, kind, now, onPick }: { card: TrackCardSummary; kin
 /**
  * Every card of a bag or order (an order's by bag, its cards not received yet
  * last), a desk's cards, a holder's (2+), a search: one big button per card.
+ * An order still Awaiting Cards: "Cards arrived: receive and print bag label"
+ * (one tap receives the order and prints its bag labels; `onReceived` then
+ * reads the order again) and a small "Open the order" (its scan landing).
  */
-export function CardListView({ list, now, onPick }: { list: CardList; now: number; onPick: (card: TrackCardSummary) => void }) {
+export function CardListView({ list, now, onPick, onReceived }: {
+  list: CardList;
+  now: number;
+  onPick: (card: TrackCardSummary) => void;
+  /** The order was received (or its labels printed) through the receive button. */
+  onReceived?: (orderNumber: string) => void;
+}) {
   const role = list.source;
   const bagList = role === "bag" || role === "order";
   const kind = bagList ? "bag" : role === "search" ? "search" : "place";
@@ -567,11 +577,23 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
           </p>
         )}
         {list.awaiting && (
-          <AdminLink href={list.awaiting.href} data-receive-link className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary px-4 text-sm font-bold text-primary-foreground hover:bg-primary/90 ${focusRing}`}>
-            <PackageCheck className="size-4" strokeWidth={1.75} aria-hidden="true" />
-            {RECEIVE_LINK_LABEL}
-            <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
-          </AdminLink>
+          <div data-receive-order className="mt-3 flex flex-col gap-1">
+            {/* Kept while the list is read again after the tap: its panel says what happened and has the Print button */}
+            <ReceiveAndPrint
+              key={list.awaiting.orderId}
+              orderId={list.awaiting.orderId}
+              orderNumber={list.awaiting.orderNumber}
+              status={list.awaiting.status}
+              paymentStatus={list.awaiting.paymentStatus}
+              size="lg"
+              tone="primary"
+              onDone={() => onReceived?.(list.awaiting!.orderNumber)}
+            />
+            <AdminLink href={list.awaiting.href} data-open-order className={`inline-flex min-h-11 items-center gap-1 self-start rounded-lg px-1 text-sm font-bold text-primary underline-offset-2 hover:underline ${focusRing}`}>
+              {OPEN_ORDER_LABEL}
+              <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            </AdminLink>
+          </div>
         )}
         {role === "desk" && (
           <AdminLink href={deskPagePath(list.code)} className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-4 text-sm font-bold hover:border-primary/40 ${focusRing}`}>

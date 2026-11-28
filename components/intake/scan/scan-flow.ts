@@ -98,7 +98,11 @@ export type CardGroup = {
   cards: TrackCardSummary[];
 };
 
-/** An order still Awaiting Cards: its scan landing receives and prints ("Cards arrived?"). */
+/**
+ * An order still Awaiting Cards: "Cards arrived: receive and print bag label"
+ * (ReceiveAndPrint, with these props), and `href`, its scan landing ("Open
+ * the order").
+ */
 export type AwaitingOrder = { orderId: string; orderNumber: string; status: string; paymentStatus: string | null; href: string };
 
 /** Cards to tap one of: every card of a bag or order, a desk's cards, a search. */
@@ -119,7 +123,7 @@ export type CardList = {
   total: number;
   /** Bag or order: how many of those are done. */
   done: number;
-  /** An order still Awaiting Cards: "Cards arrived?" (receive and print). */
+  /** An order still Awaiting Cards: "Cards arrived: receive and print bag label". */
   awaiting?: AwaitingOrder;
   /** A search cut short. */
   truncated?: boolean;
@@ -249,8 +253,8 @@ export function listOfBag(bag: TrackBagSummary): CardList {
 /**
  * An order's every card, grouped by bag (fastest tier first, as the order
  * answers them), then its cards not received yet (in no bag). An order
- * still Awaiting Cards says "Cards arrived?" (its scan landing receives and
- * prints).
+ * still Awaiting Cards has "Cards arrived: receive and print bag label" (and
+ * a link to its scan landing).
  */
 export function listOfOrder(order: TrackOrderSummary): CardList {
   const groups: CardGroup[] = order.bags.map((b) => ({ key: b.id, title: bagGroupTitle(b), dueDate: b.dueDate, cards: [...b.cards] }));
@@ -634,6 +638,19 @@ export function refreshCard(state: FlowState, card: TrackCardSummary): FlowState
 export function pickCard(state: FlowState, card: TrackCardSummary): FlowState {
   const from = state.screen.kind === "list" ? state.screen.list : state.screen.kind === "card" ? state.screen.from : null;
   return { ...state, pending: null, message: null, screen: pickedScreen(card, from, !!from?.off) };
+}
+
+/**
+ * The list on screen read again (the order just received through "Cards
+ * arrived: receive and print"): its cards as they are now, in their new bags.
+ * The receive button's panel stays (`awaiting` kept: it shows what the tap
+ * did and its Print button). Anything else on screen: unchanged.
+ */
+export function refreshList(state: FlowState, list: CardList): FlowState {
+  const screen = state.screen;
+  if (screen.kind !== "list" || screen.list.source !== list.source || screen.list.code !== list.code) return state;
+  const awaiting = list.awaiting ?? screen.list.awaiting;
+  return { ...state, screen: { kind: "list", list: { ...list, ...(awaiting ? { awaiting } : {}) } } };
 }
 
 /** "Back to bag CD-2549-P" (or "See all 4 cards"): the list again, nothing picked. */

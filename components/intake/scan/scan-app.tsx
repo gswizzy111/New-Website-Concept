@@ -13,7 +13,7 @@ import { createScanGate, parseScan, scanReadLabel, typedSlotGuess } from "./pars
 import { ScanInput, useKeyboardWedge } from "./scan-input";
 import {
   afterLookup, afterSave, afterScanProblem, backToList, cancelPending, clearShownMessage, expirePending, hideMessage, panelOf,
-  pickCard, planScan, quickRepeat, refreshCard, saveCall, startFlow, startSave, tapSave, tapStep, type FlowSound, type FlowState, type Found, type Panel,
+  listOfOrder, pickCard, planScan, quickRepeat, refreshCard, refreshList, saveCall, startFlow, startSave, tapSave, tapStep, type FlowSound, type FlowState, type Found, type Panel,
   type Save, type SaveOutcome, type Step, PENDING_MS,
 } from "./scan-flow";
 import { addLogItem, logStore, scanSessionId, soundStore, useScanLog, useSound } from "./session-store";
@@ -474,6 +474,15 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
     enqueue(() => runSave(save));
   }
 
+  /**
+   * "Cards arrived: receive and print" received the order on screen: its
+   * cards are read again (now in their bags; the button's panel stays).
+   */
+  async function onReceived(orderNumber: string) {
+    const res = await api.resolve(orderNumber);
+    if (res.ok && res.data.kind === "order") setFlow(refreshList(flowRef.current, listOfOrder(res.data.order)));
+  }
+
   function onPick(card: TrackCardSummary) {
     setAsking(false);
     setFlow(pickCard(flowRef.current, card));
@@ -578,7 +587,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
           onStep={tapToStep}
         />
       )}
-      {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} />}
+      {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} onReceived={(n) => void onReceived(n)} />}
       {!hideContent && screen.kind === "place" && <PlaceView place={screen.place} onOpenBag={(code) => onInput(code, "link")} />}
       {screen.kind === "ready" && <div data-screen="ready" hidden />}
 

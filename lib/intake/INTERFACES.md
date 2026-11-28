@@ -653,10 +653,12 @@ scan on the spot along with the photo"):
     sit under one heading per bag, fastest tier first ("Gold bag
     CD-2549-G", `bagGroupTitle`, with its count and due date), then "Not
     received yet" (`looseCards`); an order still Awaiting Cards has "Cards
-    arrived? Open the order to receive and print" (`RECEIVE_LINK_LABEL`,
-    its scan landing; `CardList.awaiting` holds orderId, orderNumber,
-    status, paymentStatus for the reusable receive-and-print component once
-    it is on main). Exactly one card to work on (`toDo`: not done, not
+    arrived: receive and print bag label" (`ReceiveAndPrint` from
+    `components/intake/receive-and-print.tsx`, size lg, primary, from
+    `CardList.awaiting`: one tap receives the order and prints its bag
+    labels; then the order is read again, `refreshList`, its cards in their
+    bags, the button's panel kept with its Print button) and a small "Open
+    the order" (`OPEN_ORDER_LABEL`, its scan landing). Exactly one card to work on (`toDo`: not done, not
     refunded, arrived, wherever it is; or a list of one card): it is picked
     at once (`autoPick`) with the bag over it and "See all 4 cards in bag
     CD-2549-G" (`seeAllLabel`, the `direct` card screen); else tap one. A

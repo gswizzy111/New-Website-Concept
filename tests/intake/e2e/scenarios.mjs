@@ -301,8 +301,11 @@ export const UI = {
   allStepSet: (code, label) => new RegExp(`${esc(code)} is at ${esc(label)} now`, "i"),
   // After a move into a station: "Step: Humidity Press." (with "(was Humidor)" when it changed)
   allMovedStep: (label) => new RegExp(`step: ${esc(label)}\\.`, "i"),
-  // An order still Awaiting Cards: the receive and print step is on its scan landing (components/intake/receive-and-print.tsx not on main yet)
-  allReceive: (page) => page.getByRole("link", { name: /^cards arrived\? open the order to receive and print/i }).first(),
+  // An order still Awaiting Cards: "Cards arrived: receive and print bag label" (components/intake/receive-and-print.tsx, one
+  // tap receives and prints; its panel then says "Cards received") and a small "Open the order" (its scan landing)
+  allReceive: (page) => page.getByRole("button", { name: /^cards arrived: receive and print bag label$/i }).first(),
+  allReceived: (page) => page.getByRole("status").filter({ hasText: /^\s*cards received/i }).first(),
+  allOpenOrder: (page) => page.getByRole("link", { name: /^open the order$/i }).first(),
 
   // The menu item at the top of the intake group
   scanNavLink: (page) => page.getByRole("link", { name: /^scan$/i }).first(),
@@ -10271,8 +10274,8 @@ Object.assign(SCENARIOS, ONE_CARD_SCENARIOS);
 // able to do it"). A bag, order or Card ID lists EVERY card, each with where it is ("In the bag", "No spot
 // yet" for a card at a step on the website with no spot, "In CLAMP 05", "Done, back in the bag") and its
 // step; a tap selects it and every action works wherever it is: an empty spot scanned twice (out of its
-// holder), Done, Take out, the step ("Change step"). An order Awaiting Cards: "Cards arrived? Open the
-// order to receive and print" (its scan landing). Setup (orderAllSetup): as scan-plain-* (CD-2549-07 in
+// holder), Done, Take out, the step ("Change step"). An order Awaiting Cards: "Cards arrived: receive and
+// print bag label" (components/intake/receive-and-print.tsx) and a small "Open the order" (its scan landing). Setup (orderAllSetup): as scan-plain-* (CD-2549-07 in
 // HUMIDITY PRESS 04), plus CD-2549-01 at Humidity Press through the website's step buttons (the stages
 // route, no spot), CD-2549-02 in CLAMP 05, CD-2549-03 in its bag, CD-2549-04 done. Run: --only 'scan-order-all-*'
 const OA = {
@@ -10349,7 +10352,7 @@ const SCAN_ORDER_ALL_SCENARIOS = {
         eq(groups.slice(2).map(([title]) => title), [UI.allNotReceived], "then the cards not received yet");
         const rows = await allRows(p, [PLAIN.card]);
         eq(rows[PLAIN.card][0], UI.allPlace.in(PLAIN.spot.name), `${PLAIN.card}'s place`);
-        eq(await UI.allReceive(p).count(), 0, '"Cards arrived?" on an order already received');
+        eq(await UI.allReceive(p).count(), 0, 'the receive button on an order already received');
         return `not received: ${groups[2][1].length} cards`;
       }, { shot: false });
       await s.step(`a typed Card ID (${OA.holder}): that card, selected, with "See all 4 cards in bag CD-2549-G"; a tap lists the bag again`, async () => {
@@ -10512,23 +10515,62 @@ const SCAN_ORDER_ALL_SCENARIOS = {
     }
   },
 
-  // An order still Awaiting Cards: its cards greyed under "Not received yet", and "Cards arrived?" to its scan landing
+  // An order still Awaiting Cards: its cards greyed under "Not received yet", "Cards arrived: receive and print bag label"
+  // (one tap receives it and prints; the list is read again) and "Open the order" (its scan landing)
   async "scan-order-all-awaiting"({ s, browser, appUrl }) {
+    const AW = ORDER_NUMBERS.bigOrder; // the seed's CD-2600: 40 cards (32 Gold, 8 Platinum), paid, nothing received
+    const AW_EMAIL = "test.customer.g@example.com";
     const { p, noErrors, shot, ctx: pc } = await plainPhone(browser, appUrl, "scan-order-all-awaiting");
+    const posts = [];
+    p.on("request", (r) => { if (r.method() === "POST" && r.url().includes("/prepare-labels")) posts.push(r.url()); });
     try {
       await goto(p, ROUTES.scan);
-      await s.step(`the seed's ${PLAIN.order} (Awaiting Cards, nothing received): typed, its 10 cards under "${UI.allNotReceived}", each "${UI.allPlace.notReceived}"; "Cards arrived? Open the order to receive and print" links to ${ROUTES.open(PLAIN.order)}`, async () => {
-        await typeCode(p, PLAIN.order);
-        const link = UI.allReceive(p);
-        await link.waitFor({ timeout: 30_000 });
+      await s.step(`390: ${AW} typed (Awaiting Cards): its 40 cards under "${UI.allNotReceived}", each "${UI.allPlace.notReceived}"; "Cards arrived: receive and print bag label" and a small "Open the order" (${ROUTES.open(AW)}); nothing sent`, async () => {
+        await typeCode(p, AW);
+        const btn = UI.allReceive(p);
+        await btn.waitFor({ timeout: 30_000 });
         const groups = await UI.allGroups(p).evaluateAll((els) => els.map((g) => [g.querySelector("h3")?.textContent?.trim() ?? "", g.querySelectorAll("[data-card-row]").length]));
-        eq(groups, [[UI.allNotReceived, 10]], "groups");
+        eq(groups, [[UI.allNotReceived, 40]], "groups");
         const places = await p.locator("main [data-card-row] [data-card-place]").evaluateAll((els) => [...new Set(els.map((e) => e.textContent?.trim()))]);
         eq(places, [UI.allPlace.notReceived], "where the cards are");
-        eq(await link.getAttribute("href"), ROUTES.open(PLAIN.order), "link");
+        eq(await UI.allOpenOrder(p).getAttribute("href"), ROUTES.open(AW), '"Open the order" link');
+        const b = await btn.boundingBox();
+        const vh = p.viewportSize()?.height ?? 664;
         await shot("01-awaiting", false);
-        await link.click();
-        await p.waitForURL((u) => u.pathname === ROUTES.open(PLAIN.order), { timeout: 240_000 });
+        eq(posts.length, 0, "prepare-labels POSTs before the tap");
+        eq((await tables()).orders.find((o) => o.order_number === AW)?.status, "awaiting_cards", "status");
+        const w = await sidewaysScroll(p);
+        assert(w <= 1, `scrolls sideways by ${w}px`);
+        return `the button at ${Math.round(b?.y ?? -1)}-${Math.round((b?.y ?? 0) + (b?.height ?? 0))}px of ${vh}`;
+      }, { critical: true, shot: false });
+      await s.step(`one tap: POST prepare-labels { confirmReceive: true } -> 200; "Cards received" stays; the list is read again: "Platinum bag ${AW}-P" and "Gold bag ${AW}-G", every card "${UI.allPlace.inBag}"; the order is Cards Received, 40 cards in 2 bags, one email to the customer`, async () => {
+        const before = await dump();
+        const posted = p.waitForResponse((r) => r.url().includes("/prepare-labels") && r.request().method() === "POST", { timeout: 120_000 });
+        await UI.allReceive(p).click();
+        const res = await posted;
+        const sent = JSON.parse(res.request().postData() ?? "{}");
+        eq([res.status(), sent.confirmReceive, sent.allowUnpaid ?? null], [200, true, null], "POST prepare-labels (status, confirmReceive, allowUnpaid)");
+        await UI.allReceived(p).waitFor({ timeout: 30_000 });
+        const titles = await until(async () => {
+          const g = await UI.allGroups(p).evaluateAll((els) => els.map((x) => x.querySelector("h3")?.textContent?.trim() ?? ""));
+          return g.length === 2 && !g.includes(UI.allNotReceived) ? g : null;
+        }, 30_000);
+        eq(titles, [UI.allGroupTitle("Platinum", `${AW}-P`), UI.allGroupTitle("Gold", `${AW}-G`)], "the list read again: its bags");
+        const places = await p.locator("main [data-card-row] [data-card-place]").evaluateAll((els) => [...new Set(els.map((e) => e.textContent?.trim()))]);
+        eq(places, [UI.allPlace.inBag], "where the cards are now");
+        const panel = flat(await UI.allReceived(p).innerText());
+        await shot("02-received", false);
+        const after = await dump();
+        const order = after.tables.orders.find((o) => o.order_number === AW);
+        const bags = after.tables.tier_bags.filter((x) => x.order_id === order.id).map((x) => x.bag_code).sort();
+        const inBags = after.tables.cards.filter((c) => c.order_id === order.id && c.bag_id).length;
+        eq([order.status, bags, inBags], ["received", [`${AW}-G`, `${AW}-P`], 40], "order status, bags, cards in bags");
+        eq(mailsTo(after.emails.slice(before.emails.length), AW_EMAIL).length, 1, "emails to the customer");
+        return `panel: "${panel.slice(0, 160)}"`;
+      }, { critical: true, shot: false });
+      await s.step(`"Open the order" opens its scan landing`, async () => {
+        await UI.allOpenOrder(p).click();
+        await p.waitForURL((u) => u.pathname === ROUTES.open(AW), { timeout: 240_000 });
         await p.locator("main").first().waitFor({ timeout: 60_000 });
         const text = flat(await p.locator("main").first().innerText());
         assert(!/code not found/i.test(text), `the scan landing says "${text.slice(0, 160)}"`);
