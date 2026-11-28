@@ -17,6 +17,7 @@ import { Need, Req } from "@/components/checkout/required";
 import { FORM_PANEL, STEP_TITLE } from "@/components/checkout/form-styles";
 import { contactProblems, type ContactField } from "@/lib/checkout-validation";
 import { FieldNote } from "@/components/checkout/field-note";
+import { SmsOrderNotice } from "@/components/checkout/sms-opt-in";
 
 const INPUT_CN = PIXEL_FIELD;
 
@@ -26,12 +27,14 @@ interface StepCustomerProps {
   onChange: (customer: CustomerInfo) => void;
   /** The customer pressed Continue with something missing: outline it in red */
   showMissing?: boolean;
+  /** Restoration checkout: the order-texts note under the phone (the show drop-off form leaves it out) */
+  smsNotice?: boolean;
 }
 
 /** What to fix, under a field (the look of <Need>'s note, with an id for aria-describedby). Also used by the prep form. */
 export { FieldNote };
 
-export function StepCustomer({ customer, onChange, showMissing = false }: StepCustomerProps) {
+export function StepCustomer({ customer, onChange, showMissing = false, smsNotice = false }: StepCustomerProps) {
   const isUS = customer.country === "US";
   const uid = useId();
   // The same checks /api/checkout makes (lib/checkout-validation.ts)
@@ -41,6 +44,7 @@ export function StepCustomer({ customer, onChange, showMissing = false }: StepCu
   const [left, setLeft] = useState<Partial<Record<ContactField, true>>>({});
   const problemOf = (f: ContactField) => ((showMissing || left[f]) ? problems[f] ?? null : null);
   const noteId = (f: ContactField) => `${uid}-${f}-note`;
+  const smsNoticeId = `${uid}-sms-notice`;
   const leave = (f: ContactField, value: string) => {
     if (value.trim() && !left[f]) setLeft((l) => ({ ...l, [f]: true }));
   };
@@ -105,20 +109,24 @@ export function StepCustomer({ customer, onChange, showMissing = false }: StepCu
           />
         </>)}
 
-        {field("phone", "flex flex-col gap-1.5", <>
-          <Label htmlFor="phone">
-            Phone<Req /> <span className="text-xs text-muted-foreground font-normal">(required by carriers)</span>
-          </Label>
-          <Input
-            id="phone"
-            type="tel"
-            value={customer.phone}
-            onChange={(e) => update({ phone: e.target.value })}
-            onBlur={(e) => leave("phone", e.target.value)}
-            autoComplete="tel"
-            {...described("phone")}
-          />
-        </>)}
+        <div className="flex flex-col gap-2.5">
+          {field("phone", "flex flex-col gap-1.5", <>
+            <Label htmlFor="phone">
+              Phone<Req /> <span className="text-xs text-muted-foreground font-normal">(required by carriers)</span>
+            </Label>
+            <Input
+              id="phone"
+              type="tel"
+              value={customer.phone}
+              onChange={(e) => update({ phone: e.target.value })}
+              onBlur={(e) => leave("phone", e.target.value)}
+              autoComplete="tel"
+              {...described("phone")}
+              aria-describedby={[described("phone")["aria-describedby"], smsNotice ? smsNoticeId : null].filter(Boolean).join(" ") || undefined}
+            />
+          </>)}
+          {smsNotice && <SmsOrderNotice id={smsNoticeId} />}
+        </div>
 
         <div className="sm:col-span-2 flex flex-col gap-1.5">
           <Label>Country</Label>

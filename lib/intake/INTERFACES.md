@@ -117,6 +117,9 @@ and the view models:
 | `orderPhotosPath(orderId, bagId?): string` | `/admin/receiving/<orderId>/photos`, with `bagId` `...?bag=<bagId>` (ids URL-encoded) |
 | `openCodePath(code): string` | the scan landing: `/admin/receiving/open/CD-2549-P` (normalized code) |
 | `codeTargetPath(kind, id, orderId?, code?): string` | where `/q` sends a resolved code: order and bag -> `openCodePath(code)` (the scan landing); without `code` (or a code of another kind) as before: order -> `orderPhotosPath(orderId \|\| id)`, bag -> `orderPhotosPath(orderId, id)` (`/admin/receiving/bag/<id>` without an orderId); card -> `/admin/receiving/card/<id>`; location -> `scanPathForLocation(code \|\| id)` |
+| `bagOrderCode(code): string \| null` | the order code in a Bag ID: `CD-2549-G2` -> `CD-2549` (null for any other kind) |
+| `removedBagPath(orderCode, bagCode)` | where `/q` sends a Bag ID whose bag is gone but whose order exists: `/admin/receiving/open/CD-2549?gone=CD-2549-P` |
+| `removedBagNote(gone, orderNumber, bagCodes, movedCodes?)` | the landing's note: "Bag CD-2549-P no longer exists: its cards moved." (in `movedCodes`, a tier change removed it), else "There's no bag CD-2549-Z on this order now."; null for another order's code or a bag it has |
 | `qrPath(code): string` | `/q/CD-2549-03` |
 | `qrUrl(code): string` | QR content, ALL upper case: `HTTPS://THECARDDOC1.COM/Q/CD-2549-P` (uses `siteUrl()`); the tier bag label's one QR is `qrUrl(bagCode)` |
 | `compareCardsForSeq(a, b)` | (created_at, id) order with microseconds |
@@ -168,9 +171,28 @@ shows progress). A new round starts from nothing. Done never sends a step
 email; but the order's last card done completes the order, and that sends
 the customer's usual completed email (`order-autocomplete.ts`, below).
 
+- **Done is at no step** (owner, Nov 28 2026: "when I mark a card as done it
+  ends up sitting in the in clamps but its done. When a card is marked as
+  done, mark it as done and remove it from any of the steps"):
+  `currentStepOf(card, events)` (card = { id, completed, current_round? };
+  events newest first) is a card's step as EVERY view shows it: null for a
+  done card whatever its newest stage event says, else its newest stage event
+  of its round (`currentStages()`). `currentStepsOf(cards, events)`: card id
+  -> step, done cards left out (the order page's Restoration Stages and the
+  support order page read it; before, the order page read `currentStages()`
+  and showed a done card's last step, e.g. Clamp Work, highlighted).
+  `cardStageState` uses it (so the card, bag, photos, receiving, scan landing,
+  Scan page, Desk, Bags board and Shelf views all agree). Stage events are
+  never deleted: un-doing a card shows its last step again. A done card gets
+  no step (`setCardStage` 409 `DONE_NO_STEP_TEXT`, `planAdvance` skips it as
+  `done`) and goes in no holder or desk (`planCards`, `doneCardPlaceText`);
+  only "Start Round N" (`POST /api/admin/cards/[id]/round`) or un-marking
+  Done puts it back to work. Tests: `tests/intake/done-clears-step.test.ts`;
+  e2e `done-clears-step`.
 - `NOT_STARTED_LABEL`, `DONE_LABEL`, `stageIndex(stage)`, `nextStepAfter(stage | null): NextStep`.
+- `currentStepOf`, `currentStepsOf`, `DONE_NO_STEP_TEXT` ("This card is done, so it isn't at any step. Un-mark Done (or start the next round) to put it at a step again."), `doneCardPlaceText(label)` ("CD-2549-03 is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.").
 - `furthestStageIndex(cardId, round, events): number` (-1 none), `stepEmailsCustomer(target, furthest): boolean`.
-- `cardStageState(card, events): CardStageState`: `card` = { id, completed, completed_at?, current_round?, received_at?, received_by? }; `events` = the order's order_events NEWEST FIRST (stage_update and round_started rows are used). Current stage uses the existing `currentStages()`.
+- `cardStageState(card, events): CardStageState`: `card` = { id, completed, completed_at?, current_round?, received_at?, received_by? }; `events` = the order's order_events NEWEST FIRST (stage_update and round_started rows are used). Current stage is `currentStepOf()` (null when done).
 - `planAdvance({ cards: AdvanceCard[], cardIds, fromStage?, fromStages?, toStage? }): { ok, plan: AdvancePlan } | refusal`; `AdvanceCard` = { id, current, completed, refunded, awaiting, round, furthest? }; `AdvancePlan.moves` = { cardId, stage, round, email }[]; `SkipReason` = `different_stage | already_there | done | refunded | awaiting_arrival | not_on_order`. Guard: a card moves only while its step is still `fromStages[id]` (else `fromStage`; one of them is required); a card at the target already is `already_there` (checked first, so a repeat is a no-op).
 - `isBagComplete(cards)`, `bagCompletionPatch(bag, cards, now, orderStatus?)`, `stageGroups(cards)`.
 - `keepsHistoricalCompletion(bag, orderStatus)`: a `migration` bag of a finished order (completed / shipped_back / delivered) stays complete even though its old cards were never ticked done (finished historical orders are never reopened). `refreshBagCompletion`, the loaders' healing and `bagView().complete` all follow it.
@@ -180,7 +202,7 @@ the customer's usual completed email (`order-autocomplete.ts`, below).
   - ok: `{ target, moved: { cardId, stage, round, email }[], completed: cardId[], skipped: { cardId, reason, current }[], emailed, bagsCompleted: bagId[], orderCompletion?, bagPlaces? }` (done cards go back in their bag, out of any holder: `returnCardsToBags`; `bagPlaces` says where each bag is). One customer email per call listing the moved cards with `email` (none for going back, re-entering or "done"). Show `skipped` to staff.
   - Reads the order's cards and stage events in pages (`fetchAll`, events newest first by `created_at`, then `id`), so a big order's furthest step and the `fromStages` guard see every event.
 - `POST /api/admin/intake/stages` `{ orderId, cardIds, toStage?: <stage> | "done", fromStage?, fromStages?: { [cardId]: stage | null } }` -> `{ moved, completed, newStep (cardIds in the email), skipped, target, emailed, bagsCompleted, orderCompletion?, bagPlaces? }`; the old `{ orderId, cardIds, fromStage }` still advances one step.
-- `setCardStage(admin, { orderId, cardId, stage, by }): { ok: true, changed, email, emailed } | refusal`: one card to one of the 8 steps (the order page's Restoration Stages buttons, `POST /api/admin/orders/[id]/stage`), same email rule: customer visible and emailed only past the furthest step this round; going back or re-entering is staff only; a card already at that step writes nothing (`changed: false`). Done cards can still be given a step, as before. 400 unknown stage, 404 card not on the order.
+- `setCardStage(admin, { orderId, cardId, stage, by }): { ok: true, changed, email, emailed } | refusal`: one card to one of the 8 steps (the order page's Restoration Stages buttons, `POST /api/admin/orders/[id]/stage`), same email rule: customer visible and emailed only past the furthest step this round; going back or re-entering is staff only; a card already at that step writes nothing (`changed: false`). A done card gets no step: 409 `DONE_NO_STEP_TEXT`, nothing written, no email (the order page shows a done card's row as Done with that line instead of the 8 buttons; "Start Round N" stays). 400 unknown stage, 404 card not on the order.
 
 ## step-picker.ts (pure)
 
@@ -262,11 +284,11 @@ and the order page's Done toggle (`toggleCardCompletion` in
 | route | body | response |
 |---|---|---|
 | `POST /api/admin/orders/[id]/status` | `{ status, tracking_number? }` | `{ ok: true, emailFailed?, notesEmailed? }`; 400 `Invalid status`, 404, 500 |
-| `POST /api/admin/orders/[id]/stage` | `{ stage, card_id }` | `{ ok, emailed }` (`setCardStage`: emails only a step past the furthest this round; for bulk use `advanceCards`) |
+| `POST /api/admin/orders/[id]/stage` | `{ stage, card_id }` | `{ ok, emailed }` (`setCardStage`: emails only a step past the furthest this round; for bulk use `advanceCards`); 409 `{ error: DONE_NO_STEP_TEXT }` for a done card |
 | `POST /api/admin/cards/[id]/complete` | none | `{ completed, orderCompletion?, bagPlaces?, unbinned? }` (toggles; refreshes the bag; a card marked done goes back in its bag like every Done (`bagPlaces`, "Put it back in REYES's bag: …"); the last card done completes the order, above; un-doing a card of a bag in the Ready to ship bin files the bag back in the Open bags box (`unbinned`); 500 "Marked done, but not put back in the bag: …" when the move or its history row can't be saved) |
 | `POST /api/admin/cards/[id]/round` | none | `{ ok, round }` (now also reopens the bag) |
-| `PATCH /api/admin/cards/[id]/tier` | `{ tier }` | set a card's tier (use for `needsTier`); 409 `{ error, receivingUrl }` when the card is already in a bag (`lib/intake/tier-lock.ts`) |
-| `PATCH /api/admin/orders/[id]/tier` | `{ tier }` | set the order's tier; 409 likewise when it would move bagged cards to another tier |
+| `PATCH /api/admin/cards/[id]/tier` | `{ tier, confirmMove? }` | set a card's tier (use for `needsTier`); a card in a bag of another tier answers 409 `{ moveNeeded: true, plan, error }` until `confirmMove: true` moves it into the order's bag for the new tier (below, "Changing a tier after receiving") |
+| `PATCH /api/admin/orders/[id]/tier` | `{ tier, confirmMove? }` | set the order's tier; likewise for the bagged cards that follow it |
 | `POST /api/admin/orders/[id]/cards` | see route | add a card to an order (inserted with awaiting_arrival false) |
 
 The new `/api/admin/intake/*` routes, `/q/[code]` and the label routes are
@@ -283,7 +305,10 @@ Signed in, `resolveCode` then `codeTargetPath`: an order code or a Bag ID to
 the scan landing (`/admin/receiving/open/<CODE>`, below), a Card ID to its card
 page, a place code (`LOC-…`) to the Scan page at that place
 (`/admin/scan?loc=LOC-CLAMP-07`); an unknown code (or a failed read, which is
-logged) is 404. Every
+logged) is 404, except a Bag ID whose bag no longer exists while its order
+does (a tier change emptied and removed it): that order's scan landing with
+`?gone=<Bag ID>`, which shows a note (`removedBagNote`), so an old label never
+dead-ends. Every
 response is `no-store`. A signed-out GET of any other `/admin/...` page redirects to
 `/admin/login?next=<path+query>`.
 
@@ -352,19 +377,41 @@ found", the /q wording).
   `tests/intake/bag-open.test.ts`.
 - The bag label's QR caption is `BAG_QR_CAPTION` = "SCAN TO OPEN THE ORDER"
   (`lib/intake/labels/layout.ts`).
+- Each card row on the bag label (owner, Nov 26 2026) starts with an empty
+  check box to tick by pen (4 mm; 3 mm on 50 x 80 mm), centered on the row's
+  first line. Only a card whose pre-grade was paid for or submitted has "PG"
+  and a write-in line at a line's right end (owner, Nov 26 2026: "the people
+  that pay for the pregrade have the sticker with teh spot for the pregrade
+  and the people that dont dont"): `loadLabelBags` sets `LabelCard.pregrade`
+  from `pregradeOnLabel` (`lib/pregrade.ts`, pure: `cards.pregrade_selected`
+  or `pregrade_submitted_at`; when the order's pre-grade service lines,
+  `PREGRADE_SERVICE_IDS` quantities, are more than its flagged cards, any
+  status, as the order page counts them, every card of the order, since the
+  label can't tell which). A submitted pre-grade (`cards.pregrade_result`
+  once `pregrade_submitted_at` is set, loaded as `LabelCard.pregradeResult`)
+  is printed on the line, never cut up to 10 characters ("PSA 9", "BGS
+  9.5"); a draft or a paid one not yet done leaves it blank. On 50 x 80 mm
+  the PG field is always on the line under the name (beside the set, cut with
+  its number kept, or on a line of its own), so the name has the whole line;
+  on the inch stocks it ends the name's line when the whole name fits before
+  it. A row without the field gives its name and set the whole row (on 50 x
+  80 mm one line when they fit on it, else the set under the name), and the
+  rows are fitted by each one's own height (`ROW_MARKS`, `hasPgField`,
+  `LabelFit.checkBox`, `LabelFit.namesCut`).
 
 ## Tracking (slots)
 
 Owner's model (Nov 24 2026): cards carry no sticker and are never scanned.
 Every physical holder is a numbered **slot** with a QR label: each clamp, heat
-press spot, humidor spot and so on. Staff scan a slot on the Scan page
-(`/admin/scan`, phone camera or a handheld scanner), then pick the card(s) from
-a bag's QR or a search; the card is now in that slot and at its step. Bags wait
+press spot, humidor spot and so on. On the Scan page (`/admin/scan`, with a
+handheld scanner: the page has no camera) staff pick a card (scan its bag,
+order or the slot it is in), then scan an empty slot twice; the card is now
+in that slot and at its step (the plain flow, below). Bags wait
 on due-date shelf slots until a card comes out, then in the Open bags box
 (`LOC-OPEN-BAGS`); a finished bag goes in the Ready to ship bin (`LOC-SHIP`).
 A done card goes back in its bag (no place). `LOC-DONE` stays a place for
-anyone still scanning cards to it, but Done never uses it (see "Finished
-cards and bags" below).
+anyone still scanning cards to it, but no card ends up there: assign / move
+to it is a Done (see "Finished cards and bags" below).
 
 **Codes** (`codes.ts`: `codeKind()` → `"location"`, checked first;
 `isLocationCode`, `scanPathForLocation`): `LOC-` + an upper-case slug, at most
@@ -376,39 +423,110 @@ renamed or switched off, never deleted.
 
 **Station types** (`tracking/stations.ts` `STATION_TYPES`, editable list): key,
 name, stage, default capacity: slab-crack, humidor, humidity-press, drying
-(stage `Book`), heat-press, clamp, book-weights, final-dry. Holders that take a
-stack have no limit by default (null: humidor, humidity-press, drying,
-heat-press, book-weights, final-dry); clamp and slab-crack hold 1 (owner, Nov
-24 2026). A new slot copies its type's stage and capacity; capacity is stored
-per slot after that, so changing a default never changes slots already made
-(Places: "Set for all N <type> slots" PATCHes each slot of the type, turned-off
-ones too, 4 at a time, at most 200 per tap). Over capacity answers 409
-`overCapacity`; `force: true` adds anyway.
+(stage `Book`), heat-press, clamp, book-weights, final-dry. A new slot copies
+its type's stage and stores capacity 1.
+
+**One card per holder** (owner, Nov 26 2026: "okay so I want every single
+sticker station thingy to only be able to hold one card other than my
+desk"; `tracking/places.ts` `holdsOneCard`, `placeCapacity`, `ONE_CARD`,
+pure): every holder with a QR sticker holds at most ONE card: every station
+slot (kind `station`) and every `other` place that is not a desk
+(`isDeskCode`) and not the Open bags box (it holds bags). Desks have no
+limit. Shelves, Done, Shipping and the Open bags box are unchanged (they
+hold bags, or are legacy). Before (Nov 24 2026) humidor, humidity-press,
+drying, heat-press, book-weights and final-dry slots took a stack (no
+limit); slots made then still store null (production, Nov 26: all 30 drying,
+10 of 30 humidity press, 6 humidor) and hold one card all the same.
+
+- **A hard limit, on the server** (`moves.ts` `capacityCheck`, rules in
+  `move-plan.ts` `oneCardRefusal`, words `holderTakenText`,
+  `oneCardOnlyText`), whatever the stored capacity column says. There is no
+  "Add anyway" and `force` can't bypass it. `assign` / `move` answer 409
+  `HolderFull { error, holderFull: true, holder: { code, name }, occupants }`
+  (not a `CapacityConflict`): a holder that has a card, "CLAMP 07 already has
+  a card (CD-2549-03 · Charizard). Take it out first, or pick another
+  holder." (2+ from before the rule: "already has 2 cards (…, …). Take them
+  out first, …"); several cards at once, "CLAMP 07 holds one card. Pick one
+  card to put here." A card put in the holder it is already in is no change
+  (200, "Already in CLAMP 07."). Two phones putting a card in the same empty
+  holder at the same moment: the holder is read again right after the write
+  (before any history, step event or email), and if it holds another card
+  this request's card goes back where it was (place and time) and the answer
+  is the same 409 (`undoIfShared`; both may be refused, never both in).
+- **Everything reads the rule**: `locationView` gives `capacity` =
+  `placeCapacity` (1 for a one-card holder whatever is stored), so `free`,
+  `overCapacity` (resolve) and the list (`listLocations`) follow it; the
+  list adds `cardCodes` (Card IDs, at most 5) for a one-card holder with a
+  card in it. `createSlots` stores 1; `createLocation` stores 1 for an
+  `other` place that isn't a desk; `updateLocation` refuses another
+  capacity on a one-card holder (400 "CLAMP 07 holds one card (the owner's
+  rule), so its limit can't change."; 1 is accepted). No production data is
+  written for the rule.
+- **A desk with a limit** (the capacity column, set through PATCH; Places
+  shows no control) still answers 409 `CapacityConflict` `overCapacity`
+  when full, and `force: true` adds anyway ("Add anyway?" on the Scan
+  page's Move to my desk and in the holder picker). No desk has one today.
+- **Places** (`/admin/receiving/locations`): each station type says "Holds 1
+  card"; slots whose stored capacity isn't 1 are named there ("All 30 slots
+  were set to no limit: now 1 card (owner's rule)."); no capacity controls
+  ("No limit", "Set for all N … slots" are gone). Desks say "No limit"; other
+  places "Holds 1 card" ("No limit before · now 1 card (owner's rule)" when
+  stored otherwise); an `other` place named like a desk whose code isn't a
+  desk code says "Not a desk: it holds one card. Add desks under Desks"
+  (a code ending in `-DESK`, like "Gavins Desk" `LOC-GAVINS-DESK`, IS a
+  desk). Slot tiles over one card: "Holds 1 card: take the
+  others out".
+- **Tests**: `tests/intake/one-card.test.ts` (which places, the words, a
+  full slot, several cards, force, no-op, a desk, BENCH 2, two phones at
+  once); e2e `track-assign`, `track-move`, `desk-capacity`,
+  `scan-one-card` (the refusal on the Scan page and the picker, 390 px).
 
 **Desks** (`tracking/desk-codes.ts`, pure: `DESK_CODE`, `isDeskCode`,
 `deskPagePath`; `tracking/desk.ts`: `deskPlaces`, `ensureDesk`,
 `loadDeskCards`, `pickDesk`, re-exports the codes): a desk is a place of kind
-`other` whose code is `LOC-DESK` or `LOC-DESK-<NAME>` (`LOC-DESK-GAVIN`, made
-from its name "DESK GAVIN"; `LOC-DESKTOP` is not one). Like any `other` place
-it changes where cards are, never their step, and has no capacity. A stack
-goes on it with `POST move` (scan HEAT PRESS 01, Move, scan the desk). The
+`other` whose code is `LOC-DESK`, `LOC-DESK-<NAME>` (`LOC-DESK-GAVIN`, made
+from its name "DESK GAVIN") or ends in `-DESK` (`LOC-GAVINS-DESK`, "Gavins
+Desk" made with "Add another kind of place"); `LOC-DESKTOP` is not one. Like any `other` place
+it changes where cards are, never their step, and has no capacity: the only
+place that holds a stack (every other holder holds one card). Cards go on it
+with `POST move` (scan CLAMP 01, Move, scan the desk) or `assign`. The
 Desk page `/admin/receiving/desk[?desk=<code>]` (menu "Desk", full admins)
 shows each card on one desk (photos, card and order details, the order's
 customer notes, the card's notes and known defects, time on the desk, the
 holder it came from) with Put in holder (`assign`), Done (`done`), Take out
 (`release`, Undo = `assign` back to the desk with `force`) and Open order.
-When no desk exists at all, the page makes `LOC-DESK` "DESK" (`ensureDesk`:
+The holder picker ("Put in holder", `desk/_components/holder-picker.tsx`)
+lists switched-on work-station
+slots and other places (a holder that has a card folds away under "Full",
+greyed with its card's ID, "Has CD-2549-03": `isTakenHolder`, `takenText`,
+never offered; for 2+ cards only desks are listed, under "Each holder takes
+one card: put these 3 cards in one at a time, or on another desk.",
+`oneEachText`; a holder the server refuses shows its sentence and the list
+is read again), never the places that hold bags (`LOC-OPEN-BAGS`,
+`LOC-SHIP`, `LOC-DONE`: `isCardDestination` in `desk/_lib/holders.ts`; typed
+or scanned: "OPEN BAGS holds bags, not cards. Pick a holder, like clamp
+7."; typed shelf codes too: "DUE MON DEC 7 holds bags, not cards. …"; the
+DONE sign or "done": "To finish it, close this list, then scan DONE or tap
+Done." (`DONE_IN_PICKER_TEXT`: a computer's scanner types into the focused
+box; the picker never does the Done itself)); it opens with its box
+focused on a computer and its heading on a phone (so the phone's keyboard
+doesn't cover the list). When no desk exists at all, the page makes
+`LOC-DESK` "DESK" (`ensureDesk`:
 insert on conflict do nothing; a switched-off desk stays off) and shows the
 place `ensureDesk` answers: a second `deskPlaces()` read in the same render
 would get Next.js's memoized answer to the identical GET from before the
 insert. Places lists
 desks and adds them ("Add a desk"); the Scan page links a scanned desk to its
-page.
+page (its list has "Open desk page").
 
 **Rules** (`tracking/move-plan.ts`, pure): a card is in one place at a time
 (putting it somewhere else frees the old slot); in a slot its step becomes the
 slot's stage, **later or earlier** (steps in any order: a Clamp Work card put in
-a heat press is at Heat Press; a done card stays done); at most one customer
+a heat press is at Heat Press); **a done card goes in no holder, desk or other
+card place** (owner, Nov 28 2026: assign / move answer 200 with that card's
+result `ok: false`, `doneCardPlaceText`, nothing written for it; before, it went
+in and stayed done, "It's done, so the step wasn't changed."; its bag's places,
+a shelf, the Open bags box or Shipping, still take it); at most one customer
 email per order per request (`tracking/stage-email.ts`, same email as
 `advanceCards`), listing only the cards at a step past the furthest they
 reached this round (`stepEmailsCustomer`, `PlannedMove.email`; the other step
@@ -416,8 +534,11 @@ events are staff only); refunded and not-received cards are refused; repeating a
 request changes nothing. Done marks the card done (as the Done toggle), frees
 its slot, puts it back in its bag (location null) and refreshes bag
 completion; no step email (the order's last card done completes the order,
-with its completed email: `orderCompletions`). A card that comes out of its
-bag files the bag in the Open bags box (below).
+with its completed email: `orderCompletions`). Assign / move to the Done place
+(kind 'done', `LOC-DONE`) is that same Done (`planAndRun` and `planCards` turn
+it into `done`: no place, a 'done' move row; before, the card stayed on the
+Done shelf). A card that comes out of its bag files the bag in the Open bags
+box (below).
 
 **Schema** (`supabase/migrations/20261124_card_tracking.sql`, additive and
 rerunnable; apply before deploying the code):
@@ -445,29 +566,227 @@ no server-only import); pure: `stations.ts`, `places.ts`, `move-plan.ts`,
 
 | route | body / query | response |
 |---|---|---|
-| `POST assign` | `{ locationCode, cardIds, force?, sessionId? }` | `TrackActionResponse`; 409 `{ overCapacity, capacity, occupants }` |
-| `POST move` | `{ fromCode, toCode, cardIds?, force?, sessionId? }` | `TrackActionResponse` (from-slot freed); 409 full / empty |
-| `POST release` | `{ cardIds, sessionId? }` | "Take out": no place, step kept |
-| `POST done` | `{ cardIds, sessionId? }` | done, back in its bag (no place), `bagsCompleted`, `bags`, `orderCompletions` |
+| `POST assign` | `{ locationCode, cardIds, force?, fromBag?, sessionId? }` | `TrackActionResponse`; 409 `HolderFull { holderFull, holder, occupants }` (a one-card holder: force can't bypass it); 409 `{ overCapacity, capacity, occupants }` (a desk with a limit; force adds); 409 `{ error }` with `fromBag` and no card left in its bag |
+| `POST move` | `{ fromCode, toCode, cardIds?, force?, sessionId? }` | `TrackActionResponse` (from-slot freed; it may be switched off, the to-slot must be on); 409 HolderFull / full desk / empty |
+| `POST release` | `{ cardIds, fromCode?, sessionId? }` | "Take out": no place, step kept |
+| `POST done` | `{ cardIds, fromCode?, fromBag?, sessionId? }` | done, back in its bag (no place), `bagsCompleted`, `bags`, `orderCompletions` |
 | `POST bag-ready` | `{ bagId }` | `BagReadyResponse { bag, changed, message }`: the finished bag is at `LOC-SHIP`; 409 while a card is still to do |
-| `GET resolve` | `?code=` slot, bag, order, Card ID or its QR link | `ResolveResponse` (a slot with its cards; a bag or order with each card's slot) |
-| `GET search` | `?q=` (2+ characters) | up to 30 cards by Card ID, name, customer, order |
+| `GET resolve` | `?code=` slot, bag, order, Card ID or its QR link | `ResolveResponse` (a slot with its cards and `desks`, the switched-on desks; a bag or order with each card's slot; every card with its notes: `variation`, `notes`, `knownDefects`, `customerNotes`, `staffNotes`) |
+| `GET search` | `?q=` (2+ characters) | up to 30 cards by Card ID, Bag ID, card name (every word, any order), set or number, customer name, order number, show drop-off number (`1005`, `#1005`), phone (any format) (with their notes); cards with a Card ID plus cards not checked in yet (no Card ID, not on their way, not refunded) of a received / in-progress order that is a drop-off or from since Receiving started; `close`: cards spelled a little differently when fewer than 5 are found (`lib/admin-search`, below) |
 | `GET history` | `?code=` | last 50 moves, newest first |
 | `GET ship-check` | `?code=` bag, order or Card ID | each card `ok`, `not_done`, `in_slot`, `refunded`; `ready` |
-| `GET/POST/PATCH locations` | `?all=1&station=`; `{ station, count, startAt? }` or `{ name, kind, dueDate? }`; `{ id, name?, active?, capacity?, sort? }` | list with occupancy; CLAMP 01..N; rename, switch off, capacity |
+| `GET/POST/PATCH locations` | `?all=1&station=`; `{ station, count, startAt? }` or `{ name, kind, dueDate? }`; `{ id, name?, active?, capacity?, sort? }` | list with occupancy (`cardCodes` for a one-card holder with a card); CLAMP 01..N; rename, switch off, capacity (a desk's only) |
 | `GET locations/labels` | `?station=clamp&from=1&to=20` or `?ids=`; `&stock=`, `&format=json` | slot labels, one 50 x 80 mm page each |
 | `GET locations/[id]/sign` | `&stock=`, `&format=json` | one slot label or shelf sign |
+
+**`fromCode`** (optional on `release` and `done`; the Scan page sends it
+whenever the picked card is in a place: the DONE sign scanned twice, Done
+and Take out; `saveCall` in `components/intake/scan/scan-flow.ts`): only cards still in that place are
+taken out or marked done; each other card comes back refused, "Not in
+CLAMP 07 any more (now in HEAT PRESS 01)." ("now on DESK GAVIN", "now in
+its bag"; `nowAtText`, `notInPlaceText` in `moves.ts`), and when none is
+left in it the whole request is 409
+("CD-2549-07 isn't in CLAMP 07 any more (now in HEAT PRESS 01)."; several:
+"Those cards aren't in HEAT PRESS 02 any more: CD-2549-01 (now on DESK),
+…"). A card moved after the read is left alone ("Someone moved it just
+now…"). The place may be switched off (Done, Take out and a move out of it
+still work there; only the place cards go to must be on); unknown: 404.
+Left out (the Desk, the scan landing, older pages): the cards wherever they
+are, as before.
+
+**`fromBag`** (optional, `true`, on `assign` and `done`, never with
+`fromCode`; the Scan page sends it for a card picked while in its bag: a
+double scan's move from the bag, DONE twice): only cards still with their
+bag (no place, a shelf, the Open bags box, the Ready to ship bin, the Done
+shelf: `isWithBag`) go in or are marked done; each other card comes back
+refused, "Not in its bag any more (now in CLAMP 03)." (`notInBagText`), and
+when none is left the whole request is 409 ("CD-2549-07 isn't in its bag any
+more (now in CLAMP 03)."; several: "Those cards aren't in their bags any
+more: CD-2549-07 (now in CLAMP 03), …") with nothing written: no move, no
+done, no order auto-complete, no email. Left out: as before.
 
 `POST /api/admin/intake/orders/[orderId]/receive` also answers `shelves` (each
 received bag's due-date shelf slot, made with `ensureShelfSlot` through
 `shelvesFor`; "Receive all and print" does the same).
 
 **Pages**: `/admin/scan` (menu "Scan"), `/admin/receiving/desk` (menu "Desk"),
-`/admin/receiving/locations` (Places: add slots and desks, capacity per type,
-print labels), `/admin/receiving/shelf` (by due date),
+`/admin/receiving/locations` (Places: add slots and desks, "Holds 1 card" per
+type, print labels), `/admin/receiving/shelf` (by due date),
 `/admin/receiving/ship/<orderId>[?bag=]` (ship check),
 `/admin/receiving/forgotten` (menu "Check", with a badge),
 `/admin/receiving/printing` (Katasymbol guide).
+
+**Scan page** (`/admin/scan`, `components/intake/scan/`; owner, Nov 26 2026:
+"remove the camera, make it so you can only use the scanner, and also add the
+images under each card"; then, the plain flow: "I want the page to be pretty
+plain and then when I scan on someones order or a spot that corresponds with
+an order then there card comes up ... if I scan another spot that has nothing
+in it twice, it auto moves that card to the empty spot that I scanned"; and
+"when a card is attached to a spot, I want to be able to see the notes when I
+scan on the spot along with the photo"):
+
+- **Plain flow** (`scan-flow.ts`, pure: what each scan or tap does given the
+  picked card and the move waiting for its second scan; words in
+  `flow-text.ts`; drawn by `flow-views.tsx`, run by `scan-app.tsx`; tests
+  `tests/intake/scan-flow.test.ts`; exact strings: the BUILDER's
+  ui-text.md). "Ready to scan" and nothing else until a scan; every scan
+  replaces what's on screen; nothing changes on a single scan (only the
+  double scan or a tap saves).
+  - A **bag or order** (`listOfBag`, `listOfOrder`): only its cards still IN
+    THE BAG (`isBackInBag`: no place, a shelf, the Open bags box, the Ready to
+    ship bin) and to do (not done, not refunded, arrived); a card in a
+    holder, on a desk or on the old Done shelf is out, and one line says
+    where: "2 more cards are out: CLAMP 07, DESK" ("All 3 cards are out: …"
+    when none is left to pick), plus "1 card is done.". Exactly one in the
+    bag: it is picked at once; else tap one (each row one big button).
+  - A **spot with a card** (`spotRole` "holder": a work-station slot or any
+    other holder): that card, picked (photos, notes, name, Card ID, whose,
+    order, tier, due, step, time there). 2+ cards (a holder from before the
+    one-card rule): its list. A **desk** (never full): its cards, tap one (one
+    card: picked; none: "DESK · empty"). Places that hold bags (a shelf, the
+    Open bags box, the Ready to ship bin): their bags, each opens like a scan.
+  - **Move by double scan**: with a card picked, an EMPTY spot (no card) or
+    any desk: "Scan CLAMP 07 again to move CD-2549-03 here" (with its
+    thumbnail, a "pending" sound, Cancel). The same spot again within 30 s
+    (`PENDING_MS`) with no other scan in between saves: from its bag `POST
+    assign` with `fromBag`, from a holder or desk `POST move` with `fromCode`
+    = where it is (`saveCall`: a card another phone moved meanwhile is
+    refused, never yanked from where it is now; a switched-off holder can
+    be left); then "CD-2549-03 is in CLAMP 07 now" (desk: "is on DESK
+    now"; with "Step: Clamp Work.", "Put the bag in the Open bags box, under
+    R.", the step email line) for 8 s, then plain. Any other scan cancels it
+    and does its own thing; after 30 s it ends with a soft sound ("Nothing
+    moved"). The same spot again within 750 ms (the scanner's repeat gate)
+    isn't the second scan: the pending sound again and a flash "Scan CLAMP 09
+    again" (`quickRepeat`). A spot with another card: that card is picked
+    instead, with the scan's read beep only ("CLAMP 07 already has
+    CD-2549-05", "CD-2549-03 didn't move. CD-2549-05 is picked now."); the
+    spot the picked card is in (the spot's answer lists it; by its place only
+    when the answer was cut short): it just shows. A holder filled meanwhile
+    (the second scan's 409 with what's in it): "CLAMP 09 already has
+    CD-2549-05 · Charizard", "CD-2549-03 didn't move.", no "Add anyway", the
+    card stays picked. A card picked in a switched-off holder or desk says
+    "This holder is switched off: use Take out or Done, or switch it on in
+    Places.". Refunded, not-arrived and done cards (`doneRefusal`, the
+    server's `doneCardPlaceText`) and switched-off spots (as where it goes)
+    are refused before asking (the server's words); DONE twice still puts a
+    done card that is out back in its bag.
+  - **DONE twice** (the `LOC-DONE` sign): "Scan DONE again to mark CD-2549-03
+    done", then `POST done` with `fromCode` when the card is in a holder or
+    on a desk, `fromBag` when it is in its bag (a card someone moved
+    meanwhile is refused, 409: nothing done, no order auto-complete, no
+    email); the answer: "Done. Put it back in REYES's bag:
+    Open bags box, under R." and the order's line, until the next scan.
+  - **Taps** on the picked card (a bar stuck to the bottom): "Done" (asks
+    "Mark it done? Then put it back in its bag.", the question takes focus,
+    never "Mark done") and "Take out" (only when it is in a holder or on a
+    desk; `POST release` with `fromCode`). A tap while a scan or save runs
+    starts nothing and only flashes "Still saving the last change. Try again
+    in a moment." (the panel keeps its message). A desk with a limit set in
+    Places that is full asks "DESK already holds … Add anyway?"; "Add
+    anyway" sends force to that same desk. Any server refusal keeps the card
+    picked and reads it again (`refreshCard`).
+  - One step at a time: scans and saves run in a queue; a scan during a save
+    is read after it, against what it left (the third scan of the same spot
+    shows the card in it, never a second move).
+  - Removed: the holder view (`holder-view.tsx`, `holder-format.ts`, tests
+    `scan-holder.test.ts`), "Move to my desk", "Move to another holder" and
+    the holder picker on this page, stacks with tick boxes, "Put a card in
+    CLAMP 07", the old place view's action bar and the session list on
+    screen ("Recent scans (N)" stays, collapsed).
+- **Notes with the photos.** The picked card shows its notes next to its
+  photos without a tap, each in a labelled box as the scan landing's:
+  "Notes on this card" (`cards.notes`, the customer's note on it, grey),
+  "Known defects" (`cards.known_defects`, red), "Customer's notes"
+  (`orders.customer_notes`, amber), "Staff notes" (`orders.internal_notes`,
+  the staff's own notes on the order, blue; `[data-note="staff"]`). On a
+  phone they are on the first screen: the first photo in a 96 px column
+  ("+N" on it opens the others) with the notes beside it and a note past it
+  full width,
+  then the name, details and Card ID, then the rest; a note longer than 3
+  lines folds with "Show more" in its label row (6 lines on a computer, where
+  the photos are on the left and the name over the notes on the right); the
+  Done / Take out bar is slimmer on a phone (48 px buttons) and the panel's
+  "Picked: …" has no thumbnail there (the photo is right under it), so the
+  scenario's four notes all sit above the bar at 390 x 664. The details line
+  adds the variation ("1999 · Base Set · #4/102 · 1st Edition"); list rows
+  say "Has notes" (the card's own notes only). Data:
+  `TrackCardSummary.variation`, `notes`, `knownDefects`, `customerNotes`,
+  `staffNotes` (optional; null = read, nothing written), built by
+  `cardNotes` in `tracking/summaries.ts` from rows read with
+  `TRACK_CARD_NOTE_COLUMNS` / `TRACK_ORDER_NOTE_COLUMNS` (`customer_notes,
+  internal_notes`; `loadOrdersContext(admin, ids, { notes: true })`); only
+  the Scan page's reads add them (`GET resolve` for every kind, `GET
+  search`: full admins only), other answers have no note fields.
+  `orders.admin_notes` (the completion notes the customer gets) is never
+  read for this page.
+- **Top panel** (`panelOf`, one message at a time): a save running, else the
+  waiting move, else the last result or problem (with a hide button), else
+  "Picked: CD-2549-03" ("Scan an empty spot twice to move it there. Scan
+  DONE twice when it's finished."), else "Ready to scan" ("Getting ready…"
+  until the page is listening, `data-scanner="ready"` then) and "Point your
+  scanner at a bag, order, holder or desk label and press the button."; ship
+  check on: "Ship check: scan the bag or order". Each scan shows "Got it:
+  CD-2549-P" over it while it is looked up (at least 0.5 s); a place says
+  its name ("Got it: HEAT PRESS 02": `scanReadLabel`, then the place's own
+  name once found). Sounds (`feedback.ts`): read, pending (two equal mid
+  beeps), soft (one quiet low note: a wait ran out), moved (two rising
+  notes), refused (two low buzzes); the big flash is green (saved), red
+  (refused) or blue (what to do next: "Scan CLAMP 09 again"). Hooks for
+  tests: `[data-scan-panel]` with `data-panel`, `data-tone`;
+  `[data-screen]`, `[data-picked-card]`, `[data-pick-card]`, `[data-note]`.
+- **Scanner only.** No camera, no camera button and no camera permission
+  prompt (`camera.tsx` and its jsQR reader are gone; the `jsqr` package is
+  unused now). The scanner (an Eyoyo EY-015P paired with the iPhone as a
+  Bluetooth keyboard: it types the label's text, e.g.
+  `HTTPS://THECARDDOC1.COM/Q/CD-2549-P`, and presses Enter; the phone's
+  on-screen keyboard stays hidden while it's connected) is caught anywhere on
+  the page with nothing focused (`scan-input.tsx` `useKeyboardWedge`, rules in
+  `wedge.ts`, by the key events' `timeStamp`: characters at most 300 ms apart
+  are one scan; Enter or Tab within 1 s of the last one sends it when it has
+  4+ characters; a focused button, link or `<select>` never gets the scan's
+  keys or its Enter, nor a second Enter or Tab right after it, nor the
+  Enter or Tab of a broken read (any character within 1 s before it, a lone
+  Space aside: a person's keyboard press)). It listens
+  from the moment the page has loaded, after a result shows, and after a
+  photo or any other overlay closes; a scan while a photo is open full screen
+  closes it (`SCAN_READ_EVENT`) without handing focus back to the thumbnail,
+  so the answer shows. The same code again within 750 ms of the last time it
+  was taken is a double read and ignored (`parse.ts` `createScanGate`: an
+  ignored read doesn't renew the time, and a code whose lookup failed is
+  let straight back in); Esc that closes a photo, a sheet or the code box
+  doesn't also drop a waiting move. A thumbnail that can't load
+  says "Photo couldn't load" in its tile.
+- **Typing.** "Type a code instead" (under the panel) opens the code box (a
+  code, a slot name such as `clamp 7`, `desk`, or a search by Card ID, name,
+  customer, order, drop-off number or phone), focused; Esc or its Close button
+  shuts it. A search's list shows its close matches under "Close matches"
+  (never picked on their own; a card not checked in yet says "Not checked in
+  yet. Receive it first."). A slot
+  typed twice ("clamp 7") counts as the double scan.
+- **Photos under each card.** Every card the page lists (a bag's, order's,
+  desk's or search's list, the picked card) shows up to 3 white-framed thumbnails under its name and details
+  (`<CardPhotos photos label size>`: "list" 112 px tall; "large", the picked
+  card, three across up to 160 px wide each; "side", the picked card with
+  notes: on a phone its first photo in a 96 px column with "+N", else as "large"): its receiving photos, then the
+  customer's; the catalog picture only when it has neither, dashed amber and
+  labelled "Reference photo / Not the customer's card"; none: "No photo yet".
+  More than 3: "+N" on the third. A tap opens the photos page's full-screen
+  viewer (`PhotoViewer` in `photo-grid.tsx`, shared with `PhotoGrid`), which
+  steps through all of them. Thumbnails are lazy and resized on the server:
+  `TrackCardSummary.photos` (optional; `TrackCardPhoto { url, kind, tile,
+  full }`, at most `MAX_CARD_PHOTOS` = 6, web addresses only) is built by
+  `cardPhotos()` in `tracking/summaries.ts` with `productImage` (tile 240 /
+  360 / 480 px wide, full 1280 / 2048) on Netlify; `photoUrl` stays as it was.
+  Component: `components/intake/scan/card-photos.tsx`.
+- **URL**: `?mode=ship` only; `?loc=<place code>` (a place's QR opened in a
+  phone's camera app, through `/q/<CODE>`) is read once as a scan, then
+  dropped.
+- **One card per holder** (#83, server: 409 `HolderFull`, no Add anyway): the
+  plain page's double scan into a holder filled meanwhile says "CLAMP 09
+  already has CD-2549-05 · Charizard" / "CD-2549-03 didn't move." (the
+  `HolderFull` answer and a 409 `overCapacity` from before the rule alike;
+  `afterSave` in `scan-flow.ts`).
 
 ## Finished cards and bags (done flow)
 
@@ -507,7 +826,12 @@ with A-Z dividers by the customer's last name.
   place or at a bag's place (a due-date shelf, the Open bags box, the Ready to
   ship bin). One in a holder, on a desk or on the old Done shelf (LOC-DONE, a
   loose pile) is still out: its bag isn't `finished`, the scan landing shows
-  it "Done · in CLAMP 07" with a Done that puts it back, and no bin step.
+  it "Done · in CLAMP 07" with a Done that puts it back, the Shelf page
+  "Done · in CLAMP 07" (amber), and no bin step. Every Done in this app
+  clears the place, and a done card can't be put in a holder (Nov 28), so
+  this is only a card ticked done where the place isn't cleared: the old
+  site's toggle, or the database's ship trigger (`complete_cards_on_ship`,
+  status Shipped Back / Delivered; the ship check flags such a card first).
   The ship checks use the same rule (`shipCheckStatus` in
   `lib/intake/tracking/summaries.ts` and `components/intake/ship/rules.ts`):
   such a card is `in_slot` ("Still in CLAMP 07", "Still on DESK", "Still on
@@ -544,7 +868,7 @@ with A-Z dividers by the customer's last name.
 - **Pages**: the scan landing ("Bag: Open bags box · R", "3 of 4 done", a
   card's Done, "Mark all N done", the one big "Bag finished" step with "It's
   in the Ready to ship bin"), the Desk (Done says the same), the Scan page
-  (search rows and bag headers: "Bag: Open bags box · R"; after a Done the
+  (the picked card: "In its bag · Bag: Open bags box · R"; after a Done the
   order's line, green, or amber when it wasn't completed), the ship check
   (the order's line under a card's Mark done), the Bags board (the bag's
   place, "3 of 4 done"; below the open bags a "Ready to ship" section: the
@@ -575,8 +899,8 @@ Code: `lib/intake/prepare-labels.ts` (types at the top; client components may
 
 | route | body | response |
 |---|---|---|
-| `GET /api/admin/intake/orders/[orderId]/prepare-labels` | none | `PreparePlan` (read-only): `mode`, `reason?`, `payment`, `bags`, `toBag`, `tierQuestions`, `needsAnswers`, `dueDatesToFill`, `receivedOn` + `receivedOnSource` (`event`, `dropoff` or `today`; `bag` is no longer produced), `skipped` { refunded, awaitingArrival }; 404 / 500 `{ error }` |
-| `POST` same | `{ tiers?: { [cardId]: tierKey }, confirmReceive?, allowUnpaid? }` (an empty body is `{}`; one that isn't JSON or is over 40 KB is 400, as on the receive route; there is no received-day override) | 200 `PrepareResponse` { bags (every bag with live cards, fastest tier first: the labels to print), newlyBagged, emailed, orderStatusChanged, shelves, dueDatesFilled, message }; 409 `PrepareConflict` (the plan + `error`, `needsConfirmReceive`, `needsAllowUnpaid`, `unpaid?`, `unanswered` card ids; nothing written); 409 `{ error }` not allowed; 400 bad body, unknown tier (`Unknown tier "gold".`); 400 / 409 when the receipt or bagging can't go ahead (checked with the answers in memory first: "… Nothing was changed."); 500 |
+| `GET /api/admin/intake/orders/[orderId]/prepare-labels` | none | `PreparePlan` (read-only): `mode`, `reason?`, `payment`, `bags`, `toBag`, `tierQuestions`, `needsAnswers`, `dueDatesToFill`, `receivedOn` + `receivedOnSource` (`event`, `dropoff` or `today`; `bag` is no longer produced), `skipped` { refunded, awaitingArrival }, `addedLater` [{ id, name, code, tier, tierName, photo, addedAt }], `addedLaterQuestions`; 404 / 500 `{ error }` |
+| `POST` same | `{ tiers?: { [cardId]: tierKey }, confirmReceive?, allowUnpaid?, includeAddedLater?: cardId[] }` (an empty body is `{}`; one that isn't JSON or is over 40 KB is 400, as on the receive route; there is no received-day override) | 200 `PrepareResponse` { bags (every bag with live cards, fastest tier first: the labels to print), newlyBagged, addedLaterReceived, addedLaterLeft, emailed, orderStatusChanged, shelves, dueDatesFilled, message }; 409 `PrepareConflict` (the plan + `error`, `needsConfirmReceive`, `needsAllowUnpaid`, `unpaid?`, `unanswered` card ids; nothing written); 409 `{ error }` not allowed; 400 bad body, unknown tier (`Unknown tier "gold".`); 400 / 409 when the receipt or bagging can't go ahead (checked with the answers in memory first: "… Nothing was changed."); 500 |
 
 Then the labels print through the existing paths: `GET /api/admin/intake/labels/order/<orderId>?bags=<ids>`
 (PDF, one page per bag, design B) or the Katasymbol path (`LabelPrintButton`).
@@ -596,8 +920,31 @@ Then the labels print through the existing paths: `GET /api/admin/intake/labels/
   created after the cards were known to be here (`arrivedBy`: the event's
   time; a drop-off's hand-over, or the order's entry plus an hour when
   later; with neither, the order's first bag), to the second, not in a bag
-  and not received, are left for Receiving (`reason` says so); a finished
-  order's are bagged. Orders from before `INTAKE_START` are included.
+  and not received, are left for Receiving (`reason` says so, `addedLater`
+  lists them); a finished order's are bagged. Orders from before
+  `INTAKE_START` are included.
+- **Added later** (`addedLater`, owner Nov 26: "it wont let me print"): never
+  a refusal and never in the way of the bags there are. An order whose only
+  unbagged cards were added later is `ready` (even with no bag yet). The
+  button asks once, in its dialog: "3 cards were added after the order
+  arrived. Are they here with you?", each card (picture, name, Card ID, tier)
+  ticked. "Yes, add them and print" POSTs `includeAddedLater` (the ticked
+  ids; their tier questions, `addedLaterQuestions`, answered like the others);
+  "Not yet, just print" POSTs without it and prints the bags as they are ("Not
+  yet" alone when nothing would print). Included cards are received with
+  `receiveCards` (Card IDs, received_at now, received_by the admin, the
+  `cards_received` line; no status change or email on an order in the shop;
+  `markOthersAwaiting: false`), filed per tier (`addedLaterDays`, pure): an
+  open bag of the tier received on the order's arrival day on record
+  (`recordedArrival`: the "Cards Received" event or the drop-off; batch 1 on
+  most orders) is joined; otherwise Receiving's own day, the arrival day while
+  none of the order's cards is received yet (the workspace's default), else
+  today, and `planReceiving` reuses an open bag of the tier received that day
+  or makes the next batch with a calculated due date (named shelf slot,
+  `shelvesFor`). Ids that aren't added-later cards (refunded, awaiting
+  arrival, already received) are ignored: a repeat adds nothing. The labels
+  route reads live rows with `no-store`, and the button's PDF / picture
+  address carries a fresh `v=`, so a bag that got cards prints with them.
 - `receive_first`: Awaiting Cards. POST needs `confirmReceive: true` ("Cards
   arrived? Receive all and print"); an order that isn't paid also needs
   `allowUnpaid: true` after the dialog's tick on the Receive button's
@@ -827,6 +1174,110 @@ found"). Phone first, one step at a time from the packing API's `next`:
   leaves out shipped bags (`loadBagShipStates` in
   `lib/intake/shipping/bag-states.ts`, both).
 
+## Changing a tier after receiving (lib/intake/retier.ts, retier-plan.ts)
+
+Owner, Nov 28 2026: "I want to be able to change tiers after recieiving the
+cards even if its already in the system." Until then a bagged card kept its
+tier (`tier-lock.ts`, whose helpers stay). Now a tier change **moves the card
+into the order's bag for its new tier**. Only its bag changes: Card ID,
+place (holder, desk), steps, photos, notes, done state, price and payment
+stay; no customer email, no order status change, no tier slot counting.
+
+- **Routes** (full admins; the bodies of `changeCardTier` /
+  `changeOrderTier`, answered by `tierChangeResponse`):
+  `PATCH /api/admin/cards/[id]/tier` and `PATCH /api/admin/orders/[id]/tier`,
+  body `{ tier, confirmMove?: boolean }` (`TIER_CHANGE_TIERS`: prep and the
+  restoration tiers).
+  - Nothing bagged changes tier: as before, `{ ok: true }` (the order route
+    still writes `orders.restoration_tier` and the cards carrying the old
+    tier or a prep tier; one `tier_changed` line as before).
+  - Bagged cards would change tier, no `confirmMove`: 409 `{ moveNeeded:
+    true, plan: MovePlan, error }` and NOTHING is written. `error` is one
+    sentence: "Charizard is in bag CD-2549-P: changing its tier to Gold moves
+    it to bag CD-2549-G (new bag, due Mon Dec 7)." (`moveNeededText`; an
+    order: "3 cards are in bag …: changing the order to Gold moves them …").
+  - `confirmMove: true`: the move, then the tier: 200 `{ ok: true, moves:
+    MoveResult[] }` (one entry: every moved card goes into one bag); a repeat
+    (a double tap) finds nothing left to move: `{ ok: true, moves: [] }`,
+    nothing written.
+  - Refused, 409 `{ error }` (no `moveNeeded`), nothing written: the order
+    is cancelled, shipped back, delivered (status) or refunded (payment)
+    ("This order was shipped back already, so its cards can't move to
+    another tier's bag."); one card: it is done ("Charizard is marked done,
+    so its tier can't change.") or refunded; an order: a card that would
+    move is done ("… is marked done, so the order's tier can't change: it
+    would have to leave bag CD-2549-P. Change the other cards' tiers one at
+    a time instead."). Unbagged cards are never refused (as before).
+- **Types** (`retier-plan.ts`, pure; `retier.ts` re-exports them):
+  `MovePlan { cards: { id, name, cardCode }[] (refunded ones left out),
+  from: { bagId, bagCode, tier, willBeRemoved }[] (one per old bag, fastest
+  tier first), to: { bagCode, tier, tierName, isNew, dueDate } }`;
+  `MoveResult { to: { bagId, bagCode, isNew, dueDate, place? }, from: {
+  bagId, bagCode, removed }[], reprint: bagId[] }`. `reprint` = the target
+  bag, then the old bags that still exist (their labels list the wrong
+  cards now). `to.place` (extra): where that bag is or goes, `bagPlacePhrase`
+  words ("Open bags box, under R"; a new bag with every card in it "on shelf
+  DUE MON DEC 7", its shelf slot made as a receipt does; null when unknown).
+- **Which cards** (`orderScope`): the card itself; for an order, the cards
+  whose tier is the new one after the change (no tier of their own; when it
+  changes, the old order tier or a prep tier; or their own tier is it). Of
+  those, a card moves when it is in a bag whose tier (normalized) is not the
+  new tier: so a card left in a bag of another tier (a paid upgrade moves
+  `cards.tier`, never the bags) is offered the move even when its tier is
+  already right ("moved … to match its Gold tier"). For an order, refunded
+  cards go along with the live cards of their bag (so no bag is left holding
+  only them) and never move alone.
+- **Target bag** (`planRetier`): the order's bags of the new tier that can
+  take cards: not in the Ready to ship bin, not a historical bag kept
+  complete for a finished order (`keepsHistoricalCompletion`); unfinished
+  first, then one received the same day as the cards, then the lowest batch.
+  A finished bag still takes them (the not-done card reopens it:
+  `refreshBagCompletion`). None: a NEW bag, the next batch for the tier's
+  letter (CD-2549-G, or CD-2549-G2 when a G exists that can't take cards;
+  codes in use skipped), received on the earliest day the moving cards
+  arrived (their bag's `received_on`, else the NY day of `received_at`), due
+  date `computeDueDate` with today's turnaround for the tier and the
+  holidays (no turnaround: no date, `needs_review`), `source` 'migration'
+  (date for review) only when every old bag is a Historical Order Setup bag,
+  else 'receiving'; `created_by` the admin.
+- **Bag homes**: a moving card out of its bag (a holder, a desk, any place
+  that isn't `isWithBag`) files the target bag in the Open bags box
+  (`ensureOpenBags`; a new bag is made there). Otherwise a new bag has no
+  place yet (as after a receipt) and a reused bag keeps its own.
+- **Order of writes** (`executeMove`): (1) the target bag (made, or reused);
+  (2) the cards, `bag_id` only where still the bag they were read in (a
+  card another request moved is left alone); nothing moved: a bag made here
+  is removed again; (3) each old bag: removed when no card is left in it
+  (the database refuses deleting a bag with cards, so a card received into
+  it meanwhile keeps it), else kept; (4) `refreshBagCompletion` on the
+  target and the kept bags (an old bag may now be finished; a reopened bag
+  leaves the Ready to ship bin); (5) `label_printed_at` cleared on the
+  reused target and the kept old bags (the Receiving "needs labels" queue
+  lists them); then the tier (`cards.tier`, or the order's tier and the
+  cards that follow, each update guarded so a repeat changes nothing), then
+  ONE staff-only `order_events` `tier_changed` line. A failure before (2)
+  changes nothing; a failure saving the tier after the move says so ("…
+  is in bag CD-2549-G now, but its new tier couldn't be saved …: change the
+  tier again to finish"), and the repeat finishes it. Two confirms at once:
+  the second bag insert hits the unique Bag ID and the change is planned
+  again once (it then reuses that bag and finds the card moved).
+- **History line** (`retierEventText`): "Charizard: tier changed from
+  Platinum to Gold by gavin; moved from bag CD-2549-P to CD-2549-G (new, due
+  Mon Dec 7)", "; bag CD-2549-P was left empty and removed" when it was;
+  the order's: "Tier changed from Platinum to Gold by gavin; 3 cards moved
+  from bag … to …". Metadata: `{ card_id?, from, to, by, moved_card_ids,
+  to_bag: { id, code, created, due_date }, from_bags: [{ id, code, removed
+  }], tier_after }`. `movedAwayBagCodes(admin, orderId)` reads the removed
+  Bag IDs back for the scan landing's note.
+- **Old labels**: a removed bag's QR (`/q/CD-2549-P`) opens its order's
+  scan landing with "Bag CD-2549-P no longer exists: its cards moved."
+  (above, QR links; the page reads `?gone=`).
+- **Tests**: `tests/intake/retier.test.ts` (the planner, the words, the
+  `/q` helpers, the service against the mock: ask first, move, double tap,
+  new bag, removed bag, Open bags box, refusals, an order, two at once, a
+  card left in the wrong bag); e2e `retier-card`, `retier-new-bag`,
+  `retier-order`.
+
 ## Tests
 
 `node scripts/test-intake.mjs [filter]` bundles `tests/intake/*.test.ts` with
@@ -835,3 +1286,31 @@ node:test; no Next.js and no database. `services.test.ts` runs the services
 end to end against the in-memory Supabase + Resend stand-in
 (`tests/intake/harness/mock-supabase.mjs`, loaded at run time); the runner
 picks its port and sets `RESEND_BASE_URL` / `RESEND_API_KEY` for it.
+
+## Admin search (lib/admin-search)
+
+Owner, Nov 28 2026: "every show dropoff once inputted as an order should be
+searchable just like any other order". Used by the dashboard search
+(`/admin?q=`), the Scan page search (`searchCards`), and (drop-off number and
+phone only) the Receiving and Support searches.
+
+- `parse.ts` (pure): `parseAdminSearch(raw)` -> `{ text, words, orderNumber
+  ("CD-2580" from CD-2580 / cd2580 / 2580 / #2580), dropoffNumber (1005 from
+  1005 / #1005 / drop-off 1005), phoneDigits (7-15 digits, formatting
+  ignored, a US leading 1 dropped), code (Card ID or Bag ID: the dashboard
+  opens its order), cardNumber }`; `literalPattern` (`***=`), `phonePattern`
+  (digits with `[^0-9]*` between).
+- `fuzzy.ts` (pure): `closeMatchScore(query, text)` (every word, each
+  exact / prefix / inside / a typo by `osaDistance` within `allowedEdits` /
+  the same consonants by `skeleton`), `rankCloseMatches`, `looseWordPattern`.
+- `search.ts` (server): `searchOrders(admin, plan, columns, { parts?, limit? })`
+  (one plain filter per part, never `.or()`, pages with `fetchAll`; no
+  status / payment / inbound method / source filter), `codeOrderId`,
+  `dropoffNumbers`, `loadOrderRows`, `closeMatches(admin, query, exclude)`:
+  candidates from `admin_search_close_matches()` (pg_trgm word similarity,
+  `supabase/migrations/20261128_admin_search.sql`, not applied by agents),
+  before that migration from `looseWordPattern`; each candidate checked by
+  `rankCloseMatches`. The dashboard lists them under "Close matches" when the
+  exact search finds 25 orders or fewer.
+- Tests: `tests/intake/admin-search.test.ts`; the Scan search in
+  `tracking-services.test.ts` and `scan-flow.test.ts`.

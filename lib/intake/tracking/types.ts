@@ -37,7 +37,7 @@ export type StationType = {
   key: string;                    // "clamp", "heat-press" (slot codes LOC-CLAMP-07, LOC-HEAT-PRESS-03)
   name: string;                   // "Clamp", "Heat Press" (slot names "CLAMP 07")
   stage: string;                  // the STAGES step a card gets in one of its slots
-  defaultCapacity: number | null; // cards per slot (null = no limit)
+  defaultCapacity: number | null; // cards per slot: 1 for every type (owner, Nov 26 2026: one card per holder)
 };
 
 /** A `locations` row as stored. */
@@ -48,7 +48,7 @@ export type LocationRow = {
   kind: LocationKind;
   station: string | null;     // station type key for a slot ("clamp")
   serial: number | null;      // the slot's number (7)
-  capacity: number | null;    // cards it holds (null = no limit)
+  capacity: number | null;    // cards it holds, as stored (null = no limit); a one-card holder holds 1 whatever this says (places.ts placeCapacity)
   stage: string | null;       // a STAGES name for a slot, else null
   due_date: string | null;    // "YYYY-MM-DD" for a shelf slot
   sort: number;
@@ -94,6 +94,11 @@ export type TrackLocation = {
   /** "Clamp" (the station type's name); null when not a slot. */
   stationName: string | null;
   serial: number | null;
+  /**
+   * Cards it holds (null = no limit), the owner's rule applied (places.ts
+   * placeCapacity): 1 for every station slot and every other place but a
+   * desk or the Open bags box, whatever is stored; else as stored.
+   */
   capacity: number | null;
   stage: string | null;
   /** "Drying" for the stored "Book"; null when not a slot. */
@@ -114,6 +119,12 @@ export type TrackLocationWithCount = TrackLocation & {
   bagCount: number;
   /** Room for another card (capacity null = always). */
   free: boolean;
+  /**
+   * Card IDs of the cards in it (at most 5), for a one-card holder with a
+   * card in it (places.ts holdsOneCard): the holder picker shows it as full,
+   * "Has CD-2549-03". Left out for other places.
+   */
+  cardCodes?: string[];
 };
 
 /** One card as the Scan page shows it. */
@@ -145,8 +156,47 @@ export type TrackCardSummary = {
   /** Where the card's bag is (Open bags box, its due-date shelf, Ready to ship); null when not recorded. */
   bagLocation?: LocationRef | null;
   photoUrl: string | null;         // first receiving photo, else customer photo, else catalog image
+  /**
+   * The card's photos as the Scan page shows them under each card: its
+   * receiving photos, then the customer's (web addresses only, at most
+   * MAX_CARD_PHOTOS); the card catalog's picture ("reference") only when it
+   * has neither. Empty: no photo yet. Optional: answers from before it was
+   * added have none (lib/intake/tracking/summaries.ts cardPhotos).
+   */
+  photos?: TrackCardPhoto[];
   photosUrl: string;               // /admin/receiving/<orderId>/photos[?bag=<bagId>]
   cardUrl: string;                 // /admin/receiving/card/<cardId>
+  /*
+   * The card's notes, as the Scan page shows them next to its photos (owner,
+   * Nov 26 2026). Optional: only the Scan page's reads (GET resolve, GET
+   * search) add them, and older answers have none; null = read, nothing
+   * written (lib/intake/tracking/summaries.ts cardNotes).
+   */
+  /** "1st Edition" (cards.variation). */
+  variation?: string | null;
+  /** The customer's note on this card (cards.notes). */
+  notes?: string | null;
+  /** The card's known defects (cards.known_defects). */
+  knownDefects?: string | null;
+  /** The order's notes from the customer (orders.customer_notes). */
+  customerNotes?: string | null;
+  /** The staff's own notes on the order (orders.internal_notes; never orders.admin_notes, the completion notes the customer gets). */
+  staffNotes?: string | null;
+};
+
+/** An image address, with resized copies when there are some (lib/thumbnail.ts productImage). */
+export type TrackImage = { src: string; srcSet?: string };
+
+/** One of a card's photos, image addresses made on the server (lib/thumbnail.ts reads a server-only setting). */
+export type TrackCardPhoto = {
+  /** The photo as stored (the viewer's "Original" link). */
+  url: string;
+  /** receiving: taken at Receiving; customer: the customer's own; reference: the catalog's picture, not the customer's card. */
+  kind: "receiving" | "customer" | "reference";
+  /** The thumbnail under the card (a small resized copy on Netlify, the original elsewhere). */
+  tile: TrackImage;
+  /** The full-screen viewer's image. */
+  full: TrackImage;
 };
 
 /** One tier bag with its cards and their slots. */
@@ -190,7 +240,18 @@ export type TrackSlotSummary = TrackLocation & {
   cards: TrackCardSummary[];
   /** Bags placed here (shelf slots), without their cards. */
   bags: Omit<TrackBagSummary, "cards">[];
+  /**
+   * The switched-on desks (LOC-DESK first, then by sort and name), for the
+   * Scan page's "Move to my desk" (holder view). Empty: there is no desk
+   * yet. Optional: answers from before it was added, and a failed desk read
+   * (the place still shows), have none (lib/intake/tracking/desk.ts
+   * loadDeskRefs).
+   */
+  desks?: TrackDeskRef[];
 };
+
+/** A desk cards can go to ("Move to my desk"): LOC-DESK, LOC-DESK-GAVIN. */
+export type TrackDeskRef = { id: string; code: string; name: string };
 
 /**
  * GET /api/admin/track/resolve?code= (200): a slot/place -> the slot and its
@@ -203,15 +264,31 @@ export type ResolveResponse =
   | { kind: "order"; code: string; order: TrackOrderSummary }
   | { kind: "card"; code: string; card: TrackCardSummary };
 
-/** GET /api/admin/track/search?q= (2+ characters): cards by Card ID, card name, customer or order number. */
-export type SearchResponse = { query: string; cards: TrackCardSummary[]; truncated: boolean };
+/**
+ * GET /api/admin/track/search?q= (2+ characters): cards by Card ID, Bag ID,
+ * card name (any word order), set or number, customer name, order number,
+ * show drop-off number or phone. `close`: when fewer than 5 cards are found,
+ * cards spelled a little differently ("vaporeon" finds "Vaperon Gold Star");
+ * older answers have none.
+ */
+export type SearchResponse = { query: string; cards: TrackCardSummary[]; truncated: boolean; close?: TrackCardSummary[] };
 
 /** POST /api/admin/track/assign: put cards in a slot (or any place). */
 export type AssignRequest = {
   locationCode: string;            // LOC-CLAMP-07 or its scanned QR link
   cardIds: string[];               // 1 to 200 card ids
-  /** Add even when the slot is full ("add anyway"). */
+  /**
+   * Add even when the place is full ("Add anyway"): only a desk with a limit
+   * set. Never a one-card holder (every slot, every other place but a desk):
+   * it answers 409 HolderFull whatever force says.
+   */
   force?: boolean;
+  /**
+   * Only cards still with their bag go in (the Scan page, a card picked while
+   * in its bag): one someone put in a holder or on a desk meanwhile is
+   * refused, "Not in its bag any more (now in CLAMP 03)." (none left: 409).
+   */
+  fromBag?: boolean;
   sessionId?: string;
 };
 
@@ -221,15 +298,33 @@ export type MoveRequest = {
   toCode: string;                  // the slot they go to
   /** Only these cards (they must be in the from-slot); default every card in it. */
   cardIds?: string[];
+  /** As AssignRequest.force: a desk with a limit set only; a one-card holder never takes a second card. */
   force?: boolean;
   sessionId?: string;
 };
 
 /** POST /api/admin/track/release: take cards out of their slot (no place). */
-export type ReleaseRequest = { cardIds: string[]; sessionId?: string };
+export type ReleaseRequest = {
+  cardIds: string[];
+  /**
+   * The holder the cards were shown in (the Scan page's holder view): only
+   * cards still in it are taken out; the others come back refused, "Not in
+   * CLAMP 07 any more (now in HEAT PRESS 01)." (none in it: 409). Left out:
+   * wherever they are. May be a switched-off place.
+   */
+  fromCode?: string;
+  sessionId?: string;
+};
 
 /** POST /api/admin/track/done: mark cards done; they leave their slot and go back in their bag (no place). */
-export type DoneRequest = { cardIds: string[]; sessionId?: string };
+export type DoneRequest = {
+  cardIds: string[];
+  /** As ReleaseRequest.fromCode: only cards still in this holder are marked done. */
+  fromCode?: string;
+  /** As AssignRequest.fromBag: only cards still with their bag are marked done (not with fromCode). */
+  fromBag?: boolean;
+  sessionId?: string;
+};
 
 /** One card's outcome. */
 export type TrackCardResult = {
@@ -311,12 +406,34 @@ export type TrackBagPlace = {
 /** POST /api/admin/track/bag-ready { bagId }: the finished bag is in the Ready to ship bin (LOC-SHIP). */
 export type BagReadyResponse = { bag: TrackBagPlace; changed: boolean; message: string };
 
-/** assign / move 409 when the slot would hold more than its capacity (send again with force: true to add anyway). */
+/**
+ * assign / move 409 when a DESK with a limit set (Places) would hold more
+ * than it (send again with force: true to add anyway: "Add anyway?"). A
+ * one-card holder answers HolderFull instead, never this.
+ */
 export type CapacityConflict = {
   error: string;
   overCapacity: true;
   capacity: number;
   /** What's in the slot now. */
+  occupants: TrackCardSummary[];
+};
+
+/**
+ * assign / move 409 when a one-card holder (every station slot, and every
+ * other place but a desk or the Open bags box: places.ts holdsOneCard; owner,
+ * Nov 26 2026) can't take the cards. A hard limit: `force` never bypasses it
+ * and there is no "Add anyway". `error` says what to do:
+ *   - it has a card: "CLAMP 07 already has a card (CD-2549-03 · Charizard).
+ *     Take it out first, or pick another holder."
+ *   - several cards at once: "CLAMP 07 holds one card. Pick one card to put here."
+ */
+export type HolderFull = {
+  error: string;
+  holderFull: true;
+  /** The holder ("CLAMP 07"). */
+  holder: { code: string; name: string };
+  /** What's in it now (empty when it is empty and the request brought several cards). */
   occupants: TrackCardSummary[];
 };
 

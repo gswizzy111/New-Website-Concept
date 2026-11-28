@@ -6,24 +6,34 @@ import { refreshBagCompletion } from "@/lib/intake/stages";
 import { completeOrdersIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { chunks, loadOrdersContext, type OrdersContext } from "@/lib/intake/tracking/context";
 import { getLocationByCode, getLocationById } from "@/lib/intake/tracking/locations";
-import { overCapacity, planCards, type CardPlan, type PlanAction, type PlanCard, type PlanLocation, type PlannedMove } from "@/lib/intake/tracking/move-plan";
-import { withBagSentences } from "@/lib/intake/tracking/bag-home";
+import {
+  holderTakenText, oneCardOnlyText, oneCardRefusal, overCapacity, planCards,
+  type CardPlan, type PlanAction, type PlanCard, type PlanLocation, type PlannedMove,
+} from "@/lib/intake/tracking/move-plan";
+import { isWithBag, withBagSentences } from "@/lib/intake/tracking/bag-home";
 import { settleBags } from "@/lib/intake/tracking/bag-places";
-import { isSlot, locationRef } from "@/lib/intake/tracking/places";
+import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
+import { holdsOneCard, isSlot, locationRef } from "@/lib/intake/tracking/places";
 import { loadCardSummaries } from "@/lib/intake/tracking/resolve";
 import { sendStageUpdateEmail } from "@/lib/intake/tracking/stage-email";
 import { isReceived, isRefunded, type TrackCardRow } from "@/lib/intake/tracking/summaries";
-import type { CapacityConflict, LocationRef, LocationRow, MoveAction, TrackActionResponse, TrackCardResult } from "@/lib/intake/tracking/types";
+import type {
+  CapacityConflict, HolderFull, LocationRef, LocationRow, MoveAction, TrackActionResponse, TrackCardResult, TrackCardSummary,
+} from "@/lib/intake/tracking/types";
 
 /**
  * Putting cards in slots and taking them out (the Scan page's assign, move,
  * take out and done), server only. Admin access is checked by the calling
  * route. The rules are in move-plan.ts (planCards); this file reads, checks
- * the slot's capacity, then writes in this order:
+ * the place's room (capacityCheck), then writes in this order:
  *   1. cards.location_id / located_at (the old slot frees up), only where
  *      each card still is where it was read: a second phone moving the same
  *      card, or the same request sent twice, finds it gone and writes nothing
- *      for it (no second step event, history row or email);
+ *      for it (no second step event, history row or email); into a one-card
+ *      holder the holder is read again right after, and if another card got
+ *      in at the same moment (two phones) this request's card goes back where
+ *      it was and the answer is the 409 HolderFull, before anything else is
+ *      written;
  *   2. card_moves rows (history);
  *   3. stage_update events for cards going into a slot at another step
  *      (later or earlier): exactly what the stage buttons and advanceCards()
@@ -42,16 +52,26 @@ import type { CapacityConflict, LocationRef, LocationRow, MoveAction, TrackActio
  *      REYES's bag: Open bags box, under R.").
  * A failed write stops there and answers 500; doing it again is safe (cards
  * already there at that step are left alone; a card already in its new slot
- * still gets its step). Capacity is checked before writing, so two phones
- * filling the last space at the same moment can both get in (capacity is a
- * warning staff can override anyway).
+ * still gets its step).
+ *
+ * Room (owner, Nov 26 2026: "I want every single sticker station thingy to
+ * only be able to hold one card other than my desk"): a one-card holder
+ * (every station slot, every other place but a desk or the Open bags box:
+ * places.ts holdsOneCard) takes ONE card whatever its stored capacity says,
+ * and `force` never bypasses it: a second card, or several at once, is the
+ * 409 HolderFull ("CLAMP 07 already has a card (CD-2549-03 · Charizard).
+ * Take it out first, or pick another holder." / "CLAMP 07 holds one card.
+ * Pick one card to put here."). Putting a card in the holder it is already
+ * in is no change (200). A desk has no limit; a desk with a limit set (the
+ * capacity column) answers the 409 CapacityConflict, which `force` adds
+ * anyway ("Add anyway?"). Shelves, Done and Shipping have no limit.
  */
 
 export const MAX_CARDS = 200;
 
 export type TrackResult =
   | ({ ok: true } & TrackActionResponse)
-  | { ok: false; status: number; error: string; conflict?: CapacityConflict };
+  | { ok: false; status: number; error: string; conflict?: CapacityConflict; full?: HolderFull };
 
 type Common = { by: string | null; sessionId?: string | null };
 
@@ -117,43 +137,80 @@ async function occupantIds(admin: SupabaseClient, locationId: string): Promise<s
   return (data ?? []).map((r) => r.id as string);
 }
 
-/** The 409 for a full slot, or null when there's room (or `force`). */
-async function capacityCheck(admin: SupabaseClient, loc: LocationRow, plan: CardPlan, force: boolean | undefined): Promise<CapacityConflict | null> {
-  if (force || loc.capacity == null) return null;
-  // Only cards that would go in count; cards already inside never trip it
+/** The 409 HolderFull for a one-card holder (holdsOneCard): what's in it now, and what to do. */
+function holderFull(loc: Pick<LocationRow, "code" | "name">, why: "taken" | "several", occupants: TrackCardSummary[]): HolderFull {
+  return {
+    error: why === "taken" ? holderTakenText(loc.name, occupants) : oneCardOnlyText(loc.name),
+    holderFull: true,
+    holder: { code: loc.code, name: loc.name },
+    occupants,
+  };
+}
+
+/**
+ * Whether the place has room for the cards the plan puts in it: null when it
+ * has; `full` (409 HolderFull) for a one-card holder that can't take them,
+ * whatever `force` says; `conflict` (409 CapacityConflict, "Add anyway?")
+ * for any other place with a capacity set (a desk with a limit), unless
+ * `force`. Only cards that would go in count; cards already inside never
+ * trip it.
+ */
+async function capacityCheck(
+  admin: SupabaseClient,
+  loc: LocationRow,
+  plan: CardPlan,
+  force: boolean | undefined,
+): Promise<{ full: HolderFull } | { conflict: CapacityConflict } | null> {
   const going = plan.moves.filter((m) => m.locationChanges && m.toLocationId === loc.id).map((m) => m.cardId);
   if (!going.length) return null;
+  if (holdsOneCard(loc)) {
+    // The owner's rule: one card, whatever capacity is stored; force can't add a second
+    const inside = await occupantIds(admin, loc.id);
+    const others = inside.filter((id) => !going.includes(id));
+    const why = oneCardRefusal(going, others);
+    if (!why) return null;
+    return { full: holderFull(loc, why, why === "taken" ? await loadCardSummaries(admin, others) : []) };
+  }
+  if (force || loc.capacity == null) return null;
   const inside = await occupantIds(admin, loc.id);
   if (!overCapacity(loc.capacity, inside, going)) return null;
   const others = inside.filter((id) => !going.includes(id));
   return {
-    error: `${loc.name} holds ${loc.capacity === 1 ? "1 card" : `${loc.capacity} cards`} and ${others.length === 1 ? "has 1" : `has ${others.length}`} in it. Add anyway?`,
-    overCapacity: true,
-    capacity: loc.capacity,
-    occupants: await loadCardSummaries(admin, others),
+    conflict: {
+      error: `${loc.name} holds ${loc.capacity === 1 ? "1 card" : `${loc.capacity} cards`} and ${others.length === 1 ? "has 1" : `has ${others.length}`} in it. Add anyway?`,
+      overCapacity: true,
+      capacity: loc.capacity,
+      occupants: await loadCardSummaries(admin, others),
+    },
   };
 }
 
 /**
  * POST /api/admin/track/assign: put cards (by id) in the slot or place
  * `locationCode`. Each card leaves its old slot; in a slot its step becomes
- * the slot's step (later or earlier). Over the slot's capacity it answers 409
- * with the cards already in it, unless `force`.
+ * the slot's step (later or earlier). A one-card holder that has a card, or
+ * several cards at once into one, is the 409 HolderFull (force or not); a
+ * desk with a limit set that is full is the 409 CapacityConflict unless
+ * `force`. A done card goes in no holder or desk (refused in its result:
+ * doneCardPlaceText); the Done place (LOC-DONE) is a Done: back in the bag.
  */
 export async function assignCards(
   admin: SupabaseClient,
-  input: Common & { locationCode: string; cardIds: readonly string[]; force?: boolean; action?: MoveAction },
+  input: Common & { locationCode: string; cardIds: readonly string[]; force?: boolean; action?: MoveAction; fromBag?: boolean },
 ): Promise<TrackResult> {
   const bad = cardIdsProblem(input.cardIds);
   if (bad) return { ok: false, status: 400, error: bad };
   const place = await placeByCode(admin, input.locationCode);
   if (!("loc" in place)) return place;
-  return planAndRun(admin, "assign", place.loc, input.cardIds, input, [], input.force);
+  return planAndRun(admin, "assign", place.loc, input.cardIds, input, [], input.force, input.fromBag ? BAG : null);
 }
 
 /**
  * POST /api/admin/track/move: move the cards in the slot `fromCode` (all, or
- * only `cardIds`) to the slot `toCode`. Their step follows the new slot.
+ * only `cardIds`) to the slot `toCode`. Their step follows the new slot. The
+ * from-slot may be switched off (its cards can still leave it); the slot
+ * they go to must be on. Room as assignCards: a one-card holder takes one
+ * card (409 HolderFull).
  */
 export async function moveSlot(
   admin: SupabaseClient,
@@ -163,7 +220,8 @@ export async function moveSlot(
     const bad = cardIdsProblem(input.cardIds);
     if (bad) return { ok: false, status: 400, error: bad };
   }
-  const from = await placeByCode(admin, input.fromCode);
+  // The from-place may be switched off: its cards can still leave it (only the place they go to must be on)
+  const from = await fromPlace(admin, input.fromCode);
   if (!("loc" in from)) return from;
   const to = await placeByCode(admin, input.toCode);
   if (!("loc" in to)) return to;
@@ -184,11 +242,53 @@ export async function moveSlot(
   return planAndRun(admin, "move", to.loc, moving, input, notInside, input.force);
 }
 
-/** POST /api/admin/track/release: take cards out of their slots (no place; the step stays). */
-export async function releaseCards(admin: SupabaseClient, input: Common & { cardIds: readonly string[] }): Promise<TrackResult> {
+/**
+ * The place a Done, Take out or move names as where the cards are
+ * (`fromCode`: the holder the cards were shown in). Unlike the place cards
+ * go to, it may be switched off: its cards can still be finished, taken out
+ * or moved on.
+ */
+async function fromPlace(admin: SupabaseClient, raw: string): Promise<{ loc: LocationRow } | { ok: false; status: number; error: string }> {
+  let loc: LocationRow | null;
+  try {
+    loc = await getLocationByCode(admin, raw);
+  } catch (e) {
+    return { ok: false, status: 500, error: `Couldn't read the slot. Nothing was changed. (${errText(e)})` };
+  }
+  if (!loc) return { ok: false, status: 404, error: `No slot or place has the code ${normalizeCode(raw) || String(raw ?? "").trim().slice(0, 60) || "(blank)"}.` };
+  return { loc };
+}
+
+/** Where a card is now, for "Not in CLAMP 07 any more (now in HEAT PRESS 01)": in a holder, on a desk, on a shelf, in its bag. */
+export function nowAtText(loc: Pick<LocationRef, "code" | "name" | "kind"> | null | undefined): string {
+  if (!loc) return "now in its bag";
+  if (loc.kind === "other" && isDeskCode(loc.code)) return `now on ${loc.name}`;
+  if (loc.kind === "shelf") return `now on shelf ${loc.name}`;
+  if (loc.kind === "other") return `now at ${loc.name}`;
+  return `now in ${loc.name}`;
+}
+
+/** A card refused because it isn't in the holder the request named any more. */
+export function notInPlaceText(placeName: string, now: Pick<LocationRef, "code" | "name" | "kind"> | null | undefined): string {
+  return `Not in ${placeName} any more (${nowAtText(now)}).`;
+}
+
+/**
+ * POST /api/admin/track/release: take cards out of their slots (no place; the
+ * step stays). With `fromCode` (the holder they were shown in) only cards
+ * still in it are taken out; the others are refused, each with "Not in
+ * CLAMP 07 any more (now in HEAT PRESS 01)." (none left in it: 409).
+ */
+export async function releaseCards(admin: SupabaseClient, input: Common & { cardIds: readonly string[]; fromCode?: string | null }): Promise<TrackResult> {
   const bad = cardIdsProblem(input.cardIds);
   if (bad) return { ok: false, status: 400, error: bad };
-  return planAndRun(admin, "release", null, input.cardIds, input, []);
+  let only: LocationRow | null = null;
+  if (input.fromCode != null) {
+    const from = await fromPlace(admin, input.fromCode);
+    if (!("loc" in from)) return from;
+    only = from.loc;
+  }
+  return planAndRun(admin, "release", null, input.cardIds, input, [], undefined, only);
 }
 
 /**
@@ -198,18 +298,34 @@ export async function releaseCards(admin: SupabaseClient, input: Common & { card
  * can't be matched). The answer's message says where the bag is ("Done. Put
  * it back in REYES's bag: Open bags box, under R."). Bags whose last card
  * this was become complete. LOC-DONE stays a place for anyone scanning cards
- * to it (assign), but Done never uses it.
+ * to it, but no card ends up there: assign / move to it is this Done. With `fromCode` (the holder the
+ * cards were shown in, e.g. the Scan page's holder view) only cards still in
+ * it are marked done; the others are refused, each with "Not in CLAMP 07 any
+ * more (now in HEAT PRESS 01)." (none left in it: 409), so a card someone
+ * moved meanwhile is never finished from a stale screen. `fromBag` (the Scan
+ * page, a card picked while in its bag) does the same for cards that must
+ * still be with their bag ("Not in its bag any more (now in CLAMP 03).").
  */
-export async function markCardsDone(admin: SupabaseClient, input: Common & { cardIds: readonly string[] }): Promise<TrackResult> {
+export async function markCardsDone(
+  admin: SupabaseClient,
+  input: Common & { cardIds: readonly string[]; fromCode?: string | null; fromBag?: boolean },
+): Promise<TrackResult> {
   const bad = cardIdsProblem(input.cardIds);
   if (bad) return { ok: false, status: 400, error: bad };
-  return planAndRun(admin, "done", null, input.cardIds, input, []);
+  let only: Only = input.fromBag ? BAG : null;
+  if (input.fromCode != null) {
+    const from = await fromPlace(admin, input.fromCode);
+    if (!("loc" in from)) return from;
+    only = from.loc;
+  }
+  return planAndRun(admin, "done", null, input.cardIds, input, [], undefined, only);
 }
 
 /**
  * Put cards (by id) in a place by id, e.g. Receiving placing cards on their
  * due-date shelf slot with action "receive". Same rules and writes as
- * assignCards; no capacity check (shelves have none).
+ * assignCards; `force` defaults to true (shelves have no limit), but a
+ * one-card holder still takes one card.
  */
 export async function placeCards(
   admin: SupabaseClient,
@@ -227,6 +343,10 @@ export async function placeCards(
   return planAndRun(admin, "assign", loc, input.cardIds, input, [], input.force ?? true);
 }
 
+/** Where the cards of a request must still be: that place (`fromCode`), or with their bag (`fromBag`). */
+type Only = LocationRow | typeof BAG | null;
+const BAG = "bag" as const;
+
 async function planAndRun(
   admin: SupabaseClient,
   action: PlanAction,
@@ -235,12 +355,28 @@ async function planAndRun(
   input: Common & { action?: MoveAction },
   extraResults: TrackCardResult[],
   force?: boolean,
+  only?: Only,
 ): Promise<TrackResult> {
+  // Into the Done place (kind 'done') is Done: the card goes back in its bag (no place), as POST done
+  // and every other Done (owner, Nov 28 2026); the Done place is never where a card ends up
+  if (target?.kind === "done" && (action === "assign" || action === "move")) {
+    action = "done";
+    target = null;
+  }
   let ctx: OrdersContext;
   try {
     ctx = await loadForCards(admin, cardIds);
   } catch (e) {
     return { ok: false, status: 500, error: `Couldn't read the cards. Nothing was changed. (${errText(e)})` };
+  }
+  // `only`: the holder the cards must still be in (Done / Take out from a holder's screen), or their
+  // bag (`fromBag`: a card picked while in its bag). A card read elsewhere is refused (nothing is
+  // written for it); one moved after this read is left alone by writePlan (lost)
+  if (only) {
+    const split = only === BAG ? splitByBag(ctx, cardIds) : splitByPlace(ctx, cardIds, only);
+    if (!split.keep.length) return { ok: false, status: 409, error: split.error ?? "Those cards were moved meanwhile." };
+    cardIds = split.keep;
+    extraResults = [...extraResults, ...split.refused];
   }
   const plan = planCards({
     action,
@@ -251,8 +387,9 @@ async function planAndRun(
   });
   if (target && (action === "assign" || action === "move")) {
     try {
-      const conflict = await capacityCheck(admin, target, plan, force);
-      if (conflict) return { ok: false, status: 409, error: conflict.error, conflict };
+      const room = await capacityCheck(admin, target, plan, force);
+      if (room && "full" in room) return { ok: false, status: 409, error: room.full.error, full: room.full };
+      if (room) return { ok: false, status: 409, error: room.conflict.error, conflict: room.conflict };
     } catch (e) {
       return { ok: false, status: 500, error: `Couldn't read ${target.name}. Nothing was changed. (${errText(e)})` };
     }
@@ -286,13 +423,111 @@ async function planAndRun(
 
 const MOVED_MEANWHILE = "Someone moved it just now. Scan the slot again.";
 
+/** A card refused because it isn't with its bag any more (`fromBag`). */
+export function notInBagText(now: Pick<LocationRef, "code" | "name" | "kind"> | null | undefined): string {
+  return `Not in its bag any more (${nowAtText(now)}).`;
+}
+
+/**
+ * `fromBag`: the requested cards still with their bag (no place, a shelf, the
+ * Open bags box, the Ready to ship bin, the Done shelf: isWithBag; or
+ * unknown: the planner says "Card not found."), and the others refused with
+ * where each is now. `error`: the whole request's sentence when none is
+ * left ("CD-2549-07 isn't in its bag any more (now in CLAMP 03).").
+ */
+function splitByBag(ctx: Pick<OrdersContext, "cards" | "locations">, cardIds: readonly string[]): { keep: string[]; refused: TrackCardResult[]; error: string | null } {
+  const byId = new Map(ctx.cards.map((c) => [c.id, c]));
+  const keep: string[] = [];
+  const refused: TrackCardResult[] = [];
+  const away: { label: string; now: string }[] = [];
+  for (const id of [...new Set(cardIds)]) {
+    const c = byId.get(id);
+    const at = c?.location_id ? ctx.locations.get(c.location_id) ?? null : null;
+    if (!c || !c.location_id || isWithBag(at)) {
+      keep.push(id);
+      continue;
+    }
+    refused.push({ cardId: id, code: c.card_code, name: c.card_name, ok: false, changed: false, message: notInBagText(at) });
+    away.push({ label: c.card_code ?? c.card_name ?? "A card", now: nowAtText(at) });
+  }
+  const error = keep.length ? null
+    : away.length === 1 ? `${away[0].label} isn't in its bag any more (${away[0].now}).`
+    : `Those cards aren't in their bags any more: ${away.map((a) => `${a.label} (${a.now})`).join(", ")}.`;
+  return { keep, refused, error };
+}
+
+/**
+ * The requested cards still in `place` (or unknown: the planner says "Card
+ * not found."), and the others refused with where each is now. `error`: the
+ * whole request's sentence when none is left in it ("CD-2549-07 isn't in
+ * CLAMP 07 any more (now in HEAT PRESS 01).").
+ */
+function splitByPlace(ctx: Pick<OrdersContext, "cards" | "locations">, cardIds: readonly string[], place: Pick<LocationRow, "id" | "name">): { keep: string[]; refused: TrackCardResult[]; error: string | null } {
+  const byId = new Map(ctx.cards.map((c) => [c.id, c]));
+  const keep: string[] = [];
+  const refused: TrackCardResult[] = [];
+  const away: { label: string; now: string }[] = [];
+  for (const id of [...new Set(cardIds)]) {
+    const c = byId.get(id);
+    if (!c || c.location_id === place.id) {
+      keep.push(id);
+      continue;
+    }
+    const now = c.location_id ? ctx.locations.get(c.location_id) ?? null : null;
+    refused.push({ cardId: id, code: c.card_code, name: c.card_name, ok: false, changed: false, message: notInPlaceText(place.name, now) });
+    away.push({ label: c.card_code ?? c.card_name ?? "A card", now: nowAtText(now) });
+  }
+  const error = keep.length ? null
+    : away.length === 1 ? `${away[0].label} isn't in ${place.name} any more (${away[0].now}).`
+    : `Those cards aren't in ${place.name} any more: ${away.map((a) => `${a.label} (${a.now})`).join(", ")}.`;
+  return { keep, refused, error };
+}
+
+/**
+ * After `mine` went into the one-card holder `target`: when another card is
+ * in it too (put there at the same moment from another phone), `mine` go
+ * back where they were (place and time) and the answer is the 409 HolderFull;
+ * null when the holder holds only `mine`. A failed read leaves the move as
+ * it is (capacityCheck found it empty just before).
+ */
+async function undoIfShared(
+  admin: SupabaseClient,
+  target: LocationRow,
+  mine: readonly PlannedMove[],
+  ctx: Pick<OrdersContext, "cards">,
+): Promise<{ ok: false; status: number; error: string; full?: HolderFull } | null> {
+  const { data, error } = await admin.from("cards").select("id").eq("location_id", target.id).limit(10);
+  if (error) {
+    console.warn("[tracking] one-card holder not read again:", error.message);
+    return null;
+  }
+  const ours = new Set(mine.map((m) => m.cardId));
+  const others = (data ?? []).map((r) => r.id as string).filter((id) => !ours.has(id));
+  if (!others.length) return null;
+  const was = new Map(ctx.cards.map((c) => [c.id, c.located_at]));
+  for (const m of mine) {
+    const { error: backErr } = await admin.from("cards")
+      .update({ location_id: m.fromLocationId, located_at: m.fromLocationId ? was.get(m.cardId) ?? null : null })
+      .eq("id", m.cardId).eq("location_id", target.id);
+    if (backErr) return { ok: false, status: 500, error: `Couldn't save where the cards are. (${backErr.message})` };
+  }
+  let occupants: TrackCardSummary[] = [];
+  try {
+    occupants = await loadCardSummaries(admin, others);
+  } catch (e) {
+    console.warn("[tracking] the holder's card not read:", errText(e));
+  }
+  const full = holderFull(target, "taken", occupants);
+  return { ok: false, status: 409, error: full.error, full };
+}
+
 async function writePlan(
   admin: SupabaseClient,
   plan: CardPlan,
   ctx: OrdersContext,
   target: LocationRow | null,
   input: Common,
-): Promise<{ ok: true; emailedOrders: string[]; bagsCompleted: string[]; freed: LocationRef[]; lost: string[]; orderCompletions: OrderAutoComplete[] } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; emailedOrders: string[]; bagsCompleted: string[]; freed: LocationRef[]; lost: string[]; orderCompletions: OrderAutoComplete[] } | { ok: false; status: number; error: string; full?: HolderFull }> {
   const out = { ok: true as const, emailedOrders: [] as string[], bagsCompleted: [] as string[], freed: [] as LocationRef[], lost: [] as string[], orderCompletions: [] as OrderAutoComplete[] };
   if (!plan.moves.length) return out;
   const by = input.by;
@@ -317,6 +552,17 @@ async function writePlan(
   out.lost = [...lost];
   const moves = plan.moves.filter((m) => !lost.has(m.cardId));
   if (!moves.length) return out;
+
+  // 1b. A one-card holder: capacityCheck read it before this write, so two phones putting a card in
+  // the same holder at the same moment could both have got in. Read it again: another card in it
+  // now means this request's card goes back where it was, and nothing else is written
+  if (target && holdsOneCard(target)) {
+    const mine = moves.filter((m) => m.locationChanges && m.toLocationId === target.id);
+    if (mine.length) {
+      const back = await undoIfShared(admin, target, mine, ctx);
+      if (back) return back;
+    }
+  }
 
   // 2. History
   for (const part of chunks(moves, 500)) {

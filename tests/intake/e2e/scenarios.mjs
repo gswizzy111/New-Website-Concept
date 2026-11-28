@@ -6,11 +6,14 @@
 //   node tests/intake/e2e/scenarios.mjs                 start harness, run all, stop
 //   node tests/intake/e2e/scenarios.mjs --only qr,labels,photos-page,print-step
 //   node tests/intake/e2e/scenarios.mjs --only 'track-*'  card tracking with serial-numbered slots
+//   node tests/intake/e2e/scenarios.mjs --only 'scan-*'   the Scan page: the handheld scanner only (no camera), photos under each card
+//   node tests/intake/e2e/scenarios.mjs --only 'scan-plain-*'   the plain Scan page: every scan replaces the view, scan an empty spot twice to move
 //   node tests/intake/e2e/scenarios.mjs --only 'desk-*'   the Desk: a heat press stack to the desk, the Desk page
 //   node tests/intake/e2e/scenarios.mjs --only 'bag-open-*'   what a bag / order QR opens: the person, "Move all N cards to my desk"
 //   node tests/intake/e2e/scenarios.mjs --only 'labels-any-*'   "Print labels" for any order (prepare-labels)
 //   node tests/intake/e2e/scenarios.mjs --only 'pack-*'   packing one bag: buy the label, print, Mark shipped (fake Shippo)
 //   node tests/intake/e2e/scenarios.mjs --only 'done-*'   a finished card: back in its bag, Open bags box A-Z, Ready to ship, order auto-complete
+//   node tests/intake/e2e/scenarios.mjs --only 'retier-*'   a tier change after receiving: the card moves to its new tier's bag
 //   HARNESS_APP_URL=… HARNESS_MOCK_URL=… node tests/intake/e2e/scenarios.mjs   reuse a running harness
 //   INTERCEPT_UPLOAD=1 …                                 answer /api/upload in the browser instead of the app
 //
@@ -205,18 +208,74 @@ export const UI = {
   boardRow: (page, bagCode) => page.locator("tr, li, article, [role='row']").filter({ has: page.getByRole("link", { name: `Open bag ${bagCode}`, exact: true }) }),
 
   // ── Card tracking (from the brief; the pages were being built while these were written) ──
-  // The Scan page's text box for a Bluetooth/USB handheld scanner (it types the code or link, then Enter)
+  // The Scan page's code box, behind "Type a code instead" (owner, Nov 26: the scanner only, no
+  // camera; some days a code is typed)
   scanInput: (page) => page.getByRole("textbox", { name: /scan|code/i }).or(page.locator("input[data-scan-input], input[name='code']")).first(),
-  // Scanning an EMPTY slot: "Put a card in CLAMP 01"
-  putCardIn: (slotName) => new RegExp(`put a card in\\s+${esc(slotName)}(?!\\d)`, "i"),
-  // A FULL slot shows its card(s) with these buttons
-  slotMove: (page) => page.getByRole("button", { name: /^move\b/i }).first(),
-  slotDone: (page) => page.getByRole("button", { name: /^(mark )?done\b/i }).first(),
-  slotTakeOut: (page) => page.getByRole("button", { name: /^take (it |them )?out\b/i }).first(),
-  // After a bag scan with a slot waiting, each card's row has "Put in CLAMP 01" (components/intake/scan/scan-app.tsx)
-  pickCard: (page, cardCode) => {
-    const row = page.locator("li").filter({ hasText: cardCode }).last();
-    return row.getByRole("button", { name: /^put in\b/i }).or(row.getByRole("checkbox")).first();
+  typeCodeLink: (page) => page.getByRole("button", { name: /^type a code instead$/i }).first(),
+  // The top panel once the page listens for the handheld scanner ("Ready to scan"; data-scanner="ready")
+  scanReady: (page) => page.locator('[data-scanner="ready"]').first(),
+  readyToScan: /\bready to scan\b/i,
+  readyToScanSub: "Point your scanner at a bag, order, holder or desk label and press the button.",
+  // Flashed over the top panel on each scan: "Got it: CD-2549-P"
+  gotIt: (code) => new RegExp(`got it:\\s*${esc(code)}(?![A-Z0-9-])`, "i"),
+  // A card's photos under it on the Scan page: a list named "Photos of CD-2549-01 Test Card Gold One"
+  scanCardPhotos: (page, code) => page.getByRole("list", { name: new RegExp(`^photos of ${esc(code)}(?![0-9A-Z-])`, "i") }),
+  // (no \b: Playwright's hasText reads textContent, where "Not in a slot" and "No photo yet" touch)
+  scanNoPhoto: /no photo yet/i,
+  scanReference: /reference photo/i,
+  // The picked card's buttons (flow-text.ts): "Done" (asks first: "Mark it done? Then put it back in its bag."
+  // [Mark done] [Cancel]) and "Take out"; an empty spot: "CLAMP 07 · empty"
+  holderEmptyHead: (name) => new RegExp(`${esc(name)}\\s*·\\s*empty\\b`, "i"),
+  holderDone: (scope) => scope.getByRole("button", { name: /^done$/i }).first(),
+  holderTakeOut: (scope) => scope.getByRole("button", { name: /^take out$/i }).first(),
+  holderConfirm: (scope) => scope.getByRole("button", { name: /^(mark (it |\d+ cards )?done|tap again|yes\b)/i }).first(),
+
+  // ── The plain Scan page (scan-plain-*, owner Nov 26; components/intake/scan/flow-text.ts, the BUILDER's ui-text.md) ──
+  // The top panel with a card picked: "Picked: CD-2549-07"
+  plainPicked: (code) => new RegExp(`picked:\\s*${esc(code)}(?![0-9-])`, "i"),
+  // The picked card's view: <section data-screen="card" data-picked-card="<card id>" aria-label="CD-2549-07 <name>">
+  plainPickedView: (page, code) => page.locator(`main [data-picked-card][aria-label^="${code} "], main [data-picked-card][aria-label="${code}"]`).first(),
+  // A card to tap in a list (bag, order, desk): a button naming its Card ID, not a photo
+  plainCardTap: (page, code) => {
+    const re = new RegExp(`${esc(code)}(?![0-9-])`);
+    const main = page.locator("main").first();
+    const byName = main.getByRole("button", { name: new RegExp(`^(pick|select|choose)\\b.*${esc(code)}(?![0-9-])`, "i") });
+    const byText = main.locator('button:not(ul[aria-label^="Photos of"] button), [role="radio"], [role="option"]').filter({ hasText: re });
+    return byName.or(byText).first();
+  },
+  // An empty spot with a card picked: "Scan CLAMP 07 again to move CD-2549-07 here"
+  plainAgain: (name, code) => new RegExp(`scan ${esc(name)} again to move ${esc(code)}(?![0-9-]) here`, "i"),
+  // Any such waiting line (a move or Done)
+  plainAgainAny: /\bscan [A-Z0-9][A-Z0-9 -]{1,40}? again to\b/i,
+  // The DONE sign with a card picked: "Scan DONE again to mark CD-2549-07 done"
+  plainDoneAgain: (code) => new RegExp(`scan done again to mark ${esc(code)}(?![0-9-]) done`, "i"),
+  // The second scan moved it: "CD-2549-07 is in CLAMP 07 now", "… is on DESK now"
+  plainMoved: (code, name) => new RegExp(`${esc(code)} is (in|on|at) ${esc(name)}(?!\\d) now`, "i"),
+  // A full spot with another card picked: "CLAMP 07 already has CD-2549-08" + "CD-2549-07 didn't move. CD-2549-08 is picked now."
+  plainFull: (name, has, was) => new RegExp(`${esc(name)} already has ${esc(has)}(?![0-9-])[^]{0,40}?${esc(was)}(?![0-9-]) didn['’]t move`, "i"),
+  // The picked card's own spot: "CD-2549-07 is already in HUMIDITY PRESS 04"
+  plainAlready: (code, name) => new RegExp(`${esc(code)} is already (in|on|at) ${esc(name)}(?!\\d)`, "i"),
+  // Review fixes (ui-text.md "REVIEW FIX n"): (3) the second scan's holder filled meanwhile: "CLAMP 09 already has
+  // CD-2549-05 · Charizard" + "CD-2549-03 didn't move."; (4) a repeat inside 750 ms: a flash "Scan CLAMP 09 again";
+  // (5) picked in a switched-off holder; (1) picked in its bag, put in a holder meanwhile
+  plainFilled: (name, has, hasName, was) => new RegExp(`${esc(name)} already has ${esc(has)} · ${esc(hasName)}[^]{0,40}?${esc(was)}(?![0-9-]) didn['’]t move\\.`, "i"),
+  plainRepeat: (name) => new RegExp(`^scan ${esc(name)} again$`, "i"),
+  plainSwitchedOff: /this holder is switched off: use take out or done, or switch it on in places\./i,
+  plainNotInBag: (code, where) => new RegExp(`${esc(code)} isn['’]t in its bag any more \\(now ${esc(where)}\\)\\.`, "i"),
+  // A tap while a scan or save runs: a flash only ("Still saving the last change. Try again in a moment.")
+  plainBusy: /still saving the last change\. try again in a moment\./i,
+  // Over 30 s between the two scans: "Nothing moved" / "That took over 30 seconds. …"
+  plainExpired: /\bnothing moved\b|took over 30 seconds/i,
+  // A bag or order with cards out: "2 more cards are out: CLAMP 07, DESK" ("All 3 cards are out: …")
+  plainOut: (n) => new RegExp(`(^|[^0-9])${n} more cards? (is|are) out\\b`, "i"),
+  plainOutAny: /\b(\d+ more|all \d+|\d+) cards? (is|are) out\b/i,
+  // The picked card's notes, each in a labelled box ([data-note="card|defects|order|staff"]; owner, Nov 26:
+  // "see the notes when I scan on the spot along with the photo"): its titles
+  plainNoteLabel: {
+    "card notes": /\bnotes on this card\b/i,
+    "known defects": /\bknown defects\b/i,
+    "customer notes": /\bcustomer['’]s notes\b/i,
+    "staff notes": /\bstaff notes?\b|\binternal notes?\b/i,
   },
   // The menu item at the top of the intake group
   scanNavLink: (page) => page.getByRole("link", { name: /^scan$/i }).first(),
@@ -414,6 +473,10 @@ export const UI = {
   readySection: (page) => page.getByRole("region", { name: /^ready to ship\b/i }),
   readyRow: (page, bagCode) => UI.readySection(page).locator("li").filter({ has: page.getByRole("link", { name: `Open bag ${bagCode}`, exact: true }) }),
   notInBin: /\bnot in the bin yet\b/i,
+  // A done card is at no step and in no holder (owner, Nov 28 2026; lib/intake/stage-plan.ts DONE_NO_STEP_TEXT,
+  // doneCardPlaceText): the order page's line / the stage route's 409, and the assign / move refusal
+  doneNoStep: /this card is done, so it isn['’]t at any step/i,
+  doneNoHolder: (code) => new RegExp(`^${esc(code)} is done: it goes back in its bag, not in a holder or on a desk\\.`, "i"),
 };
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -818,11 +881,15 @@ async function trackOk(ctx, route, data) {
 const assignOk = (ctx, locationCode, cardIds, force) => trackOk(ctx, ROUTES.trackAssign, { locationCode, cardIds, ...(force ? { force: true } : {}) });
 const resultOf = (body, cardId) => body.results.find((r) => r.cardId === cardId) ?? null;
 const freedCodes = (body) => (body.freed ?? []).map((l) => l.code).sort();
-/** A refusal for being over capacity: 409 { overCapacity: true, capacity, occupants } (CapacityConflict). */
-function checkCapacityConflict(r, capacity, occupantCodes) {
+/**
+ * A one-card holder's refusal (owner, Nov 26 2026: one card per holder but the desk): 409 { holderFull:
+ * true, holder, occupants, error } (HolderFull); never overCapacity, so no "Add anyway".
+ */
+function checkHolderFull(r, holderCode, occupantCodes) {
   eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 160)})`);
-  eq(r.body?.overCapacity, true, "overCapacity");
-  eq(r.body.capacity, capacity, "capacity");
+  eq(r.body?.holderFull, true, "holderFull");
+  eq(r.body?.overCapacity ?? null, null, "overCapacity (no Add anyway)");
+  eq(r.body.holder?.code, holderCode, "holder");
   eq((r.body.occupants ?? []).map((c) => c.code).sort(), [...occupantCodes].sort(), "occupants");
   assert(typeof r.body.error === "string" && r.body.error, "no error message");
   return r.body.error;
@@ -909,9 +976,24 @@ async function phoneContext(browser, appUrl) {
   return { ctx, page, errors };
 }
 const sidewaysScroll = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-/** Type a code (or a scanned link) into the Scan page's handheld-scanner box and press Enter, as a scanner does. */
-async function scanType(page, text) {
+/**
+ * The handheld scanner on the Scan page (a Bluetooth keyboard): it types the label's text fast and
+ * presses Enter, with nothing focused (the page catches it anywhere: the keyboard wedge). Waits
+ * until the page listens ("Ready to scan"). `blur: false` leaves the focus where it is (a scan
+ * with a button or a photo focused must not press it). `delay`: ms between keys (the Eyoyo types
+ * a key every few ms; the page takes keys under 100 ms apart as a scanner).
+ */
+async function scanType(page, text, { blur = true, delay = 10 } = {}) {
+  await UI.scanReady(page).waitFor({ timeout: 60_000 });
+  if (blur) await page.evaluate(() => { const a = document.activeElement; if (a && a !== document.body && typeof a.blur === "function") a.blur(); });
+  await page.keyboard.type(text, { delay });
+  await page.keyboard.press("Enter");
+}
+/** Typing on the Scan page: "Type a code instead" opens the code box; the text + Enter (a code, "clamp 7", "desk", a name). */
+async function typeCode(page, text) {
+  await UI.scanReady(page).waitFor({ timeout: 60_000 });
   const box = UI.scanInput(page);
+  if (!(await box.isVisible().catch(() => false))) await UI.typeCodeLink(page).click();
   await box.waitFor({ timeout: 30_000 });
   await box.fill(text);
   await box.press("Enter");
@@ -1000,20 +1082,28 @@ export async function ensureDesk(ctx) {
   assert(desk, `no ${DESK}: the Desk page answered ${res.status()} without making it; POST locations { name: "Desk", kind: "other" } answered ${r.status} ${JSON.stringify(r.body).slice(0, 160)}`);
   return { desk, how: `added through the API (the Desk page answered ${res.status()} without making it)` };
 }
+/** The heat press each desk card comes out of: one card per holder (owner, Nov 26 2026), CD-2549-01 in HEAT PRESS 01 ... CD-2600-02 in HEAT PRESS 08. */
+const deskPress = (code) => {
+  const n = DESK_CARDS.indexOf(code) + 1;
+  assert(n > 0, `${code} isn't a desk card`);
+  return { code: `LOC-HEAT-PRESS-0${n}`, name: `HEAT PRESS 0${n}` };
+};
 /**
- * Desk setup: deskReceive, HEAT PRESS 01 plus the slots asked for ({ clamp: 2 }), the 8 put in
- * HEAT PRESS 01 (force: setup doesn't depend on the capacity default), LOC-DESK, and (unless
- * toDesk is false) the stack moved to the desk through the API. Returns the tables.
+ * Desk setup: deskReceive, HEAT PRESS 01..08 plus the slots asked for ({ clamp: 2 }), each of the
+ * 8 in its own heat press (one card per holder: deskPress), LOC-DESK, and (unless toDesk is false)
+ * the 8 put on the desk in one request through the API (each leaves its heat press). Returns the
+ * tables.
  */
 async function deskStack(ctx, mockUrl, slots = {}, { toDesk = true } = {}) {
   let t = await deskReceive(ctx, mockUrl);
-  for (const [station, count] of Object.entries({ "heat-press": 1, ...slots })) await bulkSlots(ctx, station, count);
+  for (const [station, count] of Object.entries({ "heat-press": DESK_CARDS.length, ...slots })) await bulkSlots(ctx, station, count);
   const ids = DESK_CARDS.map((c) => cardIdOf(t, c));
-  await assignOk(ctx, "LOC-HEAT-PRESS-01", ids, true);
+  for (const code of DESK_CARDS) await assignOk(ctx, deskPress(code).code, [cardIdOf(t, code)]);
   await ensureDesk(ctx);
-  if (toDesk) await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-01", toCode: DESK, cardIds: ids });
+  if (toDesk) await assignOk(ctx, DESK, ids);
   t = await tables();
-  eq(cardsIn(t, toDesk ? DESK : "LOC-HEAT-PRESS-01"), sorted(DESK_CARDS), toDesk ? "cards on the desk" : "cards in HEAT PRESS 01");
+  if (toDesk) eq(cardsIn(t, DESK), sorted(DESK_CARDS), "cards on the desk");
+  else for (const code of DESK_CARDS) eq(cardsIn(t, deskPress(code).code), [code], `cards in ${deskPress(code).name}`);
   return t;
 }
 /** What a card's desk panel must show, from the database. */
@@ -1471,6 +1561,12 @@ class Scenario {
     }
     return out;
   }
+  /** A step that can't run here (said why), counted as SKIP. */
+  skip(title, note) {
+    this.n++;
+    this.results.push({ scenario: this.name, step: title, status: "SKIP", note });
+    console.log(`  SKIP  ${this.name} #${this.n} ${title}  (${note})`);
+  }
 }
 
 async function goto(page, url) {
@@ -1678,9 +1774,10 @@ const SCENARIOS = {
       eq(tt.order_events.filter((e) => e.order_id === IDS.mailOrder && e.description === "Status updated to: Cards Received").length, 1, "'Cards Received' events");
       eq(tt.orders.filter((o) => o.customer_email === "test.customer.a@example.com").length, 1, "orders for customer A (no duplicate order)");
     }, { shot: false });
-    await s.step("a bagged card can't change tier through the order page's switch (409, tier unchanged)", async () => {
+    await s.step("a bagged card's tier change through the order page's switch asks first (409 moveNeeded naming its bag, tier unchanged; the move: retier-*)", async () => {
       const r = await api(ctx, "PATCH", `/api/admin/cards/${mailCard(0)}/tier`, { tier: "elite" });
       eq(r.status, 409, "status");
+      eq(r.body?.moveNeeded, true, "moveNeeded");
       assert(/CD-2549-G/.test(r.body?.error ?? ""), `message should name the bag: ${JSON.stringify(r.body)}`);
       eq((await tables()).cards.find((x) => x.id === mailCard(0)).tier, "premium", "tier");
       return r.body.error.slice(0, 90);
@@ -2424,15 +2521,18 @@ const SCENARIOS = {
       eq(list[0].stationName, "Clamp", "stationName");
       assert(codeQrData(appUrl, "LOC-CLAMP-01").includes(list[0].qrUrl), `qrUrl "${list[0].qrUrl}"`);
     }, { shot: false });
-    await s.step("PATCH capacity: 3 on CLAMP 01, none (null) on CLAMP 02; 0 is refused", async () => {
+    await s.step("PATCH capacity: a slot holds one card (owner, Nov 26 2026): 3 and none (null) are refused (400), 1 is fine; 0 is refused", async () => {
       const t0 = await tables();
       const c1 = placeOf(t0, "LOC-CLAMP-01").id, c2 = placeOf(t0, "LOC-CLAMP-02").id;
-      eq((await api(ctx, "PATCH", ROUTES.trackLocations(), { id: c1, capacity: 3 })).status, 200, "capacity 3: HTTP");
-      eq((await api(ctx, "PATCH", ROUTES.trackLocations(), { id: c2, capacity: null })).status, 200, "capacity null: HTTP");
+      const three = await api(ctx, "PATCH", ROUTES.trackLocations(), { id: c1, capacity: 3 });
+      eq([three.status, three.body?.error], [400, "CLAMP 01 holds one card (the owner's rule), so its limit can't change."], "capacity 3: HTTP, error");
+      eq((await api(ctx, "PATCH", ROUTES.trackLocations(), { id: c2, capacity: null })).status, 400, "capacity null: HTTP");
+      eq((await api(ctx, "PATCH", ROUTES.trackLocations(), { id: c2, capacity: 1 })).status, 200, "capacity 1: HTTP");
       const zero = await api(ctx, "PATCH", ROUTES.trackLocations(), { id: c1, capacity: 0 });
       assert(zero.status >= 400 && zero.status < 500, `capacity 0: HTTP ${zero.status}`);
       const t = await tables();
-      eq([placeOf(t, "LOC-CLAMP-01").capacity, placeOf(t, "LOC-CLAMP-02").capacity], [3, null], "capacities");
+      eq([placeOf(t, "LOC-CLAMP-01").capacity, placeOf(t, "LOC-CLAMP-02").capacity], [1, 1], "capacities");
+      return three.body?.error;
     }, { shot: false });
     await s.step('rename CLAMP 07 "SPARE CLAMP" (code and number stay), switch it off: off the list, still in ?all=1', async () => {
       const slot = placeOf(await tables(), "LOC-CLAMP-07");
@@ -2475,34 +2575,52 @@ const SCENARIOS = {
     });
   },
 
-  // ASSIGN: put cards in a slot (step = the slot's, one email per order), capacity warning + "add
-  // anyway", a card leaves its old slot, refunded cards refused
+  // ASSIGN: put a card in a slot (step = the slot's, its customer emailed), one card per holder (owner,
+  // Nov 26 2026: a second card or several at once are refused, force or not), a card leaves its old
+  // slot, refunded cards refused
   async "track-assign"({ ctx, s, mockUrl }) {
     let t0 = null;
-    await s.step("setup: receive CD-2549 (01-04, 07-08) and CD-2600-01; make CLAMP 01..05, HEAT PRESS 01..03; CLAMP 01 no limit, CLAMP 02 holds 1", async () => {
-      await trackSetup(ctx, { clamp: 5, "heat-press": 3 });
+    await s.step("setup: receive CD-2549 (01-04, 07-08) and CD-2600-01; make CLAMP 01..07, HEAT PRESS 01..03; CLAMP 01 stored no limit (made before the rule), CLAMP 02 holds 1", async () => {
+      await trackSetup(ctx, { clamp: 7, "heat-press": 3 });
       await mockUpdate(mockUrl, "locations", { capacity: null }, "code", "LOC-CLAMP-01");
       await mockUpdate(mockUrl, "locations", { capacity: 1 }, "code", "LOC-CLAMP-02");
       t0 = await tables();
     }, { critical: true, shot: false });
     const three = ["CD-2549-07", "CD-2549-08", "CD-2600-01"];
-    let body1 = null, mails0 = 0;
-    await s.step("assign CD-2549-07 + CD-2549-08 + CD-2600-01 to CLAMP 01: all in, step Clamp Work", async () => {
+    const clampOf = { "CD-2549-07": "LOC-CLAMP-01", "CD-2549-08": "LOC-CLAMP-06", "CD-2600-01": "LOC-CLAMP-07" };
+    await s.step('CD-2549-07 + CD-2549-08 + CD-2600-01 at once into CLAMP 01 (stored no limit): 409 "CLAMP 01 holds one card. Pick one card to put here.", force too; nothing written', async () => {
+      const before = await dump();
+      let msg = "";
+      for (const force of [false, true]) {
+        const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-01", cardIds: three.map((c) => cardIdOf(t0, c)), ...(force ? { force } : {}) });
+        msg = checkHolderFull(r, "LOC-CLAMP-01", []);
+        eq(msg, "CLAMP 01 holds one card. Pick one card to put here.", `error${force ? " (force)" : ""}`);
+      }
+      const after = await dump();
+      eq(cardsIn(after.tables, "LOC-CLAMP-01"), [], "cards in CLAMP 01");
+      eq(after.tables.card_moves.length, before.tables.card_moves.length, "card_moves rows");
+      eq(after.emails.length, before.emails.length, "emails");
+      return msg;
+    }, { critical: true, shot: false });
+    const bodies = {};
+    let mails0 = 0;
+    await s.step("one card per clamp: CD-2549-07 -> CLAMP 01, CD-2549-08 -> CLAMP 06, CD-2600-01 -> CLAMP 07: each in, step Clamp Work", async () => {
       mails0 = (await emails()).length;
-      body1 = await assignOk(ctx, "LOC-CLAMP-01", three.map((c) => cardIdOf(t0, c)));
-      eq(body1.location?.code, "LOC-CLAMP-01", "location.code");
       for (const code of three) {
-        const r = resultOf(body1, cardIdOf(t0, code));
+        const body = await assignOk(ctx, clampOf[code], [cardIdOf(t0, code)]);
+        bodies[code] = body;
+        eq(body.location?.code, clampOf[code], `${code} location.code`);
+        const r = resultOf(body, cardIdOf(t0, code));
         assert(r?.ok && r.changed, `${code}: ${r?.message ?? "no result"}`);
         eq(r.stage, "Clamp Work", `${code} stage`);
+        eq(body.changed, 1, `${code} changed`);
       }
-      eq(body1.changed, 3, "changed");
-      return body1.message;
+      return Object.values(bodies).map((b) => b.message).join(" | ");
     }, { critical: true, shot: false });
-    await s.step("the 3 cards are in CLAMP 01 (location_id, located_at) at step Clamp Work; the others didn't move", async () => {
+    await s.step("the 3 cards are in their clamps (location_id, located_at) at step Clamp Work; the others didn't move", async () => {
       const t = await tables();
-      eq(cardsIn(t, "LOC-CLAMP-01"), [...three].sort(), "cards in CLAMP 01");
       for (const code of three) {
+        eq(cardsIn(t, clampOf[code]), [code], `cards in ${clampOf[code]}`);
         assert(cardByCode(t, code).located_at, `${code} has no located_at`);
         eq(latestStage(t, cardIdOf(t, code)), "Clamp Work", `${code} step`);
       }
@@ -2512,29 +2630,31 @@ const SCENARIOS = {
       }
       eq(stageEventCount(t) - stageEventCount(t0), 3, "new stage_update events");
     }, { shot: false });
-    await s.step("card_moves: one 'assign' row per card (to CLAMP 01, from where it was, step null -> Clamp Work, order and bag)", async () => {
+    await s.step("card_moves: one 'assign' row per card (to its clamp, from where it was, step null -> Clamp Work, order and bag)", async () => {
       const t = await tables();
-      const to = placeOf(t, "LOC-CLAMP-01").id;
       for (const code of three) {
+        const to = placeOf(t, clampOf[code]).id;
         const c = cardByCode(t, code);
         const rows = movesOf(t, c.id).filter((m) => m.to_location_id === to);
-        eq(rows.length, 1, `${code} rows to CLAMP 01`);
+        eq(rows.length, 1, `${code} rows to ${clampOf[code]}`);
         eq([rows[0].action, rows[0].stage_before ?? null, rows[0].stage_after], ["assign", null, "Clamp Work"], `${code} action, stage_before, stage_after`);
         eq([rows[0].order_id, rows[0].bag_id, rows[0].from_location_id ?? null], [c.order_id, c.bag_id, cardByCode(t0, code).location_id ?? null], `${code} order_id, bag_id, from_location_id`);
       }
     }, { shot: false });
-    await s.step("one customer email per order: one to Test Customer A (2 cards), one to Test Customer G", async () => {
+    await s.step("each card's customer is emailed about its step: 2 to Test Customer A (one per card), 1 to Test Customer G", async () => {
       const fresh = (await emails()).slice(mails0);
-      eq(mailsTo(fresh, CUSTOMER_A).length, 1, "emails to Test Customer A");
+      eq(mailsTo(fresh, CUSTOMER_A).length, 2, "emails to Test Customer A");
       eq(mailsTo(fresh, CUSTOMER_G).length, 1, "emails to Test Customer G");
-      eq((body1?.emailedOrders ?? []).length, 2, `emailedOrders ${JSON.stringify(body1?.emailedOrders)}`);
+      eq(three.map((c) => (bodies[c]?.emailedOrders ?? []).length), [1, 1, 1], "emailedOrders per request");
       return fresh.map((m) => m.subject).join(" | ").slice(0, 160);
     }, { shot: false });
-    await s.step("the same assign again: ok, nothing changed; no new step event, move row or email", async () => {
+    await s.step("the same assigns again: ok, nothing changed; no new step event, move row or email", async () => {
       const before = await dump();
-      const body = await assignOk(ctx, "LOC-CLAMP-01", three.map((c) => cardIdOf(t0, c)));
-      assert(body.results.every((r) => r.ok && !r.changed), body.results.map((r) => `${r.code}: ok ${r.ok}, changed ${r.changed}`).join(" | "));
-      eq(body.changed, 0, "changed");
+      for (const code of three) {
+        const body = await assignOk(ctx, clampOf[code], [cardIdOf(t0, code)]);
+        assert(body.results.every((r) => r.ok && !r.changed), body.results.map((r) => `${r.code}: ok ${r.ok}, changed ${r.changed}`).join(" | "));
+        eq(body.changed, 0, `${code} changed`);
+      }
       const after = await dump();
       eq(after.tables.card_moves.length, before.tables.card_moves.length, "card_moves rows");
       eq(stageEventCount(after.tables), stageEventCount(before.tables), "stage_update events");
@@ -2546,10 +2666,11 @@ const SCENARIOS = {
       assert(resultOf(body, mailCard(0))?.ok, body.message);
       eq(cardsIn(await tables(), "LOC-CLAMP-02"), ["CD-2549-01"], "cards in CLAMP 02");
     }, { critical: true, shot: false });
-    await s.step("CD-2549-02 into the full CLAMP 02: 409 over capacity (capacity 1, holds CD-2549-01); nothing written", async () => {
+    await s.step('CD-2549-02 into CLAMP 02, which has CD-2549-01: 409 "CLAMP 02 already has a card (CD-2549-01 · …). Take it out first, or pick another holder."; nothing written', async () => {
       const before = await dump();
       const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-02", cardIds: [mailCard(1)] });
-      const msg = checkCapacityConflict(r, 1, ["CD-2549-01"]);
+      const msg = checkHolderFull(r, "LOC-CLAMP-02", ["CD-2549-01"]);
+      assert(/^CLAMP 02 already has a card \(CD-2549-01 · .+\)\. Take it out first, or pick another holder\.$/.test(msg), `error "${msg}"`);
       const after = await dump();
       eq(cardsIn(after.tables, "LOC-CLAMP-02"), ["CD-2549-01"], "cards in CLAMP 02");
       eq(after.tables.card_moves.length, before.tables.card_moves.length, "card_moves rows");
@@ -2557,14 +2678,16 @@ const SCENARIOS = {
       eq(after.emails.length, before.emails.length, "emails");
       return msg;
     }, { shot: false });
-    await s.step('"Add anyway" (force: true): CD-2549-02 goes in too; CLAMP 02 holds 2; step Clamp Work; one email', async () => {
-      const n = (await emails()).length;
-      const body = await assignOk(ctx, "LOC-CLAMP-02", [mailCard(1)], true);
-      assert(resultOf(body, mailCard(1))?.ok, body.message);
-      const t = await tables();
-      eq(cardsIn(t, "LOC-CLAMP-02"), ["CD-2549-01", "CD-2549-02"], "cards in CLAMP 02");
-      eq(latestStage(t, mailCard(1)), "Clamp Work", "CD-2549-02 step");
-      eq(mailsTo((await emails()).slice(n), CUSTOMER_A).length, 1, "emails to Test Customer A");
+    await s.step("force (the old \"Add anyway\") can't bypass it: still 409, CLAMP 02 holds only CD-2549-01; nothing written", async () => {
+      const before = await dump();
+      const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-02", cardIds: [mailCard(1)], force: true });
+      const msg = checkHolderFull(r, "LOC-CLAMP-02", ["CD-2549-01"]);
+      const after = await dump();
+      eq(cardsIn(after.tables, "LOC-CLAMP-02"), ["CD-2549-01"], "cards in CLAMP 02");
+      eq(cardByCode(after.tables, "CD-2549-02").location_id ?? null, null, "CD-2549-02 location_id");
+      eq(after.tables.card_moves.length, before.tables.card_moves.length, "card_moves rows");
+      eq(after.emails.length, before.emails.length, "emails");
+      return msg;
     }, { shot: false });
     await s.step("a card put in another slot leaves its old one: CD-2549-03 in CLAMP 03, then CLAMP 04 -> CLAMP 03 freed, no new step", async () => {
       await assignOk(ctx, "LOC-CLAMP-03", [mailCard(2)]);
@@ -2611,77 +2734,87 @@ const SCENARIOS = {
     }, { shot: false });
   },
 
-  // MOVE a slot's cards to another slot (capacity; the step follows the slot, back too, with no email), then Done and Take out
+  // MOVE a slot's card to another slot (one card per holder; the step follows the slot, back too, with no email), then Done and Take out
   async "track-move"({ ctx, s, mockUrl }) {
     const three = ["CD-2549-07", "CD-2549-08", "CD-2600-01"];
     let t0 = null;
-    await s.step("setup: receive; make CLAMP 01..03, HEAT PRESS 01..03, FINAL DRY 01..02; CD-2549-07, -08 and CD-2600-01 in CLAMP 01", async () => {
+    await s.step("setup: receive; make CLAMP 01..03, HEAT PRESS 01..03, FINAL DRY 01..02 (HEAT PRESS 02 stored no limit: made before the rule); CD-2549-07, -08 and CD-2600-01 in CLAMP 01, 02, 03", async () => {
       await trackSetup(ctx, { clamp: 3, "heat-press": 3, "final-dry": 2 });
-      await mockUpdate(mockUrl, "locations", { capacity: null }, "code", "LOC-CLAMP-01");
-      for (const code of ["LOC-HEAT-PRESS-02", "LOC-FINAL-DRY-01"]) await mockUpdate(mockUrl, "locations", { capacity: 1 }, "code", code);
+      await mockUpdate(mockUrl, "locations", { capacity: null }, "code", "LOC-HEAT-PRESS-02");
       t0 = await tables();
-      await assignOk(ctx, "LOC-CLAMP-01", three.map((c) => cardIdOf(t0, c)));
-      eq(cardsIn(await tables(), "LOC-CLAMP-01"), [...three].sort(), "cards in CLAMP 01");
-    }, { critical: true, shot: false });
-    await s.step("move CLAMP 01 -> HEAT PRESS 02 (holds 1): 409 over capacity; nothing moved", async () => {
-      const before = await tables();
-      const r = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-01", toCode: "LOC-HEAT-PRESS-02" });
-      const msg = checkCapacityConflict(r, 1, []);
+      for (const [n, code] of three.entries()) await assignOk(ctx, `LOC-CLAMP-0${n + 1}`, [cardIdOf(t0, code)]);
       const t = await tables();
-      eq(cardsIn(t, "LOC-CLAMP-01"), [...three].sort(), "still in CLAMP 01");
+      eq(three.map((_, n) => cardsIn(t, `LOC-CLAMP-0${n + 1}`)), three.map((c) => [c]), "cards in CLAMP 01, 02, 03");
+    }, { critical: true, shot: false });
+    await s.step("move CLAMP 01 -> HEAT PRESS 02: CD-2549-07 in, CLAMP 01 empty (freed); step back to Heat Press (a staff-only event); no email", async () => {
+      const before = await dump();
+      const body = await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-01", toCode: "LOC-HEAT-PRESS-02" });
+      eq(body.location?.code, "LOC-HEAT-PRESS-02", "location.code");
+      assert(body.results.length === 1 && body.results[0].ok, body.results.map((r) => `${r.code}: ${r.message}`).join(" | "));
+      const after = await dump();
+      const t = after.tables;
+      eq(cardsIn(t, "LOC-HEAT-PRESS-02"), ["CD-2549-07"], "cards in HEAT PRESS 02");
+      eq(cardsIn(t, "LOC-CLAMP-01"), [], "cards in CLAMP 01");
+      assert(freedCodes(body).includes("LOC-CLAMP-01"), `freed ${JSON.stringify(freedCodes(body))}`);
+      eq(latestStage(t, mailCard(6)), "Heat Press", "CD-2549-07 step (back to Heat Press)");
+      const backEvents = t.order_events.filter((e) => e.event_type === "stage_update" && !before.tables.order_events.some((b) => b.id === e.id));
+      eq(backEvents.map((e) => e.is_customer_visible), [false], "customer visible (going back: staff only)");
+      eq(after.emails.length, before.emails.length, "emails");
+      const row = movesOf(t, mailCard(6)).find((m) => m.to_location_id === placeOf(t, "LOC-HEAT-PRESS-02").id);
+      assert(row, "no move row to HEAT PRESS 02");
+      eq([row.action, row.from_location_id, row.stage_before, row.stage_after], ["move", placeOf(t, "LOC-CLAMP-01").id, "Clamp Work", "Heat Press"], "action, from, stage_before, stage_after");
+      return body.message;
+    }, { critical: true, shot: false });
+    await s.step("move CLAMP 02 -> HEAT PRESS 02 (has CD-2549-07; stored no limit): 409 \"already has a card\", force too; nothing moved", async () => {
+      const before = await tables();
+      let msg = "";
+      for (const force of [false, true]) {
+        const r = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-02", toCode: "LOC-HEAT-PRESS-02", ...(force ? { force } : {}) });
+        msg = checkHolderFull(r, "LOC-HEAT-PRESS-02", ["CD-2549-07"]);
+      }
+      assert(/^HEAT PRESS 02 already has a card \(CD-2549-07 · .+\)\. Take it out first, or pick another holder\.$/.test(msg), `error "${msg}"`);
+      const t = await tables();
+      eq([cardsIn(t, "LOC-CLAMP-02"), cardsIn(t, "LOC-HEAT-PRESS-02")], [["CD-2549-08"], ["CD-2549-07"]], "CLAMP 02, HEAT PRESS 02");
       eq(t.card_moves.length, before.card_moves.length, "card_moves rows");
       return msg;
     }, { shot: false });
-    await s.step("again with force: all 3 in HEAT PRESS 02, CLAMP 01 empty (freed); step back to Heat Press (staff-only events); no email", async () => {
+    await s.step("CLAMP 02 -> HEAT PRESS 01 and CLAMP 03 -> HEAT PRESS 03: each back to Heat Press (staff only), no email", async () => {
       const before = await dump();
-      const body = await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-01", toCode: "LOC-HEAT-PRESS-02", force: true });
-      eq(body.location?.code, "LOC-HEAT-PRESS-02", "location.code");
-      assert(body.results.length === 3 && body.results.every((r) => r.ok), body.results.map((r) => `${r.code}: ${r.message}`).join(" | "));
+      await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-02", toCode: "LOC-HEAT-PRESS-01" });
+      await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-03", toCode: "LOC-HEAT-PRESS-03" });
       const after = await dump();
       const t = after.tables;
-      eq(cardsIn(t, "LOC-HEAT-PRESS-02"), [...three].sort(), "cards in HEAT PRESS 02");
-      eq(cardsIn(t, "LOC-CLAMP-01"), [], "cards in CLAMP 01");
-      assert(freedCodes(body).includes("LOC-CLAMP-01"), `freed ${JSON.stringify(freedCodes(body))}`);
-      for (const code of three) eq(latestStage(t, cardIdOf(t, code)), "Heat Press", `${code} step (back to Heat Press)`);
-      eq(stageEventCount(t) - stageEventCount(before.tables), 3, "new stage_update events");
-      const backEvents = t.order_events.filter((e) => e.event_type === "stage_update" && !before.tables.order_events.some((b) => b.id === e.id));
-      eq(backEvents.map((e) => e.is_customer_visible), [false, false, false], "customer visible (going back: staff only)");
+      eq([cardsIn(t, "LOC-HEAT-PRESS-01"), cardsIn(t, "LOC-HEAT-PRESS-03")], [["CD-2549-08"], ["CD-2600-01"]], "HEAT PRESS 01, 03");
+      for (const code of three) eq(latestStage(t, cardIdOf(t, code)), "Heat Press", `${code} step`);
       eq(after.emails.length, before.emails.length, "emails");
-      const from = placeOf(t, "LOC-CLAMP-01").id, to = placeOf(t, "LOC-HEAT-PRESS-02").id;
-      for (const code of three) {
-        const row = movesOf(t, cardIdOf(t, code)).find((m) => m.to_location_id === to);
-        assert(row, `${code}: no move row to HEAT PRESS 02`);
-        eq([row.action, row.from_location_id, row.stage_before, row.stage_after], ["move", from, "Clamp Work", "Heat Press"], `${code} action, from, stage_before, stage_after`);
-      }
-      return body.message;
     }, { critical: true, shot: false });
-    await s.step("move only CD-2549-07 + -08 on to FINAL DRY 01 (force): step Final Dry, one email to A; CD-2600-01 stays", async () => {
+    await s.step("CD-2549-07 on to FINAL DRY 01, CD-2549-08 to FINAL DRY 02: step Final Dry, Test Customer A emailed for each; CD-2600-01 stays", async () => {
       const n = (await emails()).length;
-      const body = await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-02", toCode: "LOC-FINAL-DRY-01", cardIds: [mailCard(6), mailCard(7)], force: true });
+      const a = await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-02", toCode: "LOC-FINAL-DRY-01", cardIds: [mailCard(6)] });
+      const b = await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-01", toCode: "LOC-FINAL-DRY-02", cardIds: [mailCard(7)] });
       const t = await tables();
-      eq(cardsIn(t, "LOC-FINAL-DRY-01"), ["CD-2549-07", "CD-2549-08"], "cards in FINAL DRY 01");
-      eq(cardsIn(t, "LOC-HEAT-PRESS-02"), ["CD-2600-01"], "left in HEAT PRESS 02");
-      assert(!freedCodes(body).includes("LOC-HEAT-PRESS-02"), "HEAT PRESS 02 reported empty, but CD-2600-01 is still in it");
+      eq([cardsIn(t, "LOC-FINAL-DRY-01"), cardsIn(t, "LOC-FINAL-DRY-02")], [["CD-2549-07"], ["CD-2549-08"]], "cards in FINAL DRY 01, 02");
+      eq(cardsIn(t, "LOC-HEAT-PRESS-03"), ["CD-2600-01"], "left in HEAT PRESS 03");
       for (const cid of [mailCard(6), mailCard(7)]) eq(latestStage(t, cid), "Final Dry", `${cid} step`);
       eq(latestStage(t, IDS.bigCards[0]), "Heat Press", "CD-2600-01 step");
       const fresh = (await emails()).slice(n);
-      eq([mailsTo(fresh, CUSTOMER_A).length, mailsTo(fresh, CUSTOMER_G).length], [1, 0], "emails to A, G");
-      return body.message;
+      eq([mailsTo(fresh, CUSTOMER_A).length, mailsTo(fresh, CUSTOMER_G).length], [2, 0], "emails to A, G");
+      return `${a.message} | ${b.message}`;
     }, { critical: true, shot: false });
     await s.step("refused, nothing moved: from an empty slot (CLAMP 01); a card that isn't in the from-slot", async () => {
       const before = await tables();
       const empty = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-01", toCode: "LOC-CLAMP-02" });
       assert(empty.status >= 400 && empty.status < 500, `from an empty slot: HTTP ${empty.status}`);
-      const stranger = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-02", toCode: "LOC-CLAMP-02", cardIds: [mailCard(0)] });
+      const stranger = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-03", toCode: "LOC-CLAMP-02", cardIds: [mailCard(0)] });
       const refused = (stranger.status >= 400 && stranger.status < 500) || (stranger.status === 200 && (stranger.body?.results ?? []).every((r) => !r.ok || !r.changed));
       assert(refused, `a card not in the slot: HTTP ${stranger.status} ${JSON.stringify(stranger.body).slice(0, 160)}`);
       const t = await tables();
       eq(t.card_moves.length, before.card_moves.length, "card_moves rows");
       eq(cardsIn(t, "LOC-CLAMP-02"), [], "cards in CLAMP 02");
-      eq(cardsIn(t, "LOC-HEAT-PRESS-02"), ["CD-2600-01"], "cards in HEAT PRESS 02");
+      eq(cardsIn(t, "LOC-HEAT-PRESS-03"), ["CD-2600-01"], "cards in HEAT PRESS 03");
     }, { shot: false });
     // Done puts a card back in its own bag (owner, Nov 25 2026): no place, never LOC-DONE
-    await s.step("Done (CD-2549-07 + -08): done, back in the bag (no place, not LOC-DONE); FINAL DRY 01 freed; bag CD-2549-P complete; no customer email", async () => {
+    await s.step("Done (CD-2549-07 + -08): done, back in the bag (no place, not LOC-DONE); FINAL DRY 01 and 02 freed; bag CD-2549-P complete; no customer email", async () => {
       const n = (await emails()).length;
       const body = await trackOk(ctx, ROUTES.trackDone, { cardIds: [mailCard(6), mailCard(7)] });
       eq(body.location ?? null, null, "location (in the bag)");
@@ -2692,11 +2825,12 @@ const SCENARIOS = {
         eq(c.location_id ?? null, null, `${code} location_id (in the bag)`);
         const row = movesOf(t, c.id).find((m) => m.action === "done");
         assert(row, `${code}: no 'done' move row`);
-        eq([row.action, row.from_location_id, row.to_location_id ?? null, row.stage_before, row.stage_after], ["done", placeOf(t, "LOC-FINAL-DRY-01").id, null, "Final Dry", "done"], `${code} action, from, to, stage_before, stage_after`);
+        const fromDry = placeOf(t, code === "CD-2549-07" ? "LOC-FINAL-DRY-01" : "LOC-FINAL-DRY-02").id;
+        eq([row.action, row.from_location_id, row.to_location_id ?? null, row.stage_before, row.stage_after], ["done", fromDry, null, "Final Dry", "done"], `${code} action, from, to, stage_before, stage_after`);
       }
       eq(cardsIn(t, "LOC-DONE"), [], "cards at LOC-DONE");
-      eq(cardsIn(t, "LOC-FINAL-DRY-01"), [], "cards in FINAL DRY 01");
-      assert(freedCodes(body).includes("LOC-FINAL-DRY-01"), `freed ${JSON.stringify(freedCodes(body))}`);
+      eq([cardsIn(t, "LOC-FINAL-DRY-01"), cardsIn(t, "LOC-FINAL-DRY-02")], [[], []], "cards in FINAL DRY 01, 02");
+      for (const code of ["LOC-FINAL-DRY-01", "LOC-FINAL-DRY-02"]) assert(freedCodes(body).includes(code), `freed ${JSON.stringify(freedCodes(body))}`);
       const bag = bagByCode(t, "CD-2549-P");
       assert(bag.completed_at, "bag CD-2549-P not completed");
       assert((body.bagsCompleted ?? []).includes(bag.id), `bagsCompleted ${JSON.stringify(body.bagsCompleted)} doesn't name CD-2549-P`);
@@ -2705,18 +2839,18 @@ const SCENARIOS = {
       eq(mailsTo((await emails()).slice(n), CUSTOMER_A).length, 0, "customer emails for done (none, as before)");
       return body.message;
     }, { shot: false });
-    await s.step("Take out (release) CD-2600-01: in no place, HEAT PRESS 02 freed, step still Heat Press, a 'release' row", async () => {
+    await s.step("Take out (release) CD-2600-01: in no place, HEAT PRESS 03 freed, step still Heat Press, a 'release' row", async () => {
       const before = await dump();
       const body = await trackOk(ctx, ROUTES.trackRelease, { cardIds: [IDS.bigCards[0]] });
       eq(body.location ?? null, null, "location");
       const t = (await dump()).tables;
       eq(cardByCode(t, "CD-2600-01").location_id ?? null, null, "location_id");
-      eq(cardsIn(t, "LOC-HEAT-PRESS-02"), [], "cards in HEAT PRESS 02");
-      assert(freedCodes(body).includes("LOC-HEAT-PRESS-02"), `freed ${JSON.stringify(freedCodes(body))}`);
+      eq(cardsIn(t, "LOC-HEAT-PRESS-03"), [], "cards in HEAT PRESS 03");
+      assert(freedCodes(body).includes("LOC-HEAT-PRESS-03"), `freed ${JSON.stringify(freedCodes(body))}`);
       eq(latestStage(t, IDS.bigCards[0]), "Heat Press", "step");
       const rows = movesOf(t, IDS.bigCards[0]).filter((m) => m.action === "release");
       eq(rows.length, 1, "release rows");
-      eq([rows[0].from_location_id, rows[0].to_location_id ?? null], [placeOf(t, "LOC-HEAT-PRESS-02").id, null], "from, to");
+      eq([rows[0].from_location_id, rows[0].to_location_id ?? null], [placeOf(t, "LOC-HEAT-PRESS-03").id, null], "from, to");
       eq((await emails()).length, before.emails.length, "emails");
     }, { shot: false });
     await s.step("take it out again: ok, nothing changed, no new row", async () => {
@@ -2729,18 +2863,19 @@ const SCENARIOS = {
 
   // FIND: a slot -> its cards; a bag/order -> its cards with their slots; a typed Card ID; search; history
   async "track-find"({ ctx, s, appUrl, mockUrl }) {
-    await s.step("setup: receive; make CLAMP 01..03; CD-2549-07 + -08 in CLAMP 01, CD-2549-01 in CLAMP 02", async () => {
-      await trackSetup(ctx, { clamp: 3 });
+    await s.step("setup: receive; make CLAMP 01..04; CD-2549-07 in CLAMP 01, CD-2549-08 in CLAMP 04, CD-2549-01 in CLAMP 02", async () => {
+      await trackSetup(ctx, { clamp: 4 });
       await mockUpdate(mockUrl, "locations", { capacity: null }, "code", "LOC-CLAMP-01");
-      await assignOk(ctx, "LOC-CLAMP-01", [mailCard(6), mailCard(7)]);
+      await assignOk(ctx, "LOC-CLAMP-01", [mailCard(6)]);
+      await assignOk(ctx, "LOC-CLAMP-04", [mailCard(7)]);
       await assignOk(ctx, "LOC-CLAMP-02", [mailCard(0)]);
     }, { critical: true, shot: false });
     const platDue = "2026-12-07";
-    await s.step("slot LOC-CLAMP-01: CLAMP 01, Clamp, number 1, step Clamp Work, 2 cards (Card ID, name, customer, due)", async () => {
+    await s.step("slot LOC-CLAMP-01 (stored no limit): CLAMP 01, Clamp, number 1, step Clamp Work, holds 1 and has 1 card (Card ID, name, customer, due)", async () => {
       const l = await resolveVia(ctx, "LOC-CLAMP-01", "location");
       eq([l.code, l.name, l.kind, l.station, l.stationName, l.serial, l.stage], ["LOC-CLAMP-01", "CLAMP 01", "station", "clamp", "Clamp", 1, "Clamp Work"], "slot");
-      eq([l.cardCount, l.free, l.overCapacity], [2, true, false], "cardCount, free, overCapacity");
-      eq((l.cards ?? []).map((c) => c.code).sort(), ["CD-2549-07", "CD-2549-08"], "cards");
+      eq([l.capacity, l.cardCount, l.free, l.overCapacity], [1, 1, false, false], "capacity, cardCount, free, overCapacity");
+      eq((l.cards ?? []).map((c) => c.code).sort(), ["CD-2549-07"], "cards");
       const c = l.cards.find((x) => x.code === "CD-2549-07");
       eq([c.name, c.customer, c.dueDate, c.stage], ["Test Card Platinum One", "Test Customer A", platDue, "Clamp Work"], "CD-2549-07 name, customer, due, step");
       return l.cards.map((x) => `${x.code} ${x.stageLabel}`).join(", ");
@@ -2754,10 +2889,10 @@ const SCENARIOS = {
       eq((await resolveVia(ctx, `${appUrl}/Q/LOC-CLAMP-02`, "location")).code, "LOC-CLAMP-02", "this site's link");
       eq((await resolveVia(ctx, "HTTPS://THECARDDOC1.COM/Q/LOC-DONE", "location")).kind, "done", "LOC-DONE kind");
     }, { shot: false });
-    await s.step("bag CD-2549-P: both cards, each in CLAMP 01 at Clamp Work", async () => {
+    await s.step("bag CD-2549-P: both cards, in CLAMP 01 and CLAMP 04 at Clamp Work", async () => {
       const b = await resolveVia(ctx, "CD-2549-P", "bag");
       eq([b.code, b.cardCount, b.doneCount, b.dueDate], ["CD-2549-P", 2, 0, platDue], "bag");
-      eq(b.cards.map((c) => [c.code, c.location?.name ?? null, c.stage]), [["CD-2549-07", "CLAMP 01", "Clamp Work"], ["CD-2549-08", "CLAMP 01", "Clamp Work"]], "cards, slots, steps");
+      eq(b.cards.map((c) => [c.code, c.location?.name ?? null, c.stage]), [["CD-2549-07", "CLAMP 01", "Clamp Work"], ["CD-2549-08", "CLAMP 04", "Clamp Work"]], "cards, slots, steps");
     }, { shot: false });
     await s.step("bag CD-2549-G: CD-2549-01 in CLAMP 02; 02-04 in no slot", async () => {
       const b = await resolveVia(ctx, "CD-2549-G", "bag");
@@ -2799,7 +2934,7 @@ const SCENARIOS = {
     await s.step("history: the slot's moves, the card's (newest first) and the bag's; unknown -> 404", async () => {
       const sh = await api(ctx, "GET", ROUTES.trackHistory("LOC-CLAMP-01"));
       eq(sh.status, 200, "slot history HTTP");
-      eq([...new Set((sh.body?.moves ?? []).filter((m) => m.to?.code === "LOC-CLAMP-01").map((m) => m.cardCode))].sort(), ["CD-2549-07", "CD-2549-08"], "slot history: cards put in");
+      eq([...new Set((sh.body?.moves ?? []).filter((m) => m.to?.code === "LOC-CLAMP-01").map((m) => m.cardCode))].sort(), ["CD-2549-07"], "slot history: cards put in");
       const ch = await api(ctx, "GET", ROUTES.trackHistory("CD-2549-07"));
       eq(ch.status, 200, "card history HTTP");
       const m = ch.body?.moves ?? [];
@@ -3044,10 +3179,13 @@ const SCENARIOS = {
       } finally { await anon.close(); }
     }, { shot: false });
     await s.step("scanning CLAMP 01's label in the signed-in browser lands on the Scan page, showing CLAMP 01", async () => {
-      await goto(page, ROUTES.qrUpper("LOC-CLAMP-01"));
-      const u = new URL(page.url());
+      const res = await goto(page, ROUTES.qrUpper("LOC-CLAMP-01"));
+      // the page reads ?loc= once and then drops it from the address (the plain Scan page): the redirect's target says where it landed
+      const u = new URL(res.url());
       eq([u.pathname, u.searchParams.get("loc")], [ROUTES.scan, "LOC-CLAMP-01"], "landed on");
+      eq(new URL(page.url()).pathname, ROUTES.scan, "the page's address");
       await page.getByText(nameRe("CLAMP 01", "i")).first().waitFor({ timeout: 15_000 });
+      return `address now ${new URL(page.url()).pathname}${new URL(page.url()).search}`;
     });
   },
 
@@ -3126,7 +3264,7 @@ const SCENARIOS = {
     await s.step("Shelf view at 390 px has no sideways scroll", () => phoneShot(browser, appUrl, ROUTES.shelf, "track-shelf").then((w) => { assert(!w, w); }));
   },
 
-  // The Scan page on a phone (390 px): handheld-scanner box, an empty slot asks for a card, a full slot shows it
+  // The Scan page on a phone (390 px): the handheld scanner, an empty slot asks for a card, a full slot shows it
   async "track-scan-page"({ page, ctx, s, browser, appUrl }) {
     await s.step("setup: receive; make CLAMP 01..03; CD-2549-01 in CLAMP 02", async () => {
       await trackSetup(ctx, { clamp: 3 });
@@ -3136,31 +3274,39 @@ const SCENARIOS = {
     const p = phone.page;
     const shot = (name) => p.screenshot({ path: path.join(OUT, `track-scan-page-${name}.png`), fullPage: true }).catch(() => {});
     try {
-      await s.step("/admin/scan at 390 px: loads signed in, a scanner box, no sideways scroll", async () => {
+      await s.step('/admin/scan at 390 px: loads signed in, "Ready to scan", "Type a code instead" (the box closed), no sideways scroll', async () => {
         await goto(p, ROUTES.scan);
-        await UI.scanInput(p).waitFor({ timeout: 30_000 });
+        await UI.scanReady(p).waitFor({ timeout: 30_000 });
+        await p.getByText(UI.readyToScan).first().waitFor({ timeout: 15_000 });
+        await UI.typeCodeLink(p).waitFor({ timeout: 15_000 });
+        eq(await UI.scanInput(p).count(), 0, "code boxes shown before Type a code instead");
         const w = await sidewaysScroll(p);
         await shot("01-open");
         assert(w <= 1, `scrolls sideways by ${w}px`);
       }, { critical: true, shot: false });
-      await s.step('the handheld scanner types CLAMP 01\'s link + Enter: "Put a card in CLAMP 01" (no navigation, no sideways scroll)', async () => {
+      await s.step('the handheld scanner types CLAMP 01\'s link + Enter: "CLAMP 01 · empty" (no navigation, no sideways scroll)', async () => {
         await Promise.all([
           p.waitForResponse((r) => r.url().includes("/api/admin/track/resolve"), { timeout: 60_000 }),
           scanType(p, "HTTPS://THECARDDOC1.COM/Q/LOC-CLAMP-01"),
         ]);
-        await p.getByText(UI.putCardIn("CLAMP 01")).first().waitFor({ timeout: 15_000 });
+        await p.getByText(UI.holderEmptyHead("CLAMP 01")).first().waitFor({ timeout: 15_000 });
         eq(new URL(p.url()).pathname, ROUTES.scan, "still on the Scan page");
         await shot("02-empty-slot");
         const w = await sidewaysScroll(p);
         assert(w <= 1, `scrolls sideways by ${w}px`);
       }, { shot: false });
-      await s.step("then the bag's QR (CD-2549-P) lists its cards; tap CD-2549-07: it goes into CLAMP 01 (step Clamp Work)", async () => {
-        await scanType(p, "HTTPS://THECARDDOC1.COM/Q/CD-2549-P");
-        const pick = UI.pickCard(p, "CD-2549-07");
+      await s.step("then the bag's QR (CD-2549-P) lists its cards; tap CD-2549-07 (picked), CLAMP 01 scanned twice: it goes into CLAMP 01 (step Clamp Work)", async () => {
+        const scan = scannerOn(p);
+        await scan("CD-2549-P");
+        const pick = UI.plainCardTap(p, "CD-2549-07");
         await pick.waitFor({ timeout: 15_000 });
         await shot("03-bag-cards");
-        const assigned = p.waitForResponse((r) => r.url().includes(ROUTES.trackAssign) && r.request().method() === "POST", { timeout: 30_000 });
         await pick.click();
+        await p.getByText(UI.plainPicked("CD-2549-07")).first().waitFor({ timeout: 15_000 });
+        await scan("LOC-CLAMP-01");
+        await p.getByText(UI.plainAgain("CLAMP 01", "CD-2549-07")).first().waitFor({ timeout: 15_000 });
+        const assigned = p.waitForResponse((r) => r.url().includes(ROUTES.trackAssign) && r.request().method() === "POST", { timeout: 30_000 });
+        await scan("LOC-CLAMP-01");
         const res = await assigned;
         assert(res.status() < 300, `assign answered ${res.status()}: ${await res.text()}`);
         const t = await tables();
@@ -3168,7 +3314,7 @@ const SCENARIOS = {
         eq(latestStage(t, mailCard(6)), "Clamp Work", "CD-2549-07 step");
         await shot("04-assigned");
       }, { shot: false });
-      await s.step("scanning the full CLAMP 02 shows its card (Card ID, name, customer) with Move, Done and Take out", async () => {
+      await s.step("scanning the full CLAMP 02 shows its card (Card ID, name, customer), picked, with Done and Take out", async () => {
         await Promise.all([
           p.waitForResponse((r) => r.url().includes("/api/admin/track/resolve"), { timeout: 60_000 }),
           scanType(p, "LOC-CLAMP-02"),
@@ -3176,17 +3322,19 @@ const SCENARIOS = {
         await p.getByText("CD-2549-01").first().waitFor({ timeout: 15_000 });
         const text = await p.locator("main").first().innerText();
         for (const want of ["Test Card Gold One", "Test Customer A"]) assert(text.includes(want), `"${want}" not shown`);
-        for (const [what, loc] of [["Move", UI.slotMove(p)], ["Done", UI.slotDone(p)], ["Take out", UI.slotTakeOut(p)]]) assert(await loc.count() > 0, `no ${what} button`);
+        assert(UI.plainPicked("CD-2549-01").test(flat(text)), "the top panel doesn't say \"Picked: CD-2549-01\"");
+        const m = p.locator("main").first();
+        for (const [what, loc] of [["Done", UI.holderDone(m)], ["Take out", UI.holderTakeOut(m)]]) assert(await loc.count() > 0, `no ${what} button`);
         await shot("05-full-slot");
         const w = await sidewaysScroll(p);
         assert(w <= 1, `scrolls sideways by ${w}px`);
       }, { shot: false });
-      await s.step('opened from a label (/admin/scan?loc=LOC-CLAMP-03): "Put a card in CLAMP 03" right away', async () => {
+      await s.step('opened from a label (/admin/scan?loc=LOC-CLAMP-03): "CLAMP 03 · empty" right away', async () => {
         await goto(p, ROUTES.scanAt("LOC-CLAMP-03"));
-        await p.getByText(UI.putCardIn("CLAMP 03")).first().waitFor({ timeout: 30_000 });
+        await p.getByText(UI.holderEmptyHead("CLAMP 03")).first().waitFor({ timeout: 30_000 });
         await shot("06-from-label");
       }, { shot: false });
-      await s.step("no browser errors on the phone (headless: no camera)", async () => {
+      await s.step("no browser errors on the phone", async () => {
         assert(!phone.errors.length, phone.errors.slice(0, 3).join(" | ").slice(0, 300));
       }, { shot: false });
     } finally {
@@ -3201,40 +3349,51 @@ const SCENARIOS = {
   // ── Desk (owner, Nov 24): "if I have a heatpress stack of 8 cards and they come out I can scan
   // them all and put them all back to the desk and then ... see on a page all of the 8 cards" ──
 
-  // A heat press stack of 8 (no capacity limit now) moved to the desk in one request: location only
+  // 8 heat press cards (one per heat press: one card per holder, owner Nov 26 2026) onto the desk in one request: location only
   async "desk-stack"({ page, ctx, s, mockUrl }) {
     let t0 = null;
     const ids = () => DESK_CARDS.map((c) => cardIdOf(t0, c));
     await s.step("setup: receive CD-2549 (01-04, 07-08) and CD-2600-01..03 (notes, defects, receiving photos)", async () => {
       t0 = await deskReceive(ctx, mockUrl);
     }, { critical: true, shot: false });
-    await s.step("bulk-create HEAT PRESS 01 (LOC-HEAT-PRESS-01)", async () => {
-      const body = await bulkSlots(ctx, "heat-press", 1);
-      eq(body.created.map((l) => l.code), ["LOC-HEAT-PRESS-01"], "codes");
+    await s.step("bulk-create HEAT PRESS 01..08 (LOC-HEAT-PRESS-01..08)", async () => {
+      const body = await bulkSlots(ctx, "heat-press", DESK_CARDS.length);
+      eq(body.created.map((l) => l.code), DESK_CARDS.map((c) => deskPress(c).code), "codes");
     }, { critical: true, shot: false });
-    await s.step("HEAT PRESS 01 has no capacity limit (null), the heat press type's new default", async () => {
-      eq(placeOf(await tables(), "LOC-HEAT-PRESS-01").capacity ?? null, null, "HEAT PRESS 01 capacity");
+    await s.step("a heat press holds one card (owner, Nov 26 2026): HEAT PRESS 01 stores 1, the heat press type's default is 1", async () => {
+      eq(placeOf(await tables(), "LOC-HEAT-PRESS-01").capacity ?? null, 1, "HEAT PRESS 01 capacity");
       const r = await api(ctx, "GET", ROUTES.trackLocations());
       const type = (r.body?.stations ?? []).find((x) => x.key === "heat-press");
       assert(type, `no heat-press station type in ${JSON.stringify(r.body?.stations).slice(0, 160)}`);
-      eq(type.defaultCapacity, null, "heat-press defaultCapacity");
+      eq(type.defaultCapacity, 1, "heat-press defaultCapacity");
     }, { shot: false });
-    let assigned = false;
-    await s.step("assign the 8 to HEAT PRESS 01 in ONE request: 200 (no 409), all in, step Heat Press; one customer email per order", async () => {
+    await s.step('the 8 into HEAT PRESS 01 in ONE request: 409 "HEAT PRESS 01 holds one card. Pick one card to put here.", force too; nothing written', async () => {
+      const before = await dump();
+      let msg = "";
+      for (const force of [false, true]) {
+        const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HEAT-PRESS-01", cardIds: ids(), ...(force ? { force } : {}) });
+        msg = checkHolderFull(r, "LOC-HEAT-PRESS-01", []);
+      }
+      eq(msg, "HEAT PRESS 01 holds one card. Pick one card to put here.", "error");
+      const after = await dump();
+      eq(cardsIn(after.tables, "LOC-HEAT-PRESS-01"), [], "cards in HEAT PRESS 01");
+      eq([after.tables.card_moves.length, after.emails.length], [before.tables.card_moves.length, before.emails.length], "card_moves rows, emails");
+      return msg;
+    }, { shot: false });
+    await s.step("one card per heat press (CD-2549-01 in HEAT PRESS 01 ... CD-2600-02 in HEAT PRESS 08): each in, step Heat Press; each card's customer emailed", async () => {
       const mails0 = (await emails()).length;
-      const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HEAT-PRESS-01", cardIds: ids() });
-      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
-      assigned = true;
-      assert(r.body.results.length === 8 && r.body.results.every((x) => x.ok && x.changed), r.body.results.map((x) => `${x.code}: ${x.message}`).join(" | "));
-      eq(r.body.changed, 8, "changed");
+      for (const code of DESK_CARDS) {
+        const body = await assignOk(ctx, deskPress(code).code, [cardIdOf(t0, code)]);
+        assert(body.results.length === 1 && body.results[0].ok && body.results[0].changed, `${code}: ${body.message}`);
+      }
       const t = await tables();
-      eq(cardsIn(t, "LOC-HEAT-PRESS-01"), sorted(DESK_CARDS), "cards in HEAT PRESS 01");
-      for (const code of DESK_CARDS) eq(latestStage(t, cardIdOf(t, code)), "Heat Press", `${code} step`);
+      for (const code of DESK_CARDS) {
+        eq(cardsIn(t, deskPress(code).code), [code], `cards in ${deskPress(code).name}`);
+        eq(latestStage(t, cardIdOf(t, code)), "Heat Press", `${code} step`);
+      }
       const fresh = (await emails()).slice(mails0);
-      eq([mailsTo(fresh, CUSTOMER_A).length, mailsTo(fresh, CUSTOMER_G).length], [1, 1], "emails to Test Customer A, G");
-      return r.body.message;
-    }, { shot: false });
-    if (!assigned) await s.step("(fallback) assign the 8 with force", () => assignOk(ctx, "LOC-HEAT-PRESS-01", ids(), true), { critical: true, shot: false });
+      eq([mailsTo(fresh, CUSTOMER_A).length, mailsTo(fresh, CUSTOMER_G).length], [6, 2], "emails to Test Customer A, G (one per request)");
+    }, { critical: true, shot: false });
     await s.step("the Desk page with nothing on it says so, and how to get cards there", async () => {
       await goto(page, ROUTES.desk);
       const text = await page.locator("main").first().innerText();
@@ -3251,19 +3410,19 @@ const SCENARIOS = {
       return `${desk.name}: ${how}`;
     }, { critical: true, shot: false });
     let before = null;
-    await s.step(`scan-move the stack: POST move { fromCode: LOC-HEAT-PRESS-01, toCode: ${DESK}, cardIds: the 8 } -> 200, all 8 moved, HEAT PRESS 01 freed, no email sent`, async () => {
+    await s.step(`the 8 onto the desk in one request (a desk takes any number): POST assign { locationCode: ${DESK}, cardIds: the 8 } -> 200, all 8 moved, HEAT PRESS 01..08 freed, no email sent`, async () => {
       before = await dump();
-      const body = await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-01", toCode: DESK, cardIds: ids() });
+      const body = await assignOk(ctx, DESK, ids());
       eq(body.location?.code, DESK, "location.code");
       assert(body.results.length === 8 && body.results.every((r) => r.ok && r.changed), body.results.map((r) => `${r.code}: ok ${r.ok}, changed ${r.changed}, ${r.message}`).join(" | ").slice(0, 300));
       eq(body.changed, 8, "changed");
-      assert(freedCodes(body).includes("LOC-HEAT-PRESS-01"), `freed ${JSON.stringify(freedCodes(body))}`);
+      eq(freedCodes(body), DESK_CARDS.map((c) => deskPress(c).code).sort(), "freed");
       eq(body.emailedOrders ?? [], [], "emailedOrders");
       return body.message;
     }, { critical: true, shot: false });
-    await s.step("HEAT PRESS 01 is empty; the 8 are at the desk (location_id, located_at); steps unchanged (Heat Press), no step events", async () => {
+    await s.step("HEAT PRESS 01..08 are empty; the 8 are at the desk (location_id, located_at); steps unchanged (Heat Press), no step events", async () => {
       const t = await tables();
-      eq(cardsIn(t, "LOC-HEAT-PRESS-01"), [], "cards in HEAT PRESS 01");
+      for (const code of DESK_CARDS) eq(cardsIn(t, deskPress(code).code), [], `cards in ${deskPress(code).name}`);
       eq(cardsIn(t, DESK), sorted(DESK_CARDS), "cards at the desk");
       for (const code of DESK_CARDS) {
         const c = cardByCode(t, code), was = cardByCode(before.tables, code);
@@ -3272,14 +3431,15 @@ const SCENARIOS = {
       }
       eq(stageEventCount(t), stageEventCount(before.tables), "stage_update events");
     }, { shot: false });
-    await s.step("card_moves: one 'move' row per card, HEAT PRESS 01 -> DESK, Heat Press -> Heat Press (with order and bag)", async () => {
+    await s.step("card_moves: one 'assign' row per card, its HEAT PRESS -> DESK, Heat Press -> Heat Press (with order and bag)", async () => {
       const t = await tables();
-      const from = placeOf(t, "LOC-HEAT-PRESS-01").id, to = placeOf(t, DESK).id;
+      const to = placeOf(t, DESK).id;
       for (const code of DESK_CARDS) {
         const c = cardByCode(t, code);
+        const from = placeOf(t, deskPress(code).code).id;
         const rows = movesOf(t, c.id).filter((m) => m.to_location_id === to);
         eq(rows.length, 1, `${code} rows to the desk`);
-        eq([rows[0].action, rows[0].from_location_id, rows[0].stage_before, rows[0].stage_after], ["move", from, "Heat Press", "Heat Press"], `${code} action, from, stage_before, stage_after`);
+        eq([rows[0].action, rows[0].from_location_id, rows[0].stage_before, rows[0].stage_after], ["assign", from, "Heat Press", "Heat Press"], `${code} action, from, stage_before, stage_after`);
         eq([rows[0].order_id, rows[0].bag_id], [c.order_id, c.bag_id], `${code} order_id, bag_id`);
       }
       eq(t.card_moves.length - before.tables.card_moves.length, 8, "new card_moves rows");
@@ -3300,7 +3460,7 @@ const SCENARIOS = {
   // The Desk page: a panel per card with what the order page shows for it (photos, name, notes)
   async "desk-page"({ page, ctx, s, browser, appUrl, mockUrl }) {
     let t = null;
-    await s.step(`setup: the 8 (notes, defects, photos) through HEAT PRESS 01 onto ${DESK}; ${DESK_DECOY} in CLAMP 01`, async () => {
+    await s.step(`setup: the 8 (notes, defects, photos) out of HEAT PRESS 01..08 (one each) onto ${DESK}; ${DESK_DECOY} in CLAMP 01`, async () => {
       t = await deskStack(ctx, mockUrl, { clamp: 1 });
       await assignOk(ctx, "LOC-CLAMP-01", [cardIdOf(t, DESK_DECOY)]);
       t = await tables();
@@ -3354,13 +3514,14 @@ const SCENARIOS = {
       }
       return [...new Set(out)].join(", ");
     }, { shot: false });
-    await s.step("each panel also shows the tier, the step (Heat Press) and where the card came from (HEAT PRESS 01)", async () => {
+    await s.step("each panel also shows the tier, the step (Heat Press) and where the card came from (its heat press, HEAT PRESS 01..08)", async () => {
       const problems = [];
       for (const x of info()) {
         const txt = await panelText(page, x.code);
+        const from = deskPress(x.code).name;
         if (!tierShown(txt, x.tierName)) problems.push(`${x.code}: no tier ${x.tierName}`);
-        if (!/heat press/i.test(txt.replace(/heat press 01/gi, ""))) problems.push(`${x.code}: no step Heat Press`);
-        if (!nameRe("HEAT PRESS 01", "i").test(txt)) problems.push(`${x.code}: doesn't say it came from HEAT PRESS 01`);
+        if (!/heat press/i.test(txt.replace(new RegExp(esc(from), "gi"), ""))) problems.push(`${x.code}: no step Heat Press`);
+        if (!nameRe(from, "i").test(txt)) problems.push(`${x.code}: doesn't say it came from ${from}`);
       }
       assert(!problems.length, problems.slice(0, 4).join(" | "));
     }, { shot: false });
@@ -3496,45 +3657,94 @@ const SCENARIOS = {
       return ["put", "done", "out"].map((k) => msgs[k]).join(" | ").slice(0, 200);
     });
 
-    let multi = false;
-    await s.step('tick CD-2600-01 and CD-2600-02, "Put selected in…", type "humidor 1": both in HUMIDOR 01 (no 409), step back to Humidor, no email', async () => {
-      const n = (await emails()).length;
+    // One card per holder (owner, Nov 26 2026): two picked cards can't go in one holder; one at a time can
+    /** Type a holder into the open picker + Enter; the save's answer (a refusal is expected: 409). */
+    const refusedPick = async (box, typed) => {
+      const answered = page.waitForResponse((r) => /\/api\/admin\/track\/assign$/.test(new URL(r.url()).pathname) && r.request().method() === "POST", { timeout: 60_000 });
+      await box.fill(typed);
+      await box.press("Enter");
+      return answered;
+    };
+    await s.step('tick CD-2600-01 and CD-2600-02, "Put selected in…": the picker says each holder takes one card and lists no holder; typed "humidor 1" is refused ("HUMIDOR 01 holds one card. Pick one card to put here."); nothing moves', async () => {
       for (const code of ["CD-2600-01", "CD-2600-02"]) await tickPanel(UI.deskPanel(page, code, DESK_ALL));
       await UI.deskPutSelected(page).click();
       const box = await holderBox(page, null);
-      await holderChoices(page, page.locator("main").first());
+      assert(box, "no box to type the holder in");
+      const dlg = page.getByRole("dialog").first();
+      await until(async () => /Each holder takes one card: put these 2 cards in one at a time, or on another desk\./.test(await dlg.innerText().catch(() => "")), 15_000);
+      const listed = await pickerChoices(page, dlg);
+      const holders = (listed ?? []).filter((x) => /\b(CLAMP|HUMIDOR|HEAT PRESS)\b/i.test(x));
+      assert(!holders.length, `holders offered for 2 cards: ${holders.join(" | ")}`);
+      eq((await refusedPick(box, "humidor 1")).status(), 409, "the save's answer");
+      const said = await until(async () => { const x = await dlg.innerText().catch(() => ""); return /HUMIDOR 01 holds one card\. Pick one card to put here\./.test(x) ? x : null; }, 10_000);
+      assert(said, `the picker doesn't show the refusal: "${(await dlg.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}"`);
+      eq(cardsIn(await tables(), "LOC-HUMIDOR-01"), [], "cards in HUMIDOR 01");
+      await page.keyboard.press("Escape");
+      await dlg.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+      return "HUMIDOR 01 holds one card. Pick one card to put here.";
+    });
+    let single = false;
+    await s.step('CD-2600-01 alone: "Put in holder", type "humidor 1": in HUMIDOR 01, step back to Humidor (any order), no email', async () => {
+      const n = (await emails()).length;
+      const panel = UI.deskPanel(page, "CD-2600-01", DESK_ALL);
+      await UI.deskPutIn(panel).click();
+      const box = await holderBox(page, panel);
       const { how } = await pickHolder(page, box, "humidor 1", "HUMIDOR 01");
-      multi = true;
-      await until(async () => cardsIn(await tables(), "LOC-HUMIDOR-01").length >= 2, 10_000);
+      single = true;
+      await until(async () => cardsIn(await tables(), "LOC-HUMIDOR-01").length >= 1, 10_000);
       const t2 = await tables();
-      eq(cardsIn(t2, "LOC-HUMIDOR-01"), ["CD-2600-01", "CD-2600-02"], "cards in HUMIDOR 01");
-      for (const code of ["CD-2600-01", "CD-2600-02"]) eq(latestStage(t2, id(code)), "Humidor", `${code} step (back to Humidor, any order)`);
+      eq(cardsIn(t2, "LOC-HUMIDOR-01"), ["CD-2600-01"], "cards in HUMIDOR 01");
+      eq(latestStage(t2, id("CD-2600-01")), "Humidor", "CD-2600-01 step (back to Humidor, any order)");
       eq(mailsTo((await emails()).slice(n), CUSTOMER_G).length, 0, "emails to Test Customer G");
       msgs.multi = await messageSeen(page, nameRe("HUMIDOR 01", "i"));
       assert(box, `no box to type the holder in (${how})`);
       return how;
     });
-    if (!multi || cardsIn(await tables(), "LOC-HUMIDOR-01").length < 2) {
-      await s.step("(fallback) CD-2600-01 and -02 into HUMIDOR 01 through the API", () => assignOk(ctx, "LOC-HUMIDOR-01", ["CD-2600-01", "CD-2600-02"].map(id)), { shot: false });
+    if (!single || !cardsIn(await tables(), "LOC-HUMIDOR-01").length) {
+      await s.step("(fallback) CD-2600-01 into HUMIDOR 01 through the API", () => assignOk(ctx, "LOC-HUMIDOR-01", [id("CD-2600-01")]), { shot: false });
     }
-    const three = ["CD-2549-04", "CD-2549-07", "CD-2549-08"];
-    await s.step("the page shows the 3 left, with a message naming HUMIDOR 01", async () => {
-      eq(await waitPanels(page, three), sorted(three), "cards with a panel");
+    await s.step('CD-2600-02: "Put in holder": HUMIDOR 01 is listed as full, greyed with "Has CD-2600-01" (not a choice); typed "humidor 1" is refused with what\'s in it; nothing moves', async () => {
+      const panel = UI.deskPanel(page, "CD-2600-02", DESK_ALL);
+      await UI.deskPutIn(panel).click();
+      const box = await holderBox(page, panel);
+      const dlg = page.getByRole("dialog").first();
+      const choices2 = await holderChoices(page, dlg);
+      assert(!(choices2 ?? []).some((c) => nameRe("HUMIDOR 01", "i").test(c)), `HUMIDOR 01 is offered: ${(choices2 ?? []).join(" | ").slice(0, 200)}`);
+      const full = dlg.getByText("Has CD-2600-01", { exact: true });
+      if (!(await full.isVisible().catch(() => false))) await dlg.getByText(/^Full \(\d+\)$/).first().click().catch(() => {});
+      await full.waitFor({ state: "visible", timeout: 5_000 });
+      eq((await refusedPick(box, "humidor 1")).status(), 409, "the save's answer");
+      const said = await until(async () => { const x = (await dlg.innerText().catch(() => "")).replace(/\s+/g, " "); return /HUMIDOR 01 already has a card \(CD-2600-01 · [^)]+\)\. Take it out first, or pick another holder\./.test(x) ? x : null; }, 10_000);
+      assert(said, `the picker doesn't show the refusal: "${(await dlg.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}"`);
+      eq(cardsIn(await tables(), "LOC-HUMIDOR-01"), ["CD-2600-01"], "cards in HUMIDOR 01");
+      await page.keyboard.press("Escape");
+      await dlg.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+    });
+    const four = ["CD-2549-04", "CD-2549-07", "CD-2549-08", "CD-2600-02"];
+    await s.step("the page shows the 4 left, with a message naming HUMIDOR 01", async () => {
+      eq(await waitPanels(page, four), sorted(four), "cards with a panel");
       assert(msgs.multi, "no message naming HUMIDOR 01");
       return msgs.multi;
     });
-    await s.step("reloaded, the desk lists exactly those 3; 390 px no sideways scroll (screenshot)", async () => {
+    await s.step("reloaded, the desk lists exactly those 4; 390 px no sideways scroll (screenshot)", async () => {
       await goto(page, ROUTES.desk);
-      eq(await waitPanels(page, three), sorted(three), "cards with a panel");
-      eq(cardsIn(await tables(), DESK), sorted(three), `cards at ${DESK} (database)`);
+      eq(await waitPanels(page, four), sorted(four), "cards with a panel");
+      eq(cardsIn(await tables(), DESK), sorted(four), `cards at ${DESK} (database)`);
       const w = await phoneShot(browser, appUrl, ROUTES.desk, "desk-actions-after");
       assert(!w, w);
     });
   },
 
-  // The Scan page (handheld scanner, 390 px): HEAT PRESS 01 -> Move -> the desk; "desk" shows the desk
+  // The Scan page (handheld scanner, 390 px): "desk" shows the desk's cards; one of them picked there and moved by a double scan
   async "desk-scan"({ ctx, s, browser, appUrl, mockUrl }) {
-    await s.step(`setup: the 8 (received) in HEAT PRESS 01; ${DESK} exists`, () => deskStack(ctx, mockUrl, {}, { toDesk: false }), { critical: true, shot: false });
+    // (the stack's Move on the Scan page is gone: the plain page moves one card by scanning a spot twice, scan-plain-*)
+    await s.step(`setup: the 8 (received) on ${DESK} (API); HEAT PRESS 01 empty`, async () => {
+      const t = await deskReceive(ctx, mockUrl);
+      await bulkSlots(ctx, "heat-press", 1);
+      await ensureDesk(ctx);
+      await assignOk(ctx, DESK, DESK_CARDS.map((c) => cardIdOf(t, c)));
+      eq(cardsIn(await tables(), DESK), sorted(DESK_CARDS), "cards on the desk");
+    }, { critical: true, shot: false });
     await s.step("/q/LOC-DESK, /Q/LOC-DESK and /q/loc-desk -> /admin/scan?loc=LOC-DESK", async () => {
       for (const url of [ROUTES.qr(DESK), ROUTES.qrUpper(DESK), ROUTES.qr(DESK.toLowerCase())]) {
         let r = await api(ctx, "GET", url);
@@ -3567,52 +3777,9 @@ const SCENARIOS = {
       return `${href.pathname}${href.search}`;
     };
     try {
-      await s.step("phone /admin/scan: the scanner reads HEAT PRESS 01's label: its 8 cards, with Move", async () => {
+      await s.step('a fresh Scan page, "Type a code instead", typing "desk" + Enter: the desk\'s 8 cards and "Open desk page"', async () => {
         await goto(p, ROUTES.scan);
-        await Promise.all([
-          p.waitForResponse((r) => r.url().includes("/api/admin/track/resolve"), { timeout: 60_000 }),
-          scanType(p, "HTTPS://THECARDDOC1.COM/Q/LOC-HEAT-PRESS-01"),
-        ]);
-        const text = (await until(async () => { const x = await mainText(); return DESK_CARDS.every((c) => x.includes(c)) ? x : null; }, 15_000)) ?? await mainText();
-        const missing = DESK_CARDS.filter((c) => !text.includes(c));
-        assert(!missing.length, `not shown: ${missing.join(", ")}`);
-        assert(await UI.slotMove(p).count() > 0, "no Move button");
-        await shot("01-heat-press");
-      }, { shot: false });
-      let moved = false;
-      await s.step("Move, then the scanner reads the desk's label: POST move to LOC-DESK; all 8 at the desk, HEAT PRESS 01 empty, steps kept; a desk page link shows", async () => {
-        await UI.slotMove(p).click();
-        const res = p.waitForResponse((r) => r.url().includes(ROUTES.trackMove) && r.request().method() === "POST", { timeout: 60_000 });
-        await scanType(p, "HTTPS://THECARDDOC1.COM/Q/LOC-DESK");
-        const r = await res;
-        assert(r.status() < 300, `move answered ${r.status()}: ${await r.text()}`);
-        moved = true;
-        const sent = JSON.parse(r.request().postData() ?? "{}");
-        eq([sent.fromCode, sent.toCode, (sent.cardIds ?? []).length], ["LOC-HEAT-PRESS-01", DESK, 8], "fromCode, toCode, cards sent");
-        const t = await tables();
-        eq(cardsIn(t, DESK), sorted(DESK_CARDS), "cards at the desk");
-        eq(cardsIn(t, "LOC-HEAT-PRESS-01"), [], "cards in HEAT PRESS 01");
-        for (const code of DESK_CARDS) eq(latestStage(t, cardIdOf(t, code)), "Heat Press", `${code} step`);
-        await UI.openDeskPage(p).waitFor({ timeout: 15_000 });
-        // on the phone the link is on screen as the move lands, not under the Move/Done/Take out bar
-        const onScreen = await until(() => p.getByRole("link", { name: /^open (the )?desk( page)?\b/i }).evaluateAll((els) => els.some((el) => {
-          const r = el.getBoundingClientRect();
-          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-          return r.width > 0 && r.top >= 0 && r.bottom <= window.innerHeight && !!hit && (hit === el || el.contains(hit));
-        })), 10_000);
-        assert(onScreen, 'the "Open desk page" link needs a scroll (off screen, or under the action bar)');
-        await shot("02-moved-to-desk");
-        return (await UI.openDeskPage(p).getAttribute("href")) ?? "";
-      }, { shot: false });
-      if (!moved) {
-        await s.step("(fallback) move the stack to the desk through the API", async () => {
-          const t = await tables();
-          await trackOk(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-01", toCode: DESK, cardIds: DESK_CARDS.map((c) => cardIdOf(t, c)) });
-        }, { critical: true, shot: false });
-      }
-      await s.step('a fresh Scan page, typing "desk" + Enter: the desk\'s 8 cards and "Open desk page"', async () => {
-        await goto(p, ROUTES.scan);
-        await scanType(p, "desk");
+        await typeCode(p, "desk");
         const r = await showsDesk();
         await shot("03-typed-desk");
         return r;
@@ -3636,6 +3803,26 @@ const SCENARIOS = {
         eq(await waitPanels(p, DESK_CARDS), sorted(DESK_CARDS), "cards with a panel");
         await shot("05-desk-page");
       }, { shot: false });
+      await s.step("back on the Scan page: the desk's label, tap CD-2549-01 in its list, HEAT PRESS 01 scanned twice: it moves there (step Heat Press), 7 left on the desk", async () => {
+        await goto(p, ROUTES.scan);
+        const scan = scannerOn(p);
+        await scan(DESK);
+        await showsDesk();
+        await UI.plainCardTap(p, "CD-2549-01").click();
+        await p.getByText(UI.plainPicked("CD-2549-01")).first().waitFor({ timeout: 15_000 });
+        await scan("LOC-HEAT-PRESS-01");
+        await p.getByText(UI.plainAgain("HEAT PRESS 01", "CD-2549-01")).first().waitFor({ timeout: 15_000 });
+        const moved = p.waitForResponse((r) => /\/api\/admin\/track\/(move|assign)$/.test(new URL(r.url()).pathname) && r.request().method() === "POST", { timeout: 60_000 });
+        await scan("LOC-HEAT-PRESS-01");
+        const r = await moved;
+        assert(r.status() < 300, `${new URL(r.url()).pathname} answered ${r.status()}: ${await r.text()}`);
+        const t = await tables();
+        eq(cardsIn(t, "LOC-HEAT-PRESS-01"), ["CD-2549-01"], "cards in HEAT PRESS 01");
+        eq(cardsIn(t, DESK).length, 7, "cards left on the desk");
+        eq(latestStage(t, cardIdOf(t, "CD-2549-01")), "Heat Press", "step");
+        await shot("06-desk-to-holder");
+        return `${new URL(r.url()).pathname} ${r.request().postData()?.slice(0, 120)}`;
+      }, { shot: false });
       await s.step("no browser errors on the phone", async () => {
         assert(!phone.errors.length, phone.errors.slice(0, 3).join(" | ").slice(0, 300));
       }, { shot: false });
@@ -3644,14 +3831,15 @@ const SCENARIOS = {
     }
   },
 
-  // Stack holders have no limit by default now; a clamp and a slab crack spot still hold 1
+  // One card per holder (owner, Nov 26 2026: "every single sticker station thingy ... only ... one
+  // card other than my desk"): every slot holds 1, whatever it stores; force can't add a second; a desk
+  // takes any number
   async "desk-capacity"({ ctx, s, mockUrl }) {
-    const ONE = ["clamp", "slab-crack"];
-    await s.step("station types: clamp and slab crack hold 1 card; humidor, humidity press, drying, heat press, book weights, final dry: no limit", async () => {
+    await s.step("station types: every type holds 1 card (clamp, slab crack, humidor, humidity press, drying, heat press, book weights, final dry)", async () => {
       const r = await api(ctx, "GET", ROUTES.trackLocations());
       eq(r.status, 200, "HTTP");
       const got = Object.fromEntries((r.body?.stations ?? []).map((x) => [x.key, x.defaultCapacity]));
-      eq(Object.keys(STATIONS).map((k) => [k, k in got ? got[k] : "(missing)"]), Object.keys(STATIONS).map((k) => [k, ONE.includes(k) ? 1 : null]), "default capacities");
+      eq(Object.keys(STATIONS).map((k) => [k, k in got ? got[k] : "(missing)"]), Object.keys(STATIONS).map((k) => [k, 1]), "default capacities");
     }, { shot: false });
     let t0 = null;
     const id = (code) => cardIdOf(t0, code);
@@ -3662,55 +3850,63 @@ const SCENARIOS = {
       t0 = await tables();
       for (const code of DESK_ALL) cardIdOf(t0, code);
     }, { critical: true, shot: false });
-    await s.step("new slots store their type's default: CLAMP 01, 02 and SLAB CRACK 01 hold 1; HEAT PRESS 01, 02 and HUMIDOR 01 no limit", async () => {
+    await s.step("new slots store 1: CLAMP 01, 02, SLAB CRACK 01, HEAT PRESS 01, 02 and HUMIDOR 01", async () => {
       const codes = ["LOC-CLAMP-01", "LOC-CLAMP-02", "LOC-SLAB-CRACK-01", "LOC-HEAT-PRESS-01", "LOC-HEAT-PRESS-02", "LOC-HUMIDOR-01"];
-      eq(codes.map((c) => placeOf(t0, c)?.capacity ?? null), [1, 1, 1, null, null, null], "capacities");
+      eq(codes.map((c) => placeOf(t0, c)?.capacity ?? null), [1, 1, 1, 1, 1, 1], "capacities");
     }, { shot: false });
-    await s.step("CLAMP 01: CD-2549-01 goes in; CD-2549-02 -> 409 overCapacity (holds 1, has CD-2549-01); nothing written", async () => {
+    await s.step("CLAMP 01: CD-2549-01 goes in; CD-2549-02 -> 409 \"already has a card\" (HolderFull: no Add anyway), force too; nothing written", async () => {
       await assignOk(ctx, "LOC-CLAMP-01", [id("CD-2549-01")]);
       const before = await dump();
-      const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-01", cardIds: [id("CD-2549-02")] });
-      const msg = checkCapacityConflict(r, 1, ["CD-2549-01"]);
+      let msg = "";
+      for (const force of [false, true]) {
+        const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-01", cardIds: [id("CD-2549-02")], ...(force ? { force } : {}) });
+        msg = checkHolderFull(r, "LOC-CLAMP-01", ["CD-2549-01"]);
+      }
       const after = await dump();
       eq(cardsIn(after.tables, "LOC-CLAMP-01"), ["CD-2549-01"], "cards in CLAMP 01");
       eq(after.tables.card_moves.length, before.tables.card_moves.length, "card_moves rows");
       eq(after.emails.length, before.emails.length, "emails");
       return msg;
     }, { shot: false });
-    await s.step("SLAB CRACK 01: CD-2600-01 goes in; CD-2600-02 -> 409 overCapacity", async () => {
+    await s.step("SLAB CRACK 01: CD-2600-01 goes in; CD-2600-02 -> 409 \"already has a card\"", async () => {
       await assignOk(ctx, "LOC-SLAB-CRACK-01", [id("CD-2600-01")]);
       const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-SLAB-CRACK-01", cardIds: [id("CD-2600-02")] });
-      const msg = checkCapacityConflict(r, 1, ["CD-2600-01"]);
+      const msg = checkHolderFull(r, "LOC-SLAB-CRACK-01", ["CD-2600-01"]);
       eq(cardsIn(await tables(), "LOC-SLAB-CRACK-01"), ["CD-2600-01"], "cards in SLAB CRACK 01");
       return msg;
     }, { shot: false });
-    const five = ["CD-2549-02", "CD-2549-03", "CD-2549-04", "CD-2549-07", "CD-2549-08"];
-    await s.step("HEAT PRESS 01: 3 cards in one request, then 2 more: 200 both times (no 409); it holds 5", async () => {
-      for (const batch of [five.slice(0, 3), five.slice(3)]) {
-        const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HEAT-PRESS-01", cardIds: batch.map(id) });
-        eq(r.status, 200, `${batch.join(", ")}: HTTP (${JSON.stringify(r.body).slice(0, 160)})`);
-      }
-      eq(cardsIn(await tables(), "LOC-HEAT-PRESS-01"), sorted(five), "cards in HEAT PRESS 01");
+    await s.step('HEAT PRESS 01: 3 cards in one request -> 409 "HEAT PRESS 01 holds one card. Pick one card to put here."; one card -> 200; it holds 1', async () => {
+      const three = ["CD-2549-02", "CD-2549-03", "CD-2549-04"];
+      const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HEAT-PRESS-01", cardIds: three.map(id) });
+      const msg = checkHolderFull(r, "LOC-HEAT-PRESS-01", []);
+      eq(msg, "HEAT PRESS 01 holds one card. Pick one card to put here.", "error");
+      await assignOk(ctx, "LOC-HEAT-PRESS-01", [id("CD-2549-02")]);
+      eq(cardsIn(await tables(), "LOC-HEAT-PRESS-01"), ["CD-2549-02"], "cards in HEAT PRESS 01");
+      return msg;
     }, { shot: false });
-    await s.step("HUMIDOR 01: CD-2600-01..03 in (one taken from SLAB CRACK 01), then HEAT PRESS 01's 5 moved in: 200 (no 409); it holds 8", async () => {
-      const three = ["CD-2600-01", "CD-2600-02", "CD-2600-03"];
-      const a = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HUMIDOR-01", cardIds: three.map(id) });
-      eq(a.status, 200, `assign: HTTP (${JSON.stringify(a.body).slice(0, 160)})`);
+    await s.step("a slot made before the change with no limit (HUMIDOR 01 set to null in the mock) holds one card all the same: 2 cards -> 409; HEAT PRESS 01's card moved in -> 200; then CLAMP 02's -> 409", async () => {
+      await mockUpdate(mockUrl, "locations", { capacity: null }, "code", "LOC-HUMIDOR-01");
+      const before = await tables();
+      const two = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HUMIDOR-01", cardIds: ["CD-2549-07", "CD-2549-08"].map(id) });
+      checkHolderFull(two, "LOC-HUMIDOR-01", []);
+      eq((await tables()).card_moves.length, before.card_moves.length, "card_moves rows");
       const m = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-HEAT-PRESS-01", toCode: "LOC-HUMIDOR-01" });
       eq(m.status, 200, `move: HTTP (${JSON.stringify(m.body).slice(0, 160)})`);
+      await assignOk(ctx, "LOC-CLAMP-02", [id("CD-2549-03")]);
+      const again = await trackPost(ctx, ROUTES.trackMove, { fromCode: "LOC-CLAMP-02", toCode: "LOC-HUMIDOR-01", force: true });
+      const msg = checkHolderFull(again, "LOC-HUMIDOR-01", ["CD-2549-02"]);
       const t = await tables();
-      eq(cardsIn(t, "LOC-HUMIDOR-01"), sorted([...three, ...five]), "cards in HUMIDOR 01");
-      eq(cardsIn(t, "LOC-HEAT-PRESS-01"), [], "cards in HEAT PRESS 01");
-    }, { shot: false });
-    await s.step("a slot made before the change keeps its stored capacity: HEAT PRESS 02 set to 1 (in the mock), 2 cards -> 409; nothing written", async () => {
-      await mockUpdate(mockUrl, "locations", { capacity: 1 }, "code", "LOC-HEAT-PRESS-02");
-      const before = await tables();
-      const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: "LOC-HEAT-PRESS-02", cardIds: ["CD-2549-07", "CD-2549-08"].map(id) });
-      const msg = checkCapacityConflict(r, 1, []);
-      const t = await tables();
-      eq(cardsIn(t, "LOC-HEAT-PRESS-02"), [], "cards in HEAT PRESS 02");
-      eq(t.card_moves.length, before.card_moves.length, "card_moves rows");
+      eq([cardsIn(t, "LOC-HUMIDOR-01"), cardsIn(t, "LOC-CLAMP-02"), cardsIn(t, "LOC-HEAT-PRESS-01")], [["CD-2549-02"], ["CD-2549-03"], []], "HUMIDOR 01, CLAMP 02, HEAT PRESS 01");
+      const l = await resolveVia(ctx, "LOC-HUMIDOR-01", "location");
+      eq([l.capacity, l.cardCount, l.free], [1, 1, false], "HUMIDOR 01 capacity, cardCount, free (as scanned)");
       return msg;
+    }, { shot: false });
+    await s.step(`a desk takes any number: CD-2549-04, -07, -08 and CD-2600-02, -03 onto ${DESK} in one request: 200`, async () => {
+      await ensureDesk(ctx);
+      const five = ["CD-2549-04", "CD-2549-07", "CD-2549-08", "CD-2600-02", "CD-2600-03"];
+      const body = await assignOk(ctx, DESK, five.map(id));
+      eq(body.changed, 5, "changed");
+      eq(cardsIn(await tables(), DESK), sorted(five), "cards at the desk");
     }, { shot: false });
   },
 
@@ -5213,9 +5409,9 @@ const LABELS_ANY_SCENARIOS = {
       assert(/\b5 cards aren't in a bag yet\b/.test(text), `box: "${text.slice(0, 160)}"`);
       return text.slice(0, 120);
     }, { critical: true });
-    await s.step("tap: 200, newlyBagged 5 (CD-2470-P + CD-2470-G); the late card has no bag and isn't received", async () => {
+    await s.step("tap: it asks about the late card; \"Not yet, just print\": 200, newlyBagged 5 (CD-2470-P + CD-2470-G); the late card has no bag and isn't received", async () => {
       const box = page.getByRole("region", { name: /^print labels$/i }).filter({ hasText: /in a bag yet/ }).first();
-      const r = await tapPrepare(page, UI.prepareLabels(box).first());
+      const r = await laAnswerAddedLater(page, UI.prepareLabels(box).first(), "no", [lateName]);
       eq([r.status, r.body?.newlyBagged], [200, 5], `HTTP, newlyBagged (${JSON.stringify(r.body).slice(0, 200)})`);
       const d = await dump();
       const c = d.tables.cards.find((x) => x.id === late);
@@ -6123,11 +6319,15 @@ const DONE_SCENARIOS = {
   async "done-card-out"({ page, ctx, s, mockUrl }) {
     const OUT = "CD-2549-08";
     let t = null;
-    await s.step(`setup: as bag-open-qr; CLAMP 01..07; ${BO_PLAT.join(", ")} all done (POST done); then ${OUT} (done) put in CLAMP 07 again`, async () => {
+    await s.step(`setup: as bag-open-qr; CLAMP 01..07; ${BO_PLAT.join(", ")} all done (POST done); then ${OUT} (done) recorded in CLAMP 07 again`, async () => {
       t = await bagOpenSetup(ctx, mockUrl);
       await bulkSlots(ctx, "clamp", 7);
       await trackOk(ctx, ROUTES.trackDone, { cardIds: BO_PLAT.map((c) => cardIdOf(t, c)) });
-      await assignOk(ctx, "LOC-CLAMP-07", [cardIdOf(t, OUT)]);
+      // A done card goes in no holder (owner, Nov 28 2026: the assign is refused); one ticked done where its
+      // holder isn't cleared (the old site) is recorded there all the same: written straight in the mock
+      const refused = await assignOk(ctx, "LOC-CLAMP-07", [cardIdOf(t, OUT)]);
+      eq([refused.changed, resultOf(refused, cardIdOf(t, OUT))?.ok], [0, false], `${OUT} (done) into CLAMP 07 refused`);
+      await mockUpdate(mockUrl, "cards", { location_id: placeOf(await tables(), "LOC-CLAMP-07").id, located_at: new Date().toISOString() }, "id", cardIdOf(t, OUT));
       t = await tables();
       eq([cardByCode(t, OUT).completed, cardsIn(t, "LOC-CLAMP-07")], [true, [OUT]], `${OUT} done, in CLAMP 07`);
     }, { critical: true, shot: false });
@@ -6641,11 +6841,12 @@ const DONE_SCENARIOS = {
         const href = new URL(await link.getAttribute("href"), "http://x");
         if (decodeURIComponent(href.pathname).toUpperCase() !== ROUTES.open(DONE_G).toUpperCase()) problems.push(`the link goes to ${href.pathname}`);
       }
-      // The panel leaves with the desk's refresh (router.refresh after the answer): wait for it, don't race it
-      const gone = await until(async () => ((await UI.deskPanel(page, LAST, DONE_CODES).count()) === 0 ? true : null), 15_000);
-      if (!gone) problems.push(`${LAST}'s panel is still there`);
+      // the panel goes when the Desk page's refresh lands (seconds in next dev)
+      const t0 = Date.now();
+      const gone = await until(async () => (await UI.deskPanel(page, LAST, DONE_CODES).count()) === 0, 20_000);
+      if (!gone) problems.push(`${LAST}'s panel is still there after 20 s`);
       assert(!problems.length, `${problems.join(" | ")} (the page says: "${flat(await mainText(page)).slice(0, 300)}")`);
-      return sentence;
+      return `${sentence}; the panel went ${Date.now() - t0} ms after the words showed`;
     });
   },
 
@@ -6727,6 +6928,84 @@ const DONE_SCENARIOS = {
       assert(/\bcompleted\b/i.test(await page.locator("main").first().innerText()), 'the order page doesn\'t say "Completed"');
       return out;
     }, { shot: false });
+  },
+
+  // Owner, Nov 28 2026: "when I mark a card as done it ends up sitting in the in clamps but its done. When a card is
+  // marked as done, mark it as done and remove it from any of the steps". A card in CLAMP 07 at Clamp Work marked
+  // done on the order page: out of the clamp, shown Done in Restoration Stages (no step highlighted, no step
+  // buttons, Start Round 2 kept); no step and no holder for it (409 / refused); un-done, Clamp Work shows again.
+  async "done-clears-step"({ page, ctx, s, mockUrl }) {
+    const CODE = DONE_CODES[0];
+    const NAME = DONE_CARD_NAMES[0];
+    let t = null, id = null;
+    const section = () => page.locator("div").filter({ has: page.getByRole("heading", { name: /^restoration stages$/i }) }).last();
+    // One card's row (RestorationStageUpdater: its name, badge, toggle and the step buttons under them)
+    const row = () => section().locator("div.py-4").filter({ has: page.getByText(NAME, { exact: true }) }).first();
+    const pressed = async () => (await row().locator('button[aria-pressed="true"]').allInnerTexts()).map(flat);
+    const stepButtons = () => row().getByRole("button", { name: /^([\d✓]\s*)?(ready for slab crack|humidor|humidity press|drying|heat press|clamp work|book with weights|final dry)$/i });
+    await s.step(`setup: ${DN} received, in progress; CLAMP 01..07; ${CODE} put in CLAMP 07 (step: Clamp Work)`, async () => {
+      t = await doneOrderSetup(ctx, mockUrl, { status: "in_progress" });
+      id = cardIdOf(t, CODE);
+      await bulkSlots(ctx, "clamp", 7);
+      await assignOk(ctx, "LOC-CLAMP-07", [id]);
+      t = await tables();
+      eq(cardsIn(t, "LOC-CLAMP-07"), [CODE], "cards in CLAMP 07");
+    }, { critical: true, shot: false });
+    await s.step(`the order page's Restoration Stages: "${NAME}" at Clamp Work (pressed)`, async () => {
+      await goto(page, ROUTES.order(DONE_ORDER));
+      await row().waitFor({ timeout: 60_000 });
+      const on = await pressed();
+      assert(on.length === 1 && /clamp work/i.test(on[0]), `pressed: ${JSON.stringify(on)}`);
+      return on[0];
+    });
+    await s.step(`its "Mark Done" (POST cards/<id>/complete): done, out of CLAMP 07 (one 'done' row); the row says Done, no step pressed, no step buttons, "Start Round 2" kept`, async () => {
+      const before = await dump();
+      const res = await clickForApi(page, row().getByRole("button", { name: /^mark done$/i }).first(), `/api/admin/cards/${id}/complete`);
+      assert(res.status() < 300, `complete answered ${res.status()}: ${await res.text()}`);
+      eq((await res.json().catch(() => null))?.completed, true, "completed");
+      const problems = doneInBagProblems(before, await dump(), CODE, "LOC-CLAMP-07");
+      const shown = await until(async () => (await row().getByText(UI.doneNoStep).count()) > 0, 30_000, 300);
+      if (!shown) problems.push(`no "${UI.doneNoStep.source}" line (the row: "${flat(await row().innerText().catch(() => "")).slice(0, 200)}")`);
+      const on = await pressed();
+      if (on.length) problems.push(`still pressed: ${JSON.stringify(on)}`);
+      const steps = await stepButtons().count();
+      if (steps) problems.push(`${steps} step buttons for a done card`);
+      if (!(await row().locator("span", { hasText: /^Done$/ }).count())) problems.push('no "Done" badge');
+      if (!(await row().getByRole("button", { name: /^start round 2$/i }).count())) problems.push('no "Start Round 2"');
+      assert(!problems.length, problems.join(" | "));
+      return flat(await row().innerText()).slice(0, 200);
+    });
+    await s.step(`no step for a done card: POST orders/<id>/stage answers 409 "This card is done, …", no stage event, no email`, async () => {
+      const before = await dump();
+      const r = await api(ctx, "POST", ROUTES.oldStageApi(DONE_ORDER), { stage: "Final Dry", card_id: id });
+      eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 160)})`);
+      assert(UI.doneNoStep.test(r.body?.error ?? ""), `error: ${r.body?.error}`);
+      const after = await dump();
+      eq(newRows(before, after, "order_events").filter((e) => e.event_type === "stage_update").length, 0, "new stage events");
+      eq(mailsTo(after.emails.slice(before.emails.length), DONE_CUSTOMER.email).length, 0, "customer emails");
+      return r.body.error;
+    }, { shot: false });
+    await s.step(`no holder for a done card: assign to CLAMP 07 is refused ("${CODE} is done: it goes back in its bag, …"); CLAMP 07 stays empty`, async () => {
+      const r = await trackOk(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-07", cardIds: [id] });
+      const mine = resultOf(r, id);
+      eq([r.changed, mine?.ok], [0, false], "changed, result ok");
+      assert(UI.doneNoHolder(CODE).test(mine?.message ?? ""), `message: ${mine?.message}`);
+      const t1 = await tables();
+      eq([cardByCode(t1, CODE).location_id ?? null, cardsIn(t1, "LOC-CLAMP-07")], [null, []], "place, CLAMP 07");
+      const slot = await api(ctx, "GET", ROUTES.trackResolve("LOC-CLAMP-07"));
+      eq([slot.status, (slot.body?.location?.cards ?? []).length], [200, 0], "CLAMP 07's cards (resolve)");
+      return mine.message;
+    }, { shot: false });
+    await s.step(`un-done (the toggle again): Clamp Work is pressed again, the step buttons are back; the card stays in its bag`, async () => {
+      await goto(page, ROUTES.order(DONE_ORDER));
+      const res = await clickForApi(page, row().getByRole("button", { name: /^done$/i }).first(), `/api/admin/cards/${id}/complete`);
+      eq((await res.json().catch(() => null))?.completed, false, "completed");
+      const back = await until(async () => { const on = await pressed(); return on.length === 1 && /clamp work/i.test(on[0]) ? on[0] : null; }, 30_000, 300);
+      assert(back, `pressed after un-doing: ${JSON.stringify(await pressed())}`);
+      eq(await stepButtons().count(), 8, "step buttons");
+      eq(cardByCode(await tables(), CODE).location_id ?? null, null, "place");
+      return back;
+    });
   },
 
   // Two Done requests at once: still ONE Completed email (the conditional status change)
@@ -6888,7 +7167,8 @@ const DONE_SCENARIOS = {
       const main = page.locator("main").first();
       const t1 = await tables();
       const idsOf = (code) => [code, ...bagCardCodes(t1, code)];
-      const anyOf = (codes) => new RegExp(codes.map((c) => `${esc(c)}(?![A-Z0-9])`).join("|"));
+      // (textContent runs a Card ID into the next word, "CD-2549-08Test Card…": only a digit or "-" may not follow)
+      const anyOf = (codes) => new RegExp(codes.map((c) => `${esc(c)}(?![0-9-])`).join("|"));
       const problems = [];
       for (const code of bagCodes) {
         const others = bagCodes.filter((c) => c !== code).flatMap(idsOf);
@@ -6900,15 +7180,21 @@ const DONE_SCENARIOS = {
       }
       assert(!problems.length, `${where}: ${problems.join(" | ")} (the page says: "${flat(await mainText(page)).slice(0, 300)}")`);
     };
-    await s.step(`Scan page, type "${BO_CUSTOMER}" + Enter: ${BO_BAG} "Open bags box · ${BO_LETTER}", CD-2549-G "Ready to ship", ${SILVER} "Shelf DUE …"`, async () => {
+    await s.step(`Scan page, Type a code instead, "${BO_CUSTOMER}" + Enter: ${BO_BAG} "Open bags box · ${BO_LETTER}", CD-2549-G "Ready to ship", ${SILVER} "Shelf DUE …"`, async () => {
       await goto(page, ROUTES.scan);
-      await scanType(page, BO_CUSTOMER);
+      await typeCode(page, BO_CUSTOMER);
       await checkPlaces("search by name");
     });
-    await s.step(`Scan page, type "${BO_ORDER}" + Enter (the order): the same places`, async () => {
+    // The plain Scan page (Nov 26): an order lists only the cards still in their bags to work on, so
+    // the done bag's cards are a count and the bags' places are on the search rows (above), not here
+    await s.step(`Scan page, Type a code instead, "${BO_ORDER}" + Enter (the order): only the cards in their bags to do (CD-2549-08, -09, -05, -06), "1 more card is out: DESK", "4 cards are done."`, async () => {
       await goto(page, ROUTES.scan);
-      await scanType(page, BO_ORDER);
-      await checkPlaces("the order");
+      await typeCode(page, BO_ORDER);
+      await plainShows(page, ["CD-2549-08", "CD-2549-09"], [...BO_GOLD, "CD-2549-07"]);
+      for (const c of ["CD-2549-05", "CD-2549-06"]) await UI.plainCardTap(page, c).waitFor({ timeout: 10_000 });
+      const text = flat(await seenText(page));
+      assert(UI.plainOut(1).test(text) && /\bdesk\b/i.test(text), `no "1 more card is out: DESK" ("${text.slice(0, 300)}")`);
+      assert(/\b4 cards are done\./i.test(text), `no "4 cards are done." ("${text.slice(0, 300)}")`);
     });
     await s.step("the search API: each card's bagLocation is its bag's place", async () => {
       const body = await searchVia(ctx, BO_CUSTOMER);
@@ -7003,6 +7289,3044 @@ const DONE_SCENARIOS = {
   },
 };
 Object.assign(SCENARIOS, DONE_SCENARIOS);
+
+// ─── The Scan page (scan-*, owner Nov 26 2026) ──────────────────────────────
+// "remove the camera, make it so you can only use the scanner, and also add the images under each
+// card", and make it clearer when a scanned holder has a card in it. The Eyoyo handheld scanner is
+// paired with the shop's iPhone as a Bluetooth keyboard: it types the label's text, a few ms per key,
+// then Enter, with nothing focused (the page's keyboard wedge, components/intake/scan/scan-input.tsx).
+
+const SCAN_LINK = (code) => `HTTPS://THECARDDOC1.COM/Q/${code}`;
+/** A catalog picture (lib/card-catalog.ts isCatalogImageUrl): the reference photo when a card has none of its own. */
+const SCAN_CATALOG = "https://assets.tcgdex.net/en/base/base1/15/high.webp";
+/** The Scan page's tile sizes (lib/intake/tracking/summaries.ts TILE_WIDTHS): a thumbnail is never wider. */
+const SCAN_TILE_MAX_W = 480;
+const SCAN_FULL_MIN_W = 1280;
+
+/** Records every way a page could ask for the camera: getUserMedia (new and old), a camera permission query. */
+const watchCamera = (c) => c.addInitScript(() => {
+  window.__camera = [];
+  const note = (what) => window.__camera.push(what);
+  const proto = window.MediaDevices && window.MediaDevices.prototype;
+  if (proto && typeof proto.getUserMedia === "function") {
+    const real = proto.getUserMedia;
+    proto.getUserMedia = function (...a) { note("getUserMedia"); return real.apply(this, a); };
+  }
+  for (const k of ["getUserMedia", "webkitGetUserMedia"]) {
+    if (typeof navigator[k] === "function") {
+      const real = navigator[k].bind(navigator);
+      navigator[k] = (...a) => { note(k); return real(...a); };
+    }
+  }
+  if (navigator.permissions && typeof navigator.permissions.query === "function") {
+    const real = navigator.permissions.query.bind(navigator.permissions);
+    navigator.permissions.query = (d) => { if (d && /camera/i.test(String(d.name))) note("permissions.query(camera)"); return real(d); };
+  }
+});
+const cameraCalls = (p) => p.evaluate(() => window.__camera ?? []);
+
+/**
+ * The handheld scanner reading labels on one page: keys about 10 ms apart, then Enter. The page reads
+ * the same label only once within 2 s (a scanner's double read), so a repeat waits that out.
+ */
+function scannerOn(p) {
+  const last = new Map();
+  return async (code, opts = {}) => {
+    const since = Date.now() - (last.get(code) ?? 0);
+    if (since < 2_100) await sleep(2_100 - since);
+    last.set(code, Date.now());
+    await scanType(p, SCAN_LINK(code), { delay: 10, ...opts });
+    last.set(code, Date.now());
+  };
+}
+
+/**
+ * On Netlify (IMAGE_CDN=netlify) a thumbnail is /.netlify/images?url=<original>&w=<px>, which `next
+ * dev` doesn't serve: the browser context answers it with the original (and notes each width asked).
+ */
+async function serveThumbs(c, widths = []) {
+  await c.route(/\/\.netlify\/images\?/, async (route) => {
+    const u = new URL(route.request().url());
+    widths.push(Number(u.searchParams.get("w")));
+    try {
+      const r = await route.fetch({ url: u.searchParams.get("url") });
+      await route.fulfill({ response: r });
+    } catch {
+      await route.abort().catch(() => {});
+    }
+  });
+  return widths;
+}
+
+/** The card catalog's host (the reference photos) isn't reachable from the sandbox: the browser context answers it with a PNG. */
+const serveCatalog = (c) => c.route(/^https:\/\/assets\.tcgdex\.net\//, (route) => route.fulfill({ status: 200, contentType: "image/png", body: placeholderPng([230, 190, 70]) }));
+
+const scanMain = (p) => p.locator("main").first().innerText().then(flat);
+const openDialogs = (p) => p.locator("dialog[open]").count();
+const focusedEl = (p) => p.evaluate(() => {
+  const a = document.activeElement;
+  return !a || a === document.body ? "nothing" : `${a.tagName.toLowerCase()} "${(a.getAttribute("aria-label") ?? a.textContent ?? "").trim().slice(0, 40)}"`;
+});
+/** Wait until the page's <main> names every one of `codes` (a scan's answer shown); returns its text. */
+async function scanShows(p, codes, ms = 30_000) {
+  const text = (await until(async () => { const x = await scanMain(p); return codes.every((c) => x.includes(c)) ? x : null; }, ms)) ?? await scanMain(p);
+  const missing = codes.filter((c) => !text.includes(c));
+  assert(!missing.length, `not shown: ${missing.join(", ")} (the page says: "${text.slice(0, 200)}")`);
+  return text;
+}
+/** "Got it: CD-2549-G" over the top panel (it shows 1.6 s): seen within `ms` of the scan's Enter. */
+async function gotItSeen(p, code, ms = 1_500) {
+  await p.getByText(UI.gotIt(code)).first().waitFor({ state: "visible", timeout: ms });
+}
+/** A card's block in a list (bag, order, search, a holder's stack): the innermost <li>/<article> naming it. */
+// (textContent runs a Card ID into the next word, "CD-2549-01Test Card…", so only a digit or "-" may not follow)
+const scanCardBlock = (p, code) => p.locator("main").first().locator("li, article").filter({ hasText: new RegExp(`${esc(code)}(?![0-9-])`) })
+  .filter({ hasNot: p.locator("main li li, main article article").filter({ hasText: new RegExp(`${esc(code)}(?![0-9-])`) }) }).last();
+
+/** The photos a card must show, from the database: receiving first, then the customer's, else the catalog's. */
+function photosWanted(t, code) {
+  const c = cardByCode(t, code);
+  const own = [...(c.receiving_photo_urls ?? []).map((url) => ({ kind: "receiving", url })), ...(c.photo_urls ?? []).map((url) => ({ kind: "customer", url }))];
+  if (own.length) return own.slice(0, 6);
+  return c.catalog_image_url ? [{ kind: "reference", url: c.catalog_image_url }] : [];
+}
+/** The alt a photo tile carries (card-photos.tsx): "Receiving photo 1 of CD-2549-01 Test Card Gold One". */
+function photoAlts(want, label) {
+  const seen = { receiving: 0, customer: 0, reference: 0 };
+  const noun = { receiving: "Receiving photo", customer: "Customer photo" };
+  return want.slice(0, 3).map((w) => {
+    seen[w.kind] += 1;
+    return w.kind === "reference" ? `Reference photo of ${label} from the card catalog, not the customer's card` : `${noun[w.kind]} ${seen[w.kind]} of ${label}`;
+  });
+}
+/** Is this a resized copy (Netlify's image CDN), not the original? */
+const isThumbPath = (src, original) => {
+  if (!String(src).startsWith("/.netlify/images?")) return false;
+  const u = new URL(src, "http://x");
+  return u.searchParams.get("url") === original && Number(u.searchParams.get("w")) <= SCAN_TILE_MAX_W;
+};
+
+/**
+ * One card's photos on the Scan page, against the database and the API's answer (`apiCard`): the
+ * list "Photos of <Card ID> <name>" under the card's details, tiles in order (receiving, customer;
+ * else the reference photo with its label), each <img> the API's thumbnail (tile), lazy, loaded; or
+ * "No photo yet". Returns a short note.
+ */
+async function checkCardPhotos(p, t, code, apiCard, { block = null, cdn = false, minH = 90, maxH = 200, under = true } = {}) {
+  const want = photosWanted(t, code);
+  const name = cardByCode(t, code).card_name;
+  const label = `${code} ${name}`;
+  const row = block ?? scanCardBlock(p, code);
+  const list = UI.scanCardPhotos(p, code);
+  if (!want.length) {
+    eq(await list.count(), 0, `${code}: photo lists`);
+    const txt = flat(await row.innerText());
+    assert(UI.scanNoPhoto.test(txt), `${code}: no "No photo yet" ("${txt.slice(0, 160)}")`);
+    eq(await row.locator("img").count(), 0, `${code}: images in its block`);
+    return `${code}: no photo yet`;
+  }
+  await list.first().waitFor({ timeout: 15_000 });
+  eq(await list.count(), 1, `${code}: photo lists`);
+  const imgs = list.locator("img");
+  eq(await imgs.count(), Math.min(3, want.length), `${code}: thumbnails`);
+  eq(await imgs.evaluateAll((els) => els.map((e) => e.getAttribute("alt"))), photoAlts(want, label), `${code}: photos in order (alt)`);
+  // Under the card's details: below its Card ID and its name
+  const listBox = await list.boundingBox();
+  const above = [];
+  for (const loc of [row.getByText(code, { exact: true }).first(), row.getByText(name).first()]) {
+    const b = await loc.boundingBox().catch(() => null);
+    if (b) above.push(b.y + b.height);
+  }
+  assert(above.length === 2, `${code}: its Card ID or name isn't in its block`);
+  // (in a list each card's photos sit under its row; the picked card's view puts its large photos first)
+  if (under) assert(listBox && listBox.y >= Math.max(...above) - 1, `${code}: the photos (top ${listBox?.y}) are not under its details (bottom ${Math.max(...above)})`);
+  assert(listBox.height >= minH && listBox.height <= maxH, `${code}: thumbnails ${Math.round(listBox.height)} px tall (want ${minH}-${maxH})`);
+  const apiPhotos = apiCard?.photos ?? [];
+  eq(apiPhotos.map((x) => [x.kind, x.url]), want.map((w) => [w.kind, w.url]), `${code}: the API's photos`);
+  const n = await imgs.count();
+  for (let i = 0; i < n; i++) {
+    const img = imgs.nth(i);
+    const [src, srcset, loading] = await img.evaluate((el) => [el.getAttribute("src"), el.getAttribute("srcset"), el.getAttribute("loading")]);
+    const tile = apiPhotos[i].tile;
+    eq(src, tile.src, `${code} photo ${i + 1}: src is the API's thumbnail (tile)`);
+    eq(srcset ?? null, tile.srcSet ?? null, `${code} photo ${i + 1}: srcset`);
+    eq(loading, "lazy", `${code} photo ${i + 1}: loading`);
+    if (want[i].kind === "reference") {
+      // the catalog's host isn't reachable from the sandbox: serveCatalog() answers it in the browser
+      eq(src, SCAN_CATALOG.replace("/high.webp", "/low.webp"), `${code}: the reference thumbnail (the catalog's small picture)`);
+    }
+    if (cdn) {
+      assert(isThumbPath(src, want[i].url), `${code} photo ${i + 1}: not a resized copy of ${want[i].url}: ${src}`);
+      for (const part of String(srcset ?? "").split(",").map((x) => x.trim()).filter(Boolean)) {
+        const [u, w] = part.split(/\s+/);
+        assert(isThumbPath(u, want[i].url) && parseInt(w, 10) <= SCAN_TILE_MAX_W, `${code} photo ${i + 1}: srcset entry "${part}"`);
+      }
+    }
+    await img.scrollIntoViewIfNeeded();
+    const ok = await until(() => img.evaluate((el) => el.complete && el.naturalWidth > 0), 15_000);
+    assert(ok, `${code} photo ${i + 1} did not load (${src})`);
+  }
+  if (want[0].kind === "reference") {
+    const txt = flat(await row.innerText());
+    assert(UI.scanReference.test(txt), `${code}: the catalog picture isn't labelled "Reference photo" ("${txt.slice(0, 160)}")`);
+    assert(/not the customer.s card/i.test(txt), `${code}: no "Not the customer's card"`);
+  }
+  return `${code}: ${want.map((w) => ({ receiving: "receiving", customer: "customer", reference: "reference" })[w.kind]).join(" + ")}${want.length > 3 ? ` (3 shown, +${want.length - 3})` : ""}`;
+}
+
+/** A tap on a card's first photo: the full-screen viewer (90%+ of the screen), the API's full-size image, loaded; Close closes it. */
+async function checkViewer(p, code, apiCard, { shot } = {}) {
+  const tile = UI.scanCardPhotos(p, code).first().getByRole("button").first();
+  await tile.scrollIntoViewIfNeeded();
+  await tile.click();
+  const viewer = UI.photoViewer(p);
+  await viewer.waitFor({ timeout: 15_000 });
+  const box = await viewer.boundingBox();
+  const vp = p.viewportSize();
+  const cover = box ? (100 * box.width * box.height) / (vp.width * vp.height) : 0;
+  assert(cover >= 90, `the viewer covers ${Math.round(cover)}% of the screen`);
+  const img = viewer.locator("img").first();
+  eq(await img.getAttribute("src"), apiCard.photos[0].full.src, "the viewer's image is the API's full-size one");
+  assert(await until(() => img.evaluate((el) => el.complete && el.naturalWidth > 0), 15_000), "the full-screen photo did not load");
+  const text = flat(await viewer.innerText());
+  const kind = { receiving: /receiving photo/i, customer: /customer photo/i, reference: /reference photo/i }[apiCard.photos[0].kind];
+  assert(kind.test(text), `viewer title: "${text.slice(0, 120)}"`);
+  if (apiCard.photos.length > 1) assert(new RegExp(`\\b1 of ${apiCard.photos.length}\\b`).test(text), `viewer counter: "${text.slice(0, 120)}"`);
+  if (shot) await p.screenshot({ path: path.join(OUT, shot) }).catch(() => {});
+  await UI.viewerClose(viewer).click();
+  await until(async () => (await openDialogs(p)) === 0, 5_000);
+  eq(await openDialogs(p), 0, "open dialogs after Close");
+  return `${Math.round(cover)}% of the screen; focus after Close: ${await focusedEl(p)}`;
+}
+
+const SCAN_SCENARIOS = {
+  // The scanner only: no camera anywhere; the Eyoyo's keystrokes + Enter, with nothing focused, open
+  // what was scanned, right after the page loads, after a result, and after a photo (a modal) closes.
+  async "scan-scanner-only"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    const G = "CD-2549-G";
+    const P = "CD-2549-P";
+    const G_CARDS = BO_GOLD;
+    const P_CARDS = ["CD-2549-07", "CD-2549-08"];
+    await s.step("setup: CD-2549 Gold 01-04 (bag CD-2549-G) + Platinum 07-08 (CD-2549-P) and CD-2600-01..03 received, receiving photos", async () => {
+      await deskReceive(ctx, mockUrl);
+    }, { critical: true, shot: false });
+
+    const runAt = async (label, p, errors) => {
+      const scan = scannerOn(p);
+      const shot = (name) => p.screenshot({ path: path.join(OUT, `scan-scanner-only-${label}-${name}.png`), fullPage: true }).catch(() => {});
+      await s.step(`${label}: /admin/scan: the "Ready to scan" panel and its line; no camera (no video, canvas, camera word or button, no capture input); the code box closed; nothing focused; no sideways scroll`, async () => {
+        await goto(p, ROUTES.scan);
+        await UI.scanReady(p).waitFor({ timeout: 60_000 });
+        const panelText = flat(await UI.scanReady(p).innerText());
+        assert(UI.readyToScan.test(panelText), `the panel says "${panelText.slice(0, 160)}"`);
+        assert(panelText.includes(UI.readyToScanSub), `no "${UI.readyToScanSub}" in the panel ("${panelText.slice(0, 160)}")`);
+        const text = await scanMain(p);
+        assert(!/camera/i.test(text), `the page mentions a camera: "${text.slice(0, 200)}"`);
+        eq(await p.locator("video, canvas").count(), 0, "video/canvas elements");
+        eq(await p.locator("input[type=file][capture], input[accept^='image'][capture]").count(), 0, "camera capture inputs");
+        eq(await p.getByRole("button", { name: /camera|torch|flash ?light|start scanning/i }).count(), 0, "camera buttons");
+        eq(await UI.scanInput(p).count(), 0, "code boxes before Type a code instead");
+        await UI.typeCodeLink(p).waitFor({ timeout: 15_000 });
+        eq(await focusedEl(p), "nothing", "focused on load");
+        const w = await sidewaysScroll(p);
+        assert(w <= 1, `scrolls sideways by ${w}px`);
+        await shot("01-ready");
+      }, { critical: true, shot: false });
+
+      await s.step(`${label}: right after a fresh load, the scanner (keys 10 ms apart + Enter, nothing focused) reads ${G}'s label: "Got it: ${G}" flashes, its 4 cards show, no navigation`, async () => {
+        await goto(p, ROUTES.scan);
+        const looked = p.waitForResponse((r) => r.url().includes("/api/admin/track/resolve"), { timeout: 120_000 });
+        const t0 = Date.now();
+        await scan(G);
+        await gotItSeen(p, G);
+        const flashMs = Date.now() - t0;
+        await looked;
+        await scanShows(p, G_CARDS);
+        eq(new URL(p.url()).pathname, ROUTES.scan, "still on the Scan page");
+        await shot("02-bag");
+        return `"Got it" ${flashMs} ms after the first key`;
+      }, { critical: true, shot: false });
+
+      await s.step(`${label}: after that result, the scanner reads ${P}: "Got it: ${P}", its cards replace ${G}'s`, async () => {
+        await scan(P);
+        await gotItSeen(p, P);
+        const text = await scanShows(p, P_CARDS);
+        assert(!G_CARDS.some((c) => text.includes(c)), `${G}'s cards still shown: "${text.slice(0, 200)}"`);
+      }, { shot: false });
+
+      await s.step(`${label}: a photo opened full screen and closed with Close (focus back on the photo): the next scan (${G}) opens, and its Enter doesn't reopen the photo`, async () => {
+        const tile = UI.scanCardPhotos(p, "CD-2549-07").first().getByRole("button").first();
+        await tile.click();
+        await UI.photoViewer(p).waitFor({ timeout: 15_000 });
+        await UI.viewerClose(UI.photoViewer(p)).click();
+        await until(async () => (await openDialogs(p)) === 0, 5_000);
+        const f = await focusedEl(p);
+        await scan(G, { blur: false });
+        await gotItSeen(p, G);
+        await scanShows(p, G_CARDS);
+        await sleep(400);
+        eq(await openDialogs(p), 0, "a photo reopened by the scan's Enter");
+        return `focus before the scan: ${f}`;
+      }, { shot: false });
+
+      await s.step(`${label}: the same after Esc closes the photo: the scanner reads ${P}`, async () => {
+        const tile = UI.scanCardPhotos(p, "CD-2549-02").first().getByRole("button").first();
+        await tile.click();
+        await UI.photoViewer(p).waitFor({ timeout: 15_000 });
+        await p.keyboard.press("Escape");
+        await until(async () => (await openDialogs(p)) === 0, 5_000);
+        eq(await openDialogs(p), 0, "open dialogs after Esc");
+        await scan(P, { blur: false });
+        await gotItSeen(p, P);
+        await scanShows(p, P_CARDS);
+        await sleep(400);
+        eq(await openDialogs(p), 0, "a photo reopened by the scan's Enter");
+      }, { shot: false });
+
+      await s.step(`${label}: with a card's own button (CD-2549-07's "Pick …") focused, the scanner reads ${G}: it opens, the button isn't pressed`, async () => {
+        const btn = UI.plainCardTap(p, "CD-2549-07");
+        await btn.focus();
+        assert((await focusedEl(p)).startsWith("button"), "a button has focus");
+        await scan(G, { blur: false });
+        await scanShows(p, G_CARDS);
+        await sleep(500);
+        const panel = flat(await UI.scanReady(p).innerText().catch(() => ""));
+        assert(!UI.plainPicked("CD-2549-07").test(panel), `the scan pressed "Pick CD-2549-07" (the top panel: "${panel.slice(0, 120)}")`);
+      }, { shot: false });
+
+      await s.step(`${label}: a scan while a photo is open full screen closes it and shows ${P}`, async () => {
+        const tile = UI.scanCardPhotos(p, "CD-2549-01").first().getByRole("button").first();
+        await tile.click();
+        await UI.photoViewer(p).waitFor({ timeout: 15_000 });
+        await scan(P, { blur: false });
+        await until(async () => (await openDialogs(p)) === 0, 10_000);
+        eq(await openDialogs(p), 0, "open dialogs after the scan");
+        await scanShows(p, P_CARDS);
+      }, { shot: false });
+
+      await s.step(`${label}: "Type a code instead" reveals the code box (focused); CD-2549-02 + Enter shows that card; the scanner typing into the box works too; Esc closes it`, async () => {
+        eq(await UI.scanInput(p).count(), 0, "a code box before the tap");
+        await UI.typeCodeLink(p).click();
+        const box = UI.scanInput(p);
+        await box.waitFor({ timeout: 15_000 });
+        assert(await box.evaluate((el) => el === document.activeElement), "the code box has no focus");
+        await box.fill("CD-2549-02");
+        await box.press("Enter");
+        await p.getByText("Test Card Gold Two").first().waitFor({ timeout: 30_000 });
+        await shot("03-typed");
+        // A scanner typing into the open box (on a computer it keeps the focus; on a phone it lets go)
+        await box.focus();
+        await scan(G, { blur: false });
+        await scanShows(p, G_CARDS);
+        if (!(await box.isVisible().catch(() => false))) return "the box closed after the scan";
+        await box.focus();
+        await p.keyboard.press("Escape");
+        await until(async () => (await UI.scanInput(p).count()) === 0, 5_000);
+        eq(await UI.scanInput(p).count(), 0, "code boxes after Esc");
+        await UI.typeCodeLink(p).waitFor({ timeout: 5_000 });
+        return "Esc closed it";
+      }, { shot: false });
+
+      await s.step(`${label}: no camera asked for (no getUserMedia, no camera permission query), no sideways scroll, no browser errors`, async () => {
+        eq(await cameraCalls(p), [], "camera calls");
+        const w = await sidewaysScroll(p);
+        assert(w <= 1, `scrolls sideways by ${w}px`);
+        if (errors) assert(!errors.length, errors.slice(0, 3).join(" | ").slice(0, 300));
+      }, { shot: false });
+    };
+
+    const phone = await phoneContext(browser, appUrl);
+    try {
+      await watchCamera(phone.ctx);
+      await runAt("390", phone.page, phone.errors);
+    } finally {
+      await phone.ctx.close();
+    }
+    // 1440: the runner's desktop page (its browser errors are checked by the runner)
+    await watchCamera(ctx);
+    await runAt("1440", page, null);
+  },
+
+  // Photos under each card: receiving first, then the customer's, else "Reference photo"; the API's
+  // thumbnails (not the originals); a tap opens the full-size photo full screen; "No photo yet".
+  // When the server serves Netlify thumbnails (NETLIFY=true at build: next.config.ts IMAGE_CDN) every tile must be
+  // a /.netlify/images?url=…&w=<=480 copy; the harness drops NETLIFY, so there it checks the <img> takes `tile`.
+  async "scan-card-photos"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    const G = "CD-2549-G";
+    // CD-2549-01: its receiving photo + the seed's 2 customer photos; -02: a customer photo only;
+    // -03: only a catalog picture (the reference photo); -04: nothing
+    let t = null;
+    let api0 = null;
+    let cdn = false;
+    await s.step("setup: CD-2549 and CD-2600 received with receiving photos; CD-2549-02 a customer photo only, -03 only a catalog picture, -04 no photo", async () => {
+      t = await deskReceive(ctx, mockUrl);
+      const customer = cardByCode(t, "CD-2549-07").photo_urls?.[0];
+      assert(customer, "the seed's CD-2549-07 customer photo");
+      await mockUpdate(mockUrl, "cards", { receiving_photo_urls: [], photo_urls: [customer] }, "card_code", "CD-2549-02");
+      await mockUpdate(mockUrl, "cards", { receiving_photo_urls: [], photo_urls: [], catalog_image_url: SCAN_CATALOG }, "card_code", "CD-2549-03");
+      await mockUpdate(mockUrl, "cards", { receiving_photo_urls: [], photo_urls: [], catalog_image_url: null }, "card_code", "CD-2549-04");
+      t = await tables();
+      eq(photosWanted(t, "CD-2549-01").map((w) => w.kind), ["receiving", "customer", "customer"], "CD-2549-01 in the database");
+    }, { critical: true, shot: false });
+    await s.step(`resolve ${G}: each card's photos (receiving, then customer; the catalog's only without them), a thumbnail (tile) and a full-size image each`, async () => {
+      const r = await api(ctx, "GET", ROUTES.trackResolve(G));
+      eq(r.status, 200, "HTTP");
+      const cards = r.body?.bag?.cards ?? [];
+      eq(cards.map((c) => c.code), BO_GOLD, "cards");
+      for (const c of cards) {
+        eq((c.photos ?? []).map((x) => [x.kind, x.url]), photosWanted(t, c.code).map((w) => [w.kind, w.url]), `${c.code} photos`);
+        for (const x of c.photos ?? []) assert(x.tile?.src && x.full?.src, `${c.code}: a photo without tile/full`);
+      }
+      api0 = Object.fromEntries(cards.map((c) => [c.code, c]));
+      const own = api0["CD-2549-01"].photos[0];
+      cdn = String(own.tile.src).startsWith("/.netlify/images?");
+      if (cdn) {
+        for (const c of cards) for (const x of c.photos ?? []) {
+          if (x.kind === "reference") continue;
+          assert(isThumbPath(x.tile.src, x.url), `${c.code}: tile ${x.tile.src} is not a resized copy (w <= ${SCAN_TILE_MAX_W})`);
+          const fw = Number(new URL(x.full.src, "http://x").searchParams.get("w"));
+          assert(fw >= SCAN_FULL_MIN_W, `${c.code}: the full-size image is ${fw} px wide`);
+        }
+        return `IMAGE_CDN=netlify: tiles ${own.tile.src.slice(0, 60)}… (srcset ${own.tile.srcSet})`;
+      }
+      eq(own.tile.src, own.url, "off Netlify the tile is the original");
+      return "CDN off in this harness (next.config.ts sets IMAGE_CDN from NETLIFY, which start.mjs removes): tile = original; the <img> must still take the tile, never full";
+    }, { critical: true, shot: false });
+
+    const runAt = async (label, p, c, errors) => {
+      const scan = scannerOn(p);
+      const widths = cdn ? await serveThumbs(c) : [];
+      await serveCatalog(c);
+      const shot = (name) => p.screenshot({ path: path.join(OUT, `scan-card-photos-${label}-${name}.png`), fullPage: true }).catch(() => {});
+      await s.step(`${label}: scan ${G}: each card's photos under its details, in order, the API's thumbnails (lazy, loaded); -03 "Reference photo" / "Not the customer's card"; -04 "No photo yet"`, async () => {
+        await goto(p, ROUTES.scan);
+        await scan(G);
+        await scanShows(p, BO_GOLD);
+        const notes = [];
+        for (const code of BO_GOLD) notes.push(await checkCardPhotos(p, t, code, api0[code], { cdn }));
+        await p.evaluate(() => window.scrollTo(0, 0));
+        await shot("01-bag");
+        return notes.join(", ");
+      }, { shot: false });
+      await s.step(`${label}: thumbnails, not originals: every photo <img> under a card is a tile${cdn ? ` (/.netlify/images, w <= ${SCAN_TILE_MAX_W})` : ""}, never the full-size image`, async () => {
+        const srcs = await p.locator("main").first().getByRole("list", { name: /^photos of /i }).locator("img").evaluateAll((els) => els.map((e) => e.getAttribute("src")));
+        assert(srcs.length >= 4, `only ${srcs.length} photo tiles`);
+        const fulls = new Set(Object.values(api0).flatMap((x) => (x.photos ?? []).filter((ph) => ph.full.src !== ph.tile.src).map((ph) => ph.full.src)));
+        const bad = srcs.filter((x) => fulls.has(x));
+        assert(!bad.length, `full-size images used as thumbnails: ${bad.slice(0, 2).join(", ")}`);
+        if (cdn) {
+          const asked = [...new Set(widths)].sort((a, b) => a - b);
+          assert(asked.length && asked.every((w) => w <= SCAN_TILE_MAX_W), `widths asked of the image CDN: ${asked.join(", ")}`);
+          return `${srcs.length} tiles; CDN widths asked: ${asked.join(", ")}`;
+        }
+        return `${srcs.length} tiles (CDN off: tile = original here)`;
+      }, { shot: false });
+      await s.step(`${label}: a tap on CD-2549-01's first photo opens it full screen (the full-size image), Close closes it`, async () => {
+        return checkViewer(p, "CD-2549-01", api0["CD-2549-01"], { shot: `scan-card-photos-${label}-02-viewer.png` });
+      }, { shot: false });
+      await s.step(`${label}: the order's label (CD-2549): every received card with its photos or "No photo yet"; the not-received ones "No photo yet"`, async () => {
+        await scan(ORDER_NUMBERS.mailOrder);
+        await scanShows(p, [...BO_GOLD, "CD-2549-07", "CD-2549-08"]);
+        const r = await api(ctx, "GET", ROUTES.trackResolve(ORDER_NUMBERS.mailOrder));
+        const all = [...(r.body?.order?.bags ?? []).flatMap((b) => b.cards), ...(r.body?.order?.looseCards ?? [])];
+        const notes = [];
+        for (const code of [...BO_GOLD, "CD-2549-07", "CD-2549-08"]) notes.push(await checkCardPhotos(p, t, code, all.find((x) => x.code === code), { cdn }));
+        await p.evaluate(() => window.scrollTo(0, 0));
+        await shot("03-order");
+        return notes.join(", ");
+      }, { shot: false });
+      await s.step(`${label}: a typed Card ID (CD-2549-01) shows that card (picked, its large photos first) with its 3 photos`, async () => {
+        await typeCode(p, "CD-2549-01");
+        // the card alone (the order's other cards gone), then its photos
+        const one = await until(async () => { const x = await scanMain(p); return x.includes("CD-2549-01") && !x.includes("CD-2549-02") ? x : null; }, 30_000);
+        assert(one, `CD-2549-01 not shown on its own ("${(await scanMain(p)).slice(0, 200)}")`);
+        await until(async () => (await UI.scanCardPhotos(p, "CD-2549-01").count()) > 0, 15_000);
+        const block = UI.plainPickedView(p, "CD-2549-01");
+        const tall = await UI.scanCardPhotos(p, "CD-2549-01").first().evaluate((el) => Math.round(el.getBoundingClientRect().height));
+        const note = await checkCardPhotos(p, t, "CD-2549-01", api0["CD-2549-01"], { cdn, block, under: false, maxH: 900 });
+        return `${note}; the photos ${tall} px tall`;
+      }, { shot: false });
+      await s.step(`${label}: no sideways scroll; no browser errors`, async () => {
+        const w = await sidewaysScroll(p);
+        assert(w <= 1, `scrolls sideways by ${w}px`);
+        if (errors) assert(!errors.length, errors.slice(0, 3).join(" | ").slice(0, 300));
+      }, { shot: false });
+    };
+
+    await runAt("1440", page, ctx, null);
+    const phone = await phoneContext(browser, appUrl);
+    try {
+      await runAt("390", phone.page, phone.ctx, phone.errors);
+    } finally {
+      await phone.ctx.close();
+    }
+  },
+};
+
+Object.assign(SCENARIOS, SCAN_SCENARIOS);
+
+// The scanner over Bluetooth: slow or stalled keys, repeats, Esc and a stray Enter (review fixes, Nov 26)
+const SCAN_WEDGE_SCENARIOS = {
+  async "scan-wedge-timing"({ page, ctx, s, mockUrl }) {
+    const G = "CD-2549-G";
+    const P = "CD-2549-P";
+    const p = page;
+    const resolves = [];
+    p.on("response", (r) => { if (r.url().includes("/api/admin/track/resolve")) resolves.push(decodeURIComponent(new URL(r.url()).searchParams.get("code") ?? "")); });
+    const focusTypeLink = async () => {
+      await UI.typeCodeLink(p).focus();
+      assert((await focusedEl(p)).startsWith("button"), `focus: ${await focusedEl(p)}`);
+    };
+    await s.step("setup: CD-2549 (bags G, P) received with receiving photos; CD-2549-08's photo points at a missing file", async () => {
+      await deskReceive(ctx, mockUrl);
+      await mockUpdate(mockUrl, "cards", { receiving_photo_urls: [`${mockUrl}/storage/v1/object/public/card-photos/harness-missing-photo.png`], photo_urls: [] }, "card_code", "CD-2549-08");
+      await goto(p, ROUTES.scan);
+      await UI.scanReady(p).waitFor({ timeout: 60_000 });
+    }, { critical: true, shot: false });
+
+    await s.step(`a slow scanner (120 ms a key) with "Type a code instead" focused: ${G} opens, and its Enter doesn't open the code box`, async () => {
+      await focusTypeLink();
+      await scanType(p, SCAN_LINK(G), { blur: false, delay: 120 });
+      await scanShows(p, BO_GOLD);
+      eq(await UI.scanInput(p).count(), 0, "code boxes (the scan's Enter pressed the focused link)");
+    }, { shot: false });
+
+    await s.step(`a 400 ms pause before Enter, the same link focused: ${P} opens, the code box stays closed`, async () => {
+      await focusTypeLink();
+      await p.keyboard.type(SCAN_LINK(P), { delay: 5 });
+      await sleep(400);
+      await p.keyboard.press("Enter");
+      await scanShows(p, ["CD-2549-07", "CD-2549-08"]);
+      eq(await UI.scanInput(p).count(), 0, "code boxes (the scan's Enter pressed the focused link)");
+    }, { shot: false });
+
+    await s.step(`the same label again 1 s later counts (a second card for the same place, a retry); a double read 200 ms apart counts once`, async () => {
+      const before = resolves.filter((c) => c === G).length;
+      await scanType(p, SCAN_LINK(G), { delay: 5 });
+      await sleep(1_000);
+      await scanType(p, SCAN_LINK(G), { delay: 5 });
+      await until(() => resolves.filter((c) => c === G).length >= before + 2, 15_000);
+      eq(resolves.filter((c) => c === G).length - before, 2, "lookups of a label scanned twice, 1 s apart");
+      await sleep(1_000);
+      const mid = resolves.filter((c) => c === G).length;
+      await scanType(p, SCAN_LINK(G), { delay: 2 });
+      await sleep(200);
+      await scanType(p, SCAN_LINK(G), { delay: 2 });
+      await sleep(2_000);
+      eq(resolves.filter((c) => c === G).length - mid, 1, "lookups of a double read 200 ms apart");
+      await scanShows(p, BO_GOLD);
+    }, { shot: false });
+
+    await s.step(`a scan that closes a photo, then a stray Enter: the photo doesn't open again and nothing is focused`, async () => {
+      await sleep(800);
+      await scanType(p, SCAN_LINK(P), { delay: 5 });
+      await scanShows(p, ["CD-2549-07"]);
+      const tile = UI.scanCardPhotos(p, "CD-2549-07").first().getByRole("button").first();
+      await tile.click();
+      await UI.photoViewer(p).waitFor({ timeout: 15_000 });
+      await sleep(800);
+      await scanType(p, SCAN_LINK(P), { blur: false, delay: 5 });
+      await until(async () => (await openDialogs(p)) === 0, 10_000);
+      await sleep(300);
+      await p.keyboard.press("Enter");
+      await sleep(500);
+      eq(await openDialogs(p), 0, "open dialogs after a stray Enter");
+      eq(await focusedEl(p), "nothing", "focus after the scan closed the photo");
+    }, { shot: false });
+
+    await s.step(`a thumbnail that can't load says "Photo couldn't load" in its tile`, async () => {
+      const list = UI.scanCardPhotos(p, "CD-2549-08").first();
+      await list.scrollIntoViewIfNeeded();
+      await list.getByText(/photo couldn.t load/i).first().waitFor({ timeout: 15_000 });
+      eq(await list.locator("img").count(), 0, "a broken <img> left in the tile");
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, SCAN_WEDGE_SCENARIOS);
+
+// ─── Cards added after the order arrived (owner, Nov 26: "it wont let me print") ─────
+// The print button always prints the bags there are; cards created after the order arrived (an add-cards
+// checkout, "+ Add Card" on the order page) get one question in its dialog: "3 cards were added after the
+// order arrived. Are they here with you?" (each ticked). "Yes, add them and print" receives the ticked
+// ones into their tier bag (no status change, no email) and prints; "Not yet, just print" prints the bags
+// and leaves them for Receiving (components/intake/print-order-labels.tsx, lib/intake/prepare-labels.ts).
+const LA_LATER = {
+  question: /\b(\d+) cards? (was|were) added after the order arrived\. (Are they|Is it) here with you\?/,
+  yes: (scope) => scope.getByRole("button", { name: /^yes, add (them|it) and print$/i }),
+  notYet: (scope) => scope.getByRole("button", { name: /^not yet(, just print)?$/i }),
+  baggyLabel: (scope) => scope.getByRole("button", { name: /^print baggy label$/i }),
+};
+/**
+ * Taps a print button that asks about cards added later, checks the question names `names`
+ * (every card ticked), answers "yes" or "no" and waits for the POST. Returns { status, body, request, asked }.
+ */
+async function laAnswerAddedLater(page, button, answer, names) {
+  await button.evaluate((el) => {
+    document.querySelectorAll("[data-harness-print]").forEach((n) => n.removeAttribute("data-harness-print"));
+    let n = el;
+    for (let i = 0; i < 2 && n.parentElement && n.parentElement !== document.body; i++) n = n.parentElement;
+    n.setAttribute("data-harness-print", "");
+  });
+  await button.click();
+  const dlg = page.getByRole("dialog").first();
+  await dlg.waitFor({ timeout: 30_000 });
+  const asked = (await dlg.innerText()).replace(/\s+/g, " ").trim();
+  const m = LA_LATER.question.exec(asked);
+  assert(m, `the dialog doesn't ask "N cards were added after the order arrived. Are they here with you?": "${asked.slice(0, 200)}"`);
+  eq(Number(m[1]), names.length, "cards in the question");
+  for (const n of names) assert(asked.includes(n), `${n} not listed in the question`);
+  for (const n of names) assert(await dlg.getByRole("checkbox", { name: new RegExp(esc(n)) }).isChecked(), `${n} isn't ticked`);
+  const res = await clickForApi(page, answer === "yes" ? LA_LATER.yes(dlg) : LA_LATER.notYet(dlg), "/prepare-labels");
+  let body = null;
+  let request = null;
+  try { body = await res.json(); } catch { /* not json */ }
+  try { request = res.request().postDataJSON(); } catch { /* no body */ }
+  return { status: res.status(), body, request, asked };
+}
+
+const LA_LATER_SCENARIOS = {
+  // CD-2470 in progress with its bags (CD-2470-P 2, CD-2470-G 3); 3 cards added on the order page
+  // ("+ Add Card": no tier of their own, the order's Gold): "Print baggy label" asks about them.
+  // "Not yet" prints the 2 bags as they are; "Yes" puts the 3 in CD-2470-G (the bag of the order's
+  // arrival day, Nov 5) and the label lists them.
+  async "labels-any-added-later-order-page"({ page, ctx, s }) {
+    const id = LA.inShopOrder;
+    const num = LAN.inShopOrder;
+    const email = LAC.inShopOrder.email;
+    const names = [1, 2, 3].map((i) => `Test Late Card ${i}`);
+    const w = await watchPrints(ctx);
+    await laSetup(s);
+    await s.step("setup: CD-2470 bagged (POST): CD-2470-P (2) + CD-2470-G (3), received 2026-11-05", async () => {
+      const body = laPrepared(await laPost(ctx, id));
+      return laCheckAnswerBags(body, num, LA.inShopCards, IN_SHOP_CARD_TIERS.map((t) => t ?? IN_SHOP_ORDER_TIER));
+    }, { critical: true, shot: false });
+    let late = [];
+    await s.step("the order page: \"+ Add Card\" three times (no tier on the cards; created today, after Cards Received)", async () => {
+      await goto(page, ROUTES.order(id));
+      for (const n of names) {
+        await page.getByRole("button", { name: /^\+ add card$/i }).first().click();
+        await page.locator("#add-card-name").fill(n);
+        // Close the catalog picker first (it folds away on blur, moving the button mid-click)
+        await page.locator("#add-card-name").press("Escape");
+        await clickForApi(page, page.getByRole("button", { name: /^add card$/i }).first(), `/api/admin/orders/${id}/cards`);
+        await page.getByText(n).first().waitFor({ timeout: 30_000 });
+      }
+      const t = await tables();
+      late = names.map((n) => cardsOf(t, id).find((c) => c.card_name === n));
+      assert(late.every(Boolean), "a card wasn't added");
+      eq(late.map((c) => [c.tier ?? null, c.bag_id ?? null, c.received_at ?? null]), names.map(() => [null, null, null]), "tier, bag, received");
+      const plan = await laPlan(ctx, id);
+      eq([plan.mode, plan.toBag, plan.addedLater.map((c) => c.name)], ["ready", 0, names], "plan: mode, toBag, addedLater");
+      return `${late.length} cards; plan ${plan.mode}, ${plan.addedLater.length} added later`;
+    }, { critical: true });
+    let before = null;
+    await s.step("\"Print baggy label\": the question lists the 3 cards, ticked; \"Not yet, just print\": 200, the 2 bags as they are, nothing changed", async () => {
+      before = laState(await dump(), id, email);
+      const r = await laAnswerAddedLater(page, LA_LATER.baggyLabel(page).first(), "no", names);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.request?.includeAddedLater ?? [], [], "includeAddedLater sent");
+      eq([r.body.newlyBagged, r.body.addedLaterReceived, r.body.addedLaterLeft], [0, 0, 3], "newlyBagged, addedLaterReceived, addedLaterLeft");
+      eq(r.body.bags.map((b) => [b.code, b.cardCount]), [[`${num}-P`, 2], [`${num}-G`, 3]], "bags to print");
+      await laUnchanged(before, id, email, "after Not yet");
+      return `${r.asked.slice(0, 140)}… -> ${r.body.message}`;
+    }, { critical: true });
+    await s.step("tap 2 prints the bags there are: 2 pages (CD-2470-G still lists 3 cards)", async () => {
+      const out = await checkPrintOutput(ctx, await tapPrint(page, w), 2);
+      const body = await labelJson(ctx, ROUTES.orderLabel(id, "?format=json"));
+      eq(body.bags.find((b) => b.bagCode === `${num}-G`)?.cardCount, 3, "CD-2470-G cards on its label");
+      return out;
+    });
+    await s.step("\"Print baggy label\" again, \"Yes, add them and print\": 200, the 3 cards received into CD-2470-G (Nov 5), Card IDs 06-08, status and emails unchanged", async () => {
+      await goto(page, ROUTES.order(id));
+      const r = await laAnswerAddedLater(page, LA_LATER.baggyLabel(page).first(), "yes", names);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq([...(r.request?.includeAddedLater ?? [])].sort(), late.map((c) => c.id).sort(), "includeAddedLater sent");
+      eq([r.body.newlyBagged, r.body.addedLaterReceived, r.body.addedLaterLeft, r.body.emailed, r.body.orderStatusChanged], [3, 3, 0, false, false], "newlyBagged, received, left, emailed, status changed");
+      eq(r.body.bags.map((b) => [b.code, b.cardCount]), [[`${num}-P`, 2], [`${num}-G`, 6]], "bags to print");
+      const d = await dump();
+      const g = bagsOf(d.tables, id).find((b) => b.bag_code === `${num}-G`);
+      eq([bagsOf(d.tables, id).length, g.received_on], [2, IN_SHOP_RECEIVED_ON], "bags, CD-2470-G received_on");
+      const now = late.map((c) => d.tables.cards.find((x) => x.id === c.id));
+      eq(now.map((c) => c.bag_id), late.map(() => g.id), "the 3 cards' bag");
+      eq(now.map((c) => c.card_code), [6, 7, 8].map((n) => `${num}-${nn(n)}`), "Card IDs");
+      assert(now.every((c) => c.received_at && c.received_by && !c.awaiting_arrival), "not all received (received_at, received_by)");
+      const st = laState(d, id, email);
+      eq([st.status, st.customerEmails, st.statusEvents, st.visibleEvents], [before.status, before.customerEmails, before.statusEvents, before.visibleEvents], "status, customer emails, status events, customer-visible events");
+      return r.body.message;
+    }, { critical: true });
+    await s.step("tap 2 prints them: 2 pages, a fresh label address (v=), and CD-2470-G's label lists CD-2470-06, 07 and 08", async () => {
+      const printed = await tapPrint(page, w);
+      const out = await checkPrintOutput(ctx, printed, 2);
+      const url = printed.signs.map((x) => x.url).find((u) => u && /\/api\/admin\/intake\/labels\/order\//.test(u));
+      assert(url, `no label request among: ${printed.signs.map((x) => x.text).join("; ")}`);
+      assert(/[?&]v=/.test(url), `the label address has no v= (an old file could be shown): ${url}`);
+      const json = await labelJson(ctx, `${url.replace(/^https?:\/\/[^/]+/, "")}${url.includes("?") ? "&" : "?"}format=json`);
+      const g = json.bags.find((b) => b.bagCode === `${num}-G`);
+      eq(g?.cardCount, 6, "CD-2470-G cards");
+      const listed = g.labels[0].cardCodes;
+      for (const n of [6, 7, 8]) assert(listed.includes(`${num}-${nn(n)}`), `${num}-${nn(n)} not on the label (${listed.join(", ")})`);
+      return `${out}; G lists ${listed.join(", ")}`;
+    });
+    await s.step("again: nothing to ask, the 2 bags print (no question, nothing new)", async () => {
+      const plan = await laPlan(ctx, id);
+      eq([plan.mode, plan.addedLater.length], ["ready", 0], "mode, addedLater");
+      const body = laPrepared(await laPost(ctx, id));
+      eq([body.newlyBagged, body.bags.map((b) => b.cardCount)], [0, [2, 6]], "newlyBagged, cards per bag");
+      return body.message;
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, LA_LATER_SCENARIOS);
+
+// ─── Bag label tick boxes and the PG line (labels-checkbox-pg; the owner, Nov 26 2026) ─────────────
+// "next to the cards on the label there are boxes you can check. Also have like a line for the
+// pregrade": every card row on the bag label gets an empty tick box at its left; "PG" with a
+// write-in line at its right only on a card whose pre-grade was paid for or submitted ("the people
+// that pay for the pregrade have the sticker with teh spot for the pregrade and the people that dont
+// dont": cards.pregrade_selected, pregrade_submitted_at, or every card of an order that paid for more
+// pre-grades than it has cards flagged; lib/pregrade.ts pregradeOnLabel), the submitted pre-grade
+// (cards.pregrade_result once pregrade_submitted_at is set) printed on the line. Checked on the 4 x 6 in label (PDF and
+// ?format=json) and on the Katasymbol's 50 x 80 mm label (?format=json&stock=50x80mm, the PDF at
+// that stock, and the PNG the order page's Print baggy label downloads with the Katasymbol picked).
+// The PDF is read with pdf-lib's own parser: its content stream gives the text (through each font's
+// ToUnicode map) and the drawn boxes and lines, so the PDF is checked as printed, not only the JSON.
+const { PDFName: LcpPDFName, PDFArray: LcpPDFArray, decodePDFRawStream: lcpDecodeStream } = await import("pdf-lib");
+const LcpPNG = await import("pngjs").then((m) => m.PNG ?? m.default.PNG);
+
+/** The tick box's side: 4 mm on the inch stocks, 3 mm on 50 x 80 mm (lib/intake/labels/layout.ts ROW_MARKS), at least 3 mm to tick with a pen. */
+const LCP_BOX_MM = { "4x6": 4, "50x80mm": 3 };
+const LCP_MIN_BOX_MM = 3;
+/** The blank PG line: room to write a grade by hand. */
+const LCP_MIN_PG_LINE_MM = 5;
+
+/** A PDF page as drawn: texts (top-down baselines), stroked paths and filled paths, in points. */
+function lcpReadPdfPage(doc, page) {
+  const { height: H } = page.getSize();
+  const lookup = (o) => doc.context.lookup(o);
+  const bytesOf = (stream) => Buffer.from(lcpDecodeStream(stream).decode()).toString("latin1");
+  // Fonts: name -> { map: code -> text, wide: two-byte codes (Type0) }
+  const fonts = new Map();
+  const fontDict = page.node.Resources()?.lookup(LcpPDFName.of("Font"));
+  for (const [name, ref] of fontDict ? fontDict.entries() : []) {
+    const f = lookup(ref);
+    const map = new Map();
+    const tu = f.get(LcpPDFName.of("ToUnicode"));
+    if (tu) {
+      const cmap = bytesOf(lookup(tu));
+      const u16 = (hex) => Buffer.from(hex, "hex").swap16().toString("utf16le");
+      for (const b of cmap.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) for (const m of b[1].matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g)) map.set(parseInt(m[1], 16), u16(m[2]));
+      for (const b of cmap.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+        for (const m of b[1].matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g)) {
+          const [lo, hi, first] = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+          for (let c = lo; c <= hi; c++) map.set(c, String.fromCodePoint(first + c - lo));
+        }
+      }
+    }
+    fonts.set(name.toString().slice(1), { map, wide: String(f.get(LcpPDFName.of("Subtype"))) === "/Type0" });
+  }
+  const contents = lookup(page.node.get(LcpPDFName.of("Contents")));
+  const src = (contents instanceof LcpPDFArray ? contents.asArray().map(lookup) : [contents]).map(bytesOf).join("\n");
+
+  // Tokens: numbers, names, hex and literal strings, array brackets, operators
+  const toks = [];
+  const delim = /[\s/[\]<>(){}%]/;
+  for (let i = 0; i < src.length;) {
+    const ch = src[i];
+    if (/\s/.test(ch)) { i++; continue; }
+    if (ch === "%") { while (i < src.length && !/[\r\n]/.test(src[i])) i++; continue; }
+    if (ch === "/") { let j = i + 1; while (j < src.length && !delim.test(src[j])) j++; toks.push({ t: "name", v: src.slice(i + 1, j) }); i = j; continue; }
+    if (ch === "<" && src[i + 1] !== "<") { const j = src.indexOf(">", i); toks.push({ t: "str", v: Buffer.from(src.slice(i + 1, j).replace(/\s+/g, ""), "hex").toString("latin1") }); i = j + 1; continue; }
+    if (ch === "(") {
+      let depth = 1, j = i + 1, out = "";
+      while (j < src.length && depth) {
+        const c = src[j];
+        if (c === "\\") { const e = src[j + 1]; out += { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f" }[e] ?? e; j += 2; continue; }
+        if (c === "(") depth++;
+        if (c === ")" && !--depth) break;
+        out += c; j++;
+      }
+      toks.push({ t: "str", v: out }); i = j + 1; continue;
+    }
+    if (ch === "[" || ch === "]") { toks.push({ t: ch }); i++; continue; }
+    let j = i;
+    while (j < src.length && !delim.test(src[j])) j++;
+    if (j === i) { j = i + (src.startsWith("<<", i) || src.startsWith(">>", i) ? 2 : 1); }
+    const w = src.slice(i, j);
+    toks.push(/^[+-]?(\d+\.?\d*|\.\d+)$/.test(w) ? { t: "num", v: Number(w) } : { t: "op", v: w });
+    i = j;
+  }
+
+  const mul = (m, n) => [m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3], m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]];
+  const at = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  const I = [1, 0, 0, 1, 0, 0];
+  let ctm = I, lw = 1, dash = [], font = null, size = 0, tm = I, tlm = I, leading = 0;
+  const gstack = [];
+  let subpaths = [], sp = null;
+  const texts = [], strokes = [], fills = [];
+  const decode = (s) => {
+    const f = fonts.get(font) ?? { map: new Map(), wide: false };
+    let out = "";
+    if (f.wide) for (let k = 0; k + 1 < s.length; k += 2) out += f.map.get((s.charCodeAt(k) << 8) | s.charCodeAt(k + 1)) ?? "�";
+    else for (const c of s) out += f.map.get(c.charCodeAt(0)) ?? c;
+    return out;
+  };
+  const show = (s) => {
+    const m = mul(tm, ctm);
+    const [x, y] = at(m, 0, 0);
+    texts.push({ text: decode(s), x, y: H - y, size: size * scaleOf(m), font });
+  };
+  const paint = (kind) => {
+    if (sp) subpaths.push(sp);
+    const pts = subpaths.filter((p) => p.points.length > 1);
+    if (kind && pts.length) {
+      const all = pts.flatMap((p) => p.points);
+      const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+      const bbox = { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+      const rec = { subpaths: pts, bbox, width: lw * scaleOf(ctm), dash: [...dash] };
+      (kind === "fill" ? fills : strokes).push(rec);
+      if (kind === "both") fills.push(rec);
+    }
+    subpaths = []; sp = null;
+  };
+  const pt = (x, y) => { const [a, b] = at(ctm, x, y); return [a, H - b]; };
+  let ops = [];
+  let arr = null;
+  for (const tk of toks) {
+    if (tk.t === "[") { arr = []; continue; }
+    if (tk.t === "]") { ops.push({ t: "arr", v: arr }); arr = null; continue; }
+    if (arr) { arr.push(tk); continue; }
+    if (tk.t !== "op") { ops.push(tk); continue; }
+    const n = ops.map((o) => o.v);
+    switch (tk.v) {
+      case "q": gstack.push({ ctm, lw, dash }); break;
+      case "Q": ({ ctm, lw, dash } = gstack.pop() ?? { ctm: I, lw: 1, dash: [] }); break;
+      case "cm": ctm = mul(n.slice(0, 6), ctm); break;
+      case "w": lw = n[0]; break;
+      case "d": dash = (n[0] ?? []).map((o) => o.v); break;
+      case "m": if (sp) subpaths.push(sp); sp = { points: [pt(n[0], n[1])], closed: false }; break;
+      case "l": sp?.points.push(pt(n[0], n[1])); break;
+      case "c": sp?.points.push(pt(n[0], n[1]), pt(n[2], n[3]), pt(n[4], n[5])); break;
+      case "v": case "y": sp?.points.push(pt(n[0], n[1]), pt(n[2], n[3])); break;
+      case "re": {
+        if (sp) subpaths.push(sp);
+        const [x, y, w, h] = n;
+        subpaths.push({ points: [pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)], closed: true });
+        sp = null;
+        break;
+      }
+      case "h": if (sp) sp.closed = true; break;
+      case "S": paint("stroke"); break;
+      case "s": if (sp) sp.closed = true; paint("stroke"); break;
+      case "f": case "F": case "f*": paint("fill"); break;
+      case "B": case "B*": case "b": case "b*": paint("both"); break;
+      case "n": paint(null); break;
+      case "BT": tm = I; tlm = I; break;
+      case "Tf": font = n[0]; size = n[1]; break;
+      case "TL": leading = n[0]; break;
+      case "Tm": tm = n.slice(0, 6); tlm = tm; break;
+      case "Td": tlm = mul([1, 0, 0, 1, n[0], n[1]], tlm); tm = tlm; break;
+      case "TD": leading = -n[1]; tlm = mul([1, 0, 0, 1, n[0], n[1]], tlm); tm = tlm; break;
+      case "T*": tlm = mul([1, 0, 0, 1, 0, -leading], tlm); tm = tlm; break;
+      case "Tj": show(n[0]); break;
+      case "'": tlm = mul([1, 0, 0, 1, 0, -leading], tlm); tm = tlm; show(n[0]); break;
+      case "TJ": show((n[0] ?? []).filter((o) => o.t === "str").map((o) => o.v).join("")); break;
+      default: break;
+    }
+    ops = [];
+  }
+  return { texts, strokes, fills };
+}
+
+/** Stroked squares (a tick box: one closed 4-corner subpath, sides level), outer edge (the stroke is inside the box). */
+function lcpPdfBoxes(drawn) {
+  const out = [];
+  for (const s of drawn.strokes) {
+    if (s.subpaths.length !== 1 || s.dash.length) continue;
+    const p = s.subpaths[0];
+    const pts = p.points.filter((q, i, a) => i === 0 || Math.hypot(q[0] - a[i - 1][0], q[1] - a[i - 1][1]) > 0.01);
+    const corners = pts.length === 5 && Math.hypot(pts[4][0] - pts[0][0], pts[4][1] - pts[0][1]) < 0.01 ? pts.slice(0, 4) : pts;
+    if (corners.length !== 4 || !p.closed) continue;
+    const level = corners.every((q, i) => { const r = corners[(i + 1) % 4]; return Math.abs(q[0] - r[0]) < 0.01 || Math.abs(q[1] - r[1]) < 0.01; });
+    const { x, y, w, h } = s.bbox;
+    if (!level || Math.abs(w - h) > 0.05 || w < 2) continue;
+    out.push({ x: x - s.width / 2, y: y - s.width / 2, w: w + s.width, h: h + s.width, strokeWidth: s.width });
+  }
+  return out.sort((a, b) => a.x - b.x || a.y - b.y);
+}
+/** The QR (the fill with the most subpaths): its side. */
+function lcpPdfQrSide(drawn) {
+  const qr = [...drawn.fills].sort((a, b) => b.subpaths.length - a.subpaths.length)[0];
+  return qr && qr.subpaths.length > 20 ? Math.max(qr.bbox.w, qr.bbox.h) : null;
+}
+
+const lcpTail = (code) => /-(\d+)$/.exec(code)?.[1] ?? code;
+const lcpMm = (pt) => (pt / PT) * 25.4;
+/** The customer name's type size: the largest text that is the name or a line of it (labelSteps' rule; the filing tab's letter is a single letter, never 4+). */
+function lcpNameSize(textsList, customerName) {
+  const full = norm(customerName);
+  const isName = (e) => { const x = norm(String(e.text).replace(/…$/, "")); return x.includes(full) || (x.length >= 4 && full.includes(x)); };
+  const sizes = textsList.filter(isName).map((e) => e.size);
+  return sizes.length ? Math.max(...sizes) : null;
+}
+
+/**
+ * One label's card rows (LabelPage JSON): for each listed card, its tick box, Card ID number, and on
+ * a card with a paid or submitted pre-grade "PG", the line and what is printed on it. Fails on
+ * anything missing, doubled or overlapping. `want`: Card ID -> the pre-grade expected on the line
+ * (null: a blank line; { cut: prefix }: a long one cut with "…"; false or not listed: no PG field at
+ * all). A wrong pre-grade is pushed to `problems` (when given) instead of failing at once, so the rows
+ * still come back for the PDF and picture checks.
+ */
+function lcpRows(label, stockId, want, problems = null) {
+  const els = label.elements;
+  const ts = texts(label);
+  const side = (LCP_BOX_MM[stockId] / 25.4) * PT;
+  const boxes = els.filter((e) => e.kind === "rect" && e.stroke && !e.fill);
+  const pgs = ts.filter((e) => e.text === "PG");
+  const solid = els.filter((e) => e.kind === "line" && !e.dash && Math.abs(e.y1 - e.y2) < 0.01);
+  const hasField = (code) => want[code] !== undefined && want[code] !== false;
+  const ids = label.cardCodes.map((code) => {
+    const id = ts.filter((e) => e.font === "mono600" && e.text === lcpTail(code));
+    eq(id.length, 1, `${code}: its number "${lcpTail(code)}" on the label`);
+    return { code, id: id[0] };
+  });
+  eq(boxes.length, ids.length, `tick boxes (one per listed card: ${label.cardCodes.join(", ")})`);
+  const fielded = label.cardCodes.filter(hasField);
+  eq(pgs.length, fielded.length, `"PG" fields (one per listed card with a paid or submitted pre-grade: ${fielded.join(", ") || "none"})`);
+  eq(solid.length, fielded.length, "PG write-in lines (one per PG field)");
+  const rows = [];
+  for (const { code, id } of ids) {
+    const lineH = id.size * 1.25;
+    const capMid = id.y - id.size * 0.35;
+    const box = boxes.filter((b) => b.x + b.w <= id.x + 0.01 && id.x - (b.x + b.w) < id.size * 1.5 && Math.abs(b.y + b.h / 2 - capMid) < Math.max(b.h, id.size) / 2 + 0.5);
+    eq(box.length, 1, `${code}: tick boxes just left of its number, on its line`);
+    const b = box[0];
+    assert(Math.abs(b.w - side) < 0.05 && Math.abs(b.h - side) < 0.05, `${code}: box ${lcpMm(b.w).toFixed(2)} x ${lcpMm(b.h).toFixed(2)} mm, want ${LCP_BOX_MM[stockId]} mm`);
+    assert(lcpMm(b.w) >= LCP_MIN_BOX_MM - 0.01, `${code}: box ${lcpMm(b.w).toFixed(2)} mm is too small to tick`);
+    assert(b.stroke === "ink" && (b.strokeWidth ?? 0) >= 0.7, `${code}: box outline ${b.stroke} ${b.strokeWidth} pt (black, 2+ printer dots)`);
+    assert(b.x >= 0 && b.y >= 0 && b.y + b.h <= label.height, `${code}: box off the label`);
+    // Its PG: the nearest "PG" at or below its line, right of its number (same column)
+    rows.push({ code, id, box: b, lineH });
+  }
+  for (const pg of pgs) {
+    const cands = rows.filter((r) => r.id.x < pg.x && r.id.y <= pg.y + 0.5);
+    const best = cands.sort((a, b) => (pg.y - a.id.y) - (pg.y - b.id.y) || b.id.x - a.id.x)[0];
+    assert(best, `a "PG" at ${pg.x.toFixed(1)},${pg.y.toFixed(1)} belongs to no row`);
+    assert(!best.pg, `${best.code}: two "PG" fields`);
+    best.pg = pg;
+  }
+  const out = [];
+  for (const r of rows) {
+    const { code, id, pg, box: b, lineH } = r;
+    if (!hasField(code)) {
+      // No pre-grade paid for: no "PG" and no line on its row (the check above: every "PG" belongs to a row)
+      assert(!pg, `${code}: "PG" on a card without a paid pre-grade`);
+      out.push({ code, box: b, pg: null, line: null, value: null });
+      continue;
+    }
+    assert(pg, `${code}: no "PG" on its row`);
+    assert(pg.y - id.y <= 2 * lineH + 0.5, `${code}: "PG" ${(pg.y - id.y).toFixed(1)} pt under its line`);
+    const line = solid.filter((l) => Math.min(l.x1, l.x2) >= pg.x + pg.width - 0.5 && Math.min(l.x1, l.x2) - (pg.x + pg.width) < pg.size * 1.5 && l.y1 >= pg.y - 0.01 && l.y1 <= pg.y + pg.size * 0.6);
+    eq(line.length, 1, `${code}: write-in lines after its "PG"`);
+    const [x1, x2] = [Math.min(line[0].x1, line[0].x2), Math.max(line[0].x1, line[0].x2)];
+    assert(lcpMm(x2 - x1) >= LCP_MIN_PG_LINE_MM, `${code}: the PG line is ${lcpMm(x2 - x1).toFixed(1)} mm, want ${LCP_MIN_PG_LINE_MM}+ mm to write on`);
+    assert(x2 <= label.width + 0.01, `${code}: the PG line runs off the label`);
+    const on = ts.filter((e) => e !== pg && Math.abs(e.y - pg.y) < 0.6 && e.x >= x1 - 0.5 && e.x + e.width <= x2 + 0.5);
+    const expect = want[code] ?? null;
+    if (expect == null) eq(on.map((e) => e.text), [], `${code}: printed on its blank PG line`);
+    else {
+      eq(on.length, 1, `${code}: texts on its PG line (${on.map((e) => e.text).join(" | ")})`);
+      const bad = typeof expect === "string"
+        ? (on[0].text !== expect ? `${code}: the pre-grade on its line: expected "${expect}", got "${on[0].text}"` : null)
+        : (!(on[0].text.endsWith("…") && on[0].text.length > expect.cut.length && on[0].text.startsWith(expect.cut)) ? `${code}: long pre-grade printed "${on[0].text}", want it cut with "…" after "${expect.cut}…"` : null);
+      if (bad && problems) problems.push(bad);
+      else assert(!bad, bad);
+    }
+    // Nothing of the row runs into the PG field: the name and set on its line end before "PG"
+    const sameLine = ts.filter((e) => e !== pg && !on.includes(e) && Math.abs(e.y - pg.y) < 0.6 && e.x > id.x && e.x < pg.x);
+    for (const e of sameLine) assert(e.x + e.width <= pg.x + 0.01, `${code}: "${e.text}" runs into its PG field`);
+    out.push({ code, box: b, pg, line: { x1, x2, y: line[0].y1, width: line[0].width }, value: on[0]?.text ?? null });
+  }
+  // Rows of one column never touch: each box clear of the next one's
+  const byCol = new Map();
+  for (const r of out) { const k = Math.round(r.box.x); (byCol.get(k) ?? byCol.set(k, []).get(k)).push(r); }
+  for (const col of byCol.values()) {
+    col.sort((a, b) => a.box.y - b.box.y);
+    for (let i = 1; i < col.length; i++) assert(col[i].box.y >= col[i - 1].box.y + col[i - 1].box.h - 0.01, `${col[i - 1].code} and ${col[i].code}: tick boxes overlap`);
+  }
+  return out;
+}
+
+/**
+ * The PDF page as printed against its LabelPage: one stroked square per listed card where the JSON
+ * puts its box (within 0.1 pt), "PG" once per listed card, the pre-grades printed, the draft absent,
+ * the name's type size and the QR's side as the JSON says.
+ */
+function lcpCheckPdfPage(drawn, label, rows, { customerName, absent }) {
+  const boxes = lcpPdfBoxes(drawn);
+  eq(boxes.length, rows.length, "stroked tick boxes in the PDF (one per listed card)");
+  for (const r of rows) {
+    const hit = boxes.find((b) => Math.abs(b.x - r.box.x) < 0.1 && Math.abs(b.y - r.box.y) < 0.1 && Math.abs(b.w - r.box.w) < 0.1);
+    assert(hit, `${r.code}: no box in the PDF at ${r.box.x.toFixed(2)},${r.box.y.toFixed(2)} (${r.box.w.toFixed(2)} pt)`);
+  }
+  const pdfTexts = drawn.texts.map((t) => t.text);
+  const fielded = rows.filter((r) => r.pg);
+  eq(pdfTexts.filter((t) => t === "PG").length, fielded.length, `"PG" texts in the PDF (${fielded.map((r) => lcpTail(r.code)).join(", ") || "none"})`);
+  eq(drawn.strokes.filter((s) => !s.dash.length && s.subpaths.length === 1 && s.subpaths[0].points.length === 2 && s.bbox.h < 0.01).length, fielded.length, "PG write-in lines in the PDF");
+  for (const r of rows) if (r.value) assert(pdfTexts.includes(r.value), `${r.code}: "${r.value}" not in the PDF's text`);
+  for (const a of absent) assert(!pdfTexts.some((t) => t.includes(a)), `"${a}" (a pre-grade not submitted) is printed in the PDF`);
+  for (const r of fielded) {
+    const line = drawn.strokes.find((s) => !s.dash.length && s.subpaths.length === 1 && Math.abs(s.bbox.y - r.line.y) < 0.1 && Math.abs(s.bbox.x - r.line.x1) < 0.1 && Math.abs(s.bbox.w - (r.line.x2 - r.line.x1)) < 0.1);
+    assert(line, `${r.code}: no PG line in the PDF at y ${r.line.y.toFixed(2)}`);
+  }
+  const name = lcpNameSize(drawn.texts, customerName);
+  const jsonName = lcpNameSize(texts(label), customerName);
+  assert(name && Math.abs(name - jsonName) < 0.05, `PDF name ${name} pt, JSON ${jsonName} pt`);
+  const qr = lcpPdfQrSide(drawn);
+  const jsonQr = qrs(label)[0]?.size;
+  assert(qr && Math.abs(qr - jsonQr) < 0.6, `PDF QR ${qr?.toFixed(2)} pt, JSON ${jsonQr?.toFixed(2)} pt`);
+  return { name, qr };
+}
+
+/**
+ * A downloaded Katasymbol picture against its 50 x 80 mm LabelPage: 400 x 640 dots, pure black and
+ * white; each tick box's four sides black and its middle white; each PG line black; the blank lines
+ * with nothing above them; ink where a pre-grade is printed.
+ */
+function lcpCheckPng(buf, label, rows) {
+  const png = LcpPNG.sync.read(buf);
+  eq([png.width, png.height], [400, 640], "picture size (50 x 80 mm at 8 dots per mm)");
+  const k = Math.min(png.width / label.width, png.height / label.height);
+  const ox = (png.width - label.width * k) / 2, oy = (png.height - label.height * k) / 2;
+  const px = (x, y) => { const i = (Math.round(y) * png.width + Math.round(x)) * 4; return png.data[i]; };
+  let grey = 0;
+  for (let i = 0; i < png.data.length; i += 4) if (png.data[i] !== 0 && png.data[i] !== 255) grey++;
+  eq(grey, 0, "grey pixels (the picture is cut to black and white)");
+  // Some black within r dots of (x, y), in label points
+  const inkNear = (x, y, r = 1) => { const cx = ox + x * k, cy = oy + y * k; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (px(cx + dx, cy + dy) === 0) return true; return false; };
+  const inkIn = (x1, y1, x2, y2) => { let n = 0; for (let y = Math.ceil(oy + y1 * k); y <= Math.floor(oy + y2 * k); y++) for (let x = Math.ceil(ox + x1 * k); x <= Math.floor(ox + x2 * k); x++) if (px(x, y) === 0) n++; return n; };
+  for (const r of rows) {
+    const { x, y, w, h } = r.box;
+    const sw = 1.2 / 2;
+    for (const [a, b] of [[x + w / 2, y + sw], [x + w / 2, y + h - sw], [x + sw, y + h / 2], [x + w - sw, y + h / 2]]) assert(inkNear(a, b), `${r.code}: the tick box's side at ${a.toFixed(1)},${b.toFixed(1)} pt isn't black in the picture`);
+    eq(inkIn(x + w * 0.3, y + h * 0.3, x + w * 0.7, y + h * 0.7), 0, `${r.code}: black dots inside the empty tick box`);
+    // A card without a paid pre-grade: no PG field to look for (the JSON and the PDF checked it isn't there)
+    if (!r.pg) continue;
+    assert(inkNear((r.line.x1 + r.line.x2) / 2, r.line.y) && inkNear(r.line.x1 + 1, r.line.y) && inkNear(r.line.x2 - 1, r.line.y), `${r.code}: the PG line isn't black in the picture`);
+    const above = inkIn(r.line.x1 + 0.5, r.pg.y - r.pg.size * 0.75, r.line.x2 - 0.5, r.pg.y - 0.3);
+    if (r.value) assert(above > 10, `${r.code}: "${r.value}" isn't in the picture (${above} black dots on its line)`);
+    else eq(above, 0, `${r.code}: black dots on its blank PG line`);
+    assert(inkIn(r.pg.x, r.pg.y - r.pg.size * 0.7, r.pg.x + r.pg.width, r.pg.y) > 10, `${r.code}: "PG" isn't in the picture`);
+  }
+  return `${png.width}x${png.height}`;
+}
+
+const LCP_GOLD = ["CD-2549-01", "CD-2549-02", "CD-2549-03", "CD-2549-04"];
+const LCP_PLAT = ["CD-2549-07"];
+/** CD-2549-04's pre-grade: longer than its line, so it is cut with "…". */
+const LCP_LONG = "PSA 8–9, centering 60/40 on the back, light whitening on two corners";
+/**
+ * What each row shows: 01 paid for, a result typed but never submitted (a blank PG line); 02, 04 and
+ * 07 submitted (on the line; 04's cut); 03 no pre-grade paid for (no PG field at all).
+ */
+const LCP_WANT = { "CD-2549-01": null, "CD-2549-02": "PSA 8–9", "CD-2549-03": false, "CD-2549-04": { cut: "PSA 8" }, "CD-2549-07": "PSA 9" };
+const LCP_DRAFT = "PSA 10";
+/** The stocks: the D520's 4 x 6 in (the saved setting) and the Katasymbol's 50 x 80 mm (the picture path asks for it). */
+const LCP_STOCKS = { "4x6": { json: "?format=json", pdf: "" }, "50x80mm": { json: "?format=json&stock=50x80mm", pdf: "?stock=50x80mm" } };
+/**
+ * The customer name's type size and the QR's side (pt) on these bags' labels before the tick boxes
+ * (26dd97f, lib/intake/labels as on main), per stock: the marks must not make either smaller.
+ * Measured on the same bags (receiveCards + loadLabelBags against the mock) with that commit's layout.
+ */
+const LCP_BASE = {
+  "4x6": { "CD-2549-G": { name: 32.62, qr: 72 }, "CD-2549-P": { name: 33.74, qr: 72 }, "CD-2600-G": { name: 32.61, qr: 72, listed: 16 } },
+  "50x80mm": { "CD-2549-G": { name: 14.34, qr: 72 }, "CD-2549-P": { name: 14.34, qr: 72 }, "CD-2600-G": { name: 14.34, qr: 72, listed: 6 } },
+};
+const lcpCard = (t, code) => cardByCode(t, code);
+
+/**
+ * CD-2549 Gold 01-04 and Platinum 07 received on 2026-11-15 (bags CD-2549-G, CD-2549-P), with
+ * pre-grades: 02 submitted through the pre-grade API ("PSA 8–9"), 03 none paid for, and in the mock
+ * 01 paid for with a typed result never submitted ("PSA 10"), 04 a long one submitted, 07 "PSA 9"
+ * submitted. The order has no pre-grade service line (its flagged cards are what it paid for).
+ * Exported for scripts that reuse a running harness (screenshots).
+ */
+export async function lcpSetup(ctx, mockUrl) {
+  await receiveViaApi(ctx, IDS.mailOrder, [0, 1, 2, 3, 6].map(mailCard), "2026-11-15");
+  const t = await tables();
+  const id = (code) => lcpCard(t, code)?.id;
+  const sub = await api(ctx, "POST", `/api/admin/cards/${id("CD-2549-02")}/pregrade`, { action: "submit", result: "PSA 8–9" });
+  assert(sub.status === 200, `pre-grade submit: HTTP ${sub.status} ${JSON.stringify(sub.body).slice(0, 160)}`);
+  const at = "2026-11-16T15:00:00.000Z";
+  await mockUpdate(mockUrl, "cards", { pregrade_selected: true, pregrade_result: LCP_DRAFT, pregrade_submitted_at: null }, "card_code", "CD-2549-01");
+  await mockUpdate(mockUrl, "cards", { pregrade_selected: true, pregrade_result: LCP_LONG, pregrade_submitted_at: at, pregrade_submitted_by: "harness-admin" }, "card_code", "CD-2549-04");
+  await mockUpdate(mockUrl, "cards", { pregrade_selected: true, pregrade_result: "PSA 9", pregrade_submitted_at: at, pregrade_submitted_by: "harness-admin" }, "card_code", "CD-2549-07");
+  return receivedByBag(await tables(), IDS.mailOrder);
+}
+
+/**
+ * CD-2470 (in the shop since 2026-11-05) bagged through prepare-labels, then `n` cards added on
+ * 2026-11-20, after Cards Received: what Print baggy label asks about ("3 cards were added after
+ * the order arrived…"). Gold, but the third has no tier of its own (the order's Gold). Exported for
+ * scripts that reuse a running harness (screenshots). Returns the new cards' ids.
+ */
+export async function lcpAddedLaterSetup(ctx, mockUrl, n = 3) {
+  await seedLabelsAny();
+  laPrepared(await laPost(ctx, LA.inShopOrder));
+  const rows = Array.from({ length: n }, (_, i) => ({
+    id: `1a00000c-0000-4000-8000-0000000000${90 + i}`, order_id: LA.inShopOrder, card_name: `Test Added-Later Card ${i + 1}`,
+    tier: i === 2 ? null : "premium", created_at: `2026-11-20T15:0${i}:00.000Z`,
+  }));
+  const { error } = await mockDb(mockUrl).from("cards").insert(rows);
+  assert(!error, `added-later cards: ${error?.message}`);
+  return rows.map((r) => r.id);
+}
+
+/** A label's name size and QR side against LCP_BASE. */
+function lcpSizes(label, stockId, bagCode, customerName) {
+  const base = LCP_BASE[stockId]?.[bagCode];
+  assert(base && base.name != null, `no baseline for ${bagCode} on ${stockId}`);
+  const name = lcpNameSize(texts(label), customerName);
+  const qr = qrs(label)[0]?.size;
+  assert(name != null && Math.abs(name - base.name) < 0.01, `${bagCode} ${stockId}: name ${name?.toFixed(2)} pt, ${base.name.toFixed(2)} pt before the tick boxes`);
+  assert(qr != null && Math.abs(qr - base.qr) < 0.01, `${bagCode} ${stockId}: QR ${qr?.toFixed(2)} pt, ${base.qr.toFixed(2)} pt before the tick boxes`);
+  return `name ${name.toFixed(2)} pt, QR ${(qr / PT).toFixed(2)} in`;
+}
+
+const LCP_SCENARIOS = {
+  // Bag labels (4 x 6 in PDF + JSON, the Katasymbol's 50 x 80 mm JSON, PDF and picture): a tick box on
+  // every card row; a "PG ____" line only on the cards whose pre-grade was paid for (blank) or
+  // submitted (printed on it); name and QR as before
+  async "labels-checkbox-pg"({ page, ctx, s, mockUrl }) {
+    const rows = {}; // stock -> bag code -> rows
+    const labelsBy = {}; // stock -> bag code -> LabelPage
+    let bags = [];
+    await s.step("setup: CD-2549 Gold 01-04 + Platinum 07 received 2026-11-15; pre-grades: 01 paid, typed not submitted; 02 submitted (API); 03 none paid; 04 long; 07 submitted", async () => {
+      bags = await lcpSetup(ctx, mockUrl);
+      eq(bags.map((b) => [b.bag.bag_code, b.cards.map((c) => c.card_code)]).sort(), [["CD-2549-G", LCP_GOLD], ["CD-2549-P", LCP_PLAT]], "bags and their cards");
+      const t = await tables();
+      const pg = (code) => { const c = lcpCard(t, code); return [!!c.pregrade_selected, c.pregrade_result ?? null, !!c.pregrade_submitted_at]; };
+      eq(pg("CD-2549-02"), [true, "PSA 8–9", true], "CD-2549-02 pre-grade (submitted through the API)");
+      eq(pg("CD-2549-03"), [false, null, false], "CD-2549-03 pre-grade (none paid for)");
+      eq(pg("CD-2549-01"), [true, LCP_DRAFT, false], "CD-2549-01 pre-grade (paid for, not submitted)");
+      eq(t.order_services.filter((l) => l.order_id === IDS.mailOrder), [], "CD-2549's service lines (no pre-grade count)");
+      return bags.map((b) => `${b.bag.bag_code} ${b.cards.length}`).join(", ");
+    }, { critical: true, shot: false });
+
+    for (const [stockId, q] of Object.entries(LCP_STOCKS)) {
+      await s.step(`${stockId} ?format=json: every card row has a tick box (${LCP_BOX_MM[stockId]} mm) and its number; "PG" and a write-in line on the paid ones only (03 none); the submitted pre-grades on their lines (04's cut with "…"), 01's blank, "${LCP_DRAFT}" nowhere; name and QR as before the boxes`, async () => {
+        const body = await labelJson(ctx, ROUTES.orderLabel(IDS.mailOrder, q.json));
+        eq(body.settings?.stock, stockId, "the stock the labels are laid out on");
+        rows[stockId] = {};
+        labelsBy[stockId] = {};
+        const out = [];
+        const wrong = [];
+        for (const { bag, cards } of bags) {
+          const e = (body.bags ?? []).find((b) => b.id === bag.id);
+          assert(e?.labels?.length === 1, `${bag.bag_code}: no label`);
+          const label = e.labels[0];
+          eq(label.cardCodes, cards.map((c) => c.card_code), `${bag.bag_code}: cards listed`);
+          labelsBy[stockId][bag.bag_code] = label;
+          rows[stockId][bag.bag_code] = lcpRows(label, stockId, LCP_WANT, wrong);
+          const all = texts(label).map((x) => x.text).join(" | ");
+          assert(!all.includes(LCP_DRAFT), `${bag.bag_code}: "${LCP_DRAFT}" (never submitted) is on the label`);
+          if (stockId === "4x6") {
+            for (const c of cards) assert(texts(label).some((x) => x.text === c.card_name), `${bag.bag_code}: "${c.card_name}" not printed in full on 4 x 6`);
+          }
+          out.push(`${bag.bag_code}: ${lcpSizes(label, stockId, bag.bag_code, "Test Customer A")}; ${rows[stockId][bag.bag_code].map((r) => `${lcpTail(r.code)} ${r.value ? `PG "${r.value}"` : r.pg ? "PG ____" : "(no PG)"}`).join(", ")}`);
+        }
+        assert(!wrong.length, wrong.join("; "));
+        return out.join(" · ");
+      }, { critical: stockId === "4x6", shot: false });
+
+      await s.step(`${stockId}: each bag's own route (?format=json) draws the same label as the order's`, async () => {
+        for (const { bag } of bags) {
+          const one = await labelJson(ctx, ROUTES.bagLabel(bag.id, q.json));
+          eq(one.bags?.[0]?.labels?.[0], labelsBy[stockId][bag.bag_code], `${bag.bag_code}: the bag route's label`);
+        }
+        return `${bags.length} bag routes`;
+      }, { shot: false });
+
+      await s.step(`${stockId} PDF (order route${q.pdf ? ` ${q.pdf}` : ""}): one stroked box per card where the layout puts it, "PG" and its line per paid card (none on 03), the pre-grades in the text, "${LCP_DRAFT}" absent; name and QR as the layout`, async () => {
+        assert(rows[stockId], "no layout (see the JSON step)");
+        const doc = await labelPdf(ctx, ROUTES.orderLabel(IDS.mailOrder, q.pdf));
+        eq(doc.getPageCount(), bags.length, "PDF pages (one per bag)");
+        const ordered = bags.map((b) => b.bag.bag_code);
+        const json = await labelJson(ctx, ROUTES.orderLabel(IDS.mailOrder, q.json));
+        const out = [];
+        json.bags.forEach((e, i) => {
+          assert(ordered.includes(e.bagCode), `page ${i + 1}: ${e.bagCode}`);
+          const drawn = lcpReadPdfPage(doc, doc.getPage(i));
+          const r = lcpCheckPdfPage(drawn, labelsBy[stockId][e.bagCode], rows[stockId][e.bagCode], { customerName: "Test Customer A", absent: [LCP_DRAFT] });
+          out.push(`p${i + 1} ${e.bagCode}: ${rows[stockId][e.bagCode].length} boxes, ${rows[stockId][e.bagCode].filter((x) => x.pg).length} PG, name ${r.name.toFixed(2)} pt, QR ${r.qr.toFixed(1)} pt`);
+        });
+        return out.join("; ");
+      }, { shot: false });
+    }
+
+    await s.step("Katasymbol picked (this browser): the order page's Print baggy label, then Print 2 labels, downloads one 400 x 640 picture per bag: black box sides, empty middles, the paid cards' PG lines, the pre-grades and nothing on the blank lines; both bags stamped printed", async () => {
+      assert(rows["50x80mm"], "no 50 x 80 mm layout (see its JSON step)");
+      await ctx.addInitScript(() => { try { localStorage.setItem("intake_label_printer", "katasymbol"); } catch { /* private mode */ } });
+      const w = await watchPrints(ctx);
+      await goto(page, ROUTES.order(IDS.mailOrder));
+      const baggy = page.getByRole("button", { name: /^print baggy label$/i }).first();
+      await baggy.waitFor({ timeout: 60_000 });
+      await baggy.click();
+      const printed = await tapPrint(page, w);
+      const pngs = await until(async () => { const d = (await printsSince(page, w, 0)).filter((x) => x.kind === "download" && /\.png$/i.test(x.name ?? "")); return d.length >= bags.length ? d : null; }, 20_000);
+      assert(pngs, `"${printed.name}": ${printed.signs.map((x) => x.text).join("; ").slice(0, 200)}: not ${bags.length} pictures`);
+      const out = [];
+      for (const { bag } of bags) {
+        const d = pngs.filter((x) => x.name.includes(bag.bag_code));
+        eq(d.length, 1, `pictures named after ${bag.bag_code} (${pngs.map((x) => x.name).join(", ")})`);
+        const buf = fs.readFileSync(await d[0].download.path());
+        fs.writeFileSync(path.join(OUT, `labels-checkbox-pg-${bag.bag_code}-katasymbol.png`), buf);
+        out.push(`${d[0].name} ${lcpCheckPng(buf, labelsBy["50x80mm"][bag.bag_code], rows["50x80mm"][bag.bag_code])}`);
+      }
+      out.push(await laStamped(IDS.mailOrder));
+      return `"${printed.name}": ${out.join("; ")}`;
+    });
+
+    await s.step("staff mark 03 for a pre-grade (API flag, as on the order page): the next label has a blank PG line on 03, on both stocks", async () => {
+      const t = await tables();
+      const r = await api(ctx, "POST", `/api/admin/cards/${lcpCard(t, "CD-2549-03").id}/pregrade`, { action: "flag", selected: true });
+      assert(r.status === 200, `pre-grade flag: HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 160)}`);
+      const G = bags.find((b) => b.bag.bag_code === "CD-2549-G").bag;
+      const out = [];
+      for (const [stockId, q] of Object.entries(LCP_STOCKS)) {
+        const one = await labelJson(ctx, ROUTES.bagLabel(G.id, q.json));
+        const got = lcpRows(one.bags[0].labels[0], stockId, { ...LCP_WANT, "CD-2549-03": null });
+        out.push(`${stockId}: ${got.map((x) => `${lcpTail(x.code)} ${x.value ?? (x.pg ? "____" : "-")}`).join(", ")}`);
+      }
+      return out.join("; ");
+    }, { shot: false });
+
+    await s.step("a pre-grade edited after it was submitted (API edit 02 → \"PSA 9\"): the next label prints the new one", async () => {
+      const t = await tables();
+      const r = await api(ctx, "POST", `/api/admin/cards/${lcpCard(t, "CD-2549-02").id}/pregrade`, { action: "edit", result: "PSA 9" });
+      assert(r.status === 200, `pre-grade edit: HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 160)}`);
+      const G = bags.find((b) => b.bag.bag_code === "CD-2549-G").bag;
+      const one = await labelJson(ctx, ROUTES.bagLabel(G.id, "?format=json"));
+      const got = lcpRows(one.bags[0].labels[0], "4x6", { ...LCP_WANT, "CD-2549-02": "PSA 9", "CD-2549-03": null });
+      return got.map((x) => `${lcpTail(x.code)} ${x.value ?? "____"}`).join(", ");
+    }, { shot: false });
+
+    let big = null;
+    await s.step("a bag of 16 with no pre-grades paid for (CD-2600 Gold, received 2026-11-20): every listed row has its box and no PG field on both stocks; name and QR as before the boxes; cards listed vs before", async () => {
+      const gold = IDS.bigCards.filter((_, i) => BIG_CARD_TIERS[i] === "premium").slice(0, 16);
+      await receiveViaApi(ctx, IDS.bigOrder, gold, "2026-11-20");
+      [big] = receivedByBag(await tables(), IDS.bigOrder);
+      eq(big?.cards.length, 16, "cards in the bag");
+      const out = [];
+      for (const [stockId, q] of Object.entries(LCP_STOCKS)) {
+        const label = (await labelJson(ctx, ROUTES.bagLabel(big.bag.id, q.json))).bags[0].labels[0];
+        const r = lcpRows(label, stockId, {});
+        const base = LCP_BASE[stockId]["CD-2600-G"];
+        const sizes = lcpSizes(label, stockId, big.bag.bag_code, BIG_CUSTOMER_NAME);
+        out.push(`${stockId}: ${r.length} of 16 listed (${base.listed} before the boxes), no PG, ${sizes}`);
+      }
+      return out.join("; ");
+    }, { shot: false });
+
+    await s.step("an older order that paid for 2 pre-grades with no card flagged (a \"pregrade\" service line on CD-2600): the label can't tell which, so every listed row of the bag gets a blank PG line, on both stocks", async () => {
+      assert(big, "no CD-2600 bag (see the step before)");
+      const { error } = await mockDb(mockUrl).from("order_services").insert({ id: "1a00000d-0000-4000-8000-000000000001", order_id: IDS.bigOrder, service_id: "pregrade", service_name: "Pregrade", price_cents: 2500, quantity: 2 });
+      assert(!error, `order_services: ${error?.message}`);
+      const out = [];
+      for (const [stockId, q] of Object.entries(LCP_STOCKS)) {
+        const label = (await labelJson(ctx, ROUTES.bagLabel(big.bag.id, q.json))).bags[0].labels[0];
+        const r = lcpRows(label, stockId, Object.fromEntries(label.cardCodes.map((c) => [c, null])));
+        const sizes = lcpSizes(label, stockId, big.bag.bag_code, BIG_CUSTOMER_NAME);
+        out.push(`${stockId}: ${r.length} of 16 listed, ${r.filter((x) => x.pg).length} blank PG lines, ${sizes}`);
+      }
+      return out.join("; ");
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, LCP_SCENARIOS);
+
+// ─── The plain Scan page (owner, Nov 26: "I want the page to be pretty plain") ───────────────────
+// components/intake/scan/** (wording: the BUILDER's ui-text.md, in UI.plain*). Nothing shows until
+// a scan, and every scan REPLACES the view. A bag or order shows only its cards still IN the bag
+// (one left: selected by itself; else tap one); a spot (holder or desk) with a card shows that card
+// with its order, selected. With a card selected, an EMPTY spot scanned once asks "Scan CLAMP 07
+// again to move CD-2549-07 here"; the same spot again (within ~30 s, no scan in between) moves it
+// through the assign/move API (a station sets the step, a desk doesn't), then the page goes back to
+// plain. A full spot switches the selection; the card's own spot moves nothing. The DONE sign
+// twice marks the selected card done (back in its bag). Done / Take out are taps only.
+// Setup (plainSetup): CD-2549 Gold 01-04 (bag CD-2549-G) + Platinum 07-08 (CD-2549-P) and CD-2600-01
+// (CD-2600-G) received (trackSetup), CLAMP 01..07 and HUMIDITY PRESS 01..04, a receiving photo on
+// each of them; CD-2549-07 in HUMIDITY PRESS 04 (step Humidity Press), put in 2 h 5 min ago; LOC-DESK.
+const PLAIN = {
+  spot: { code: "LOC-HUMIDITY-PRESS-04", name: "HUMIDITY PRESS 04", step: "Humidity Press" },
+  card: "CD-2549-07", cardName: "Test Card Platinum One", customer: BO_CUSTOMER, order: ORDER_NUMBERS.mailOrder,
+  bag: "CD-2549-P", tier: "Platinum", due: "2026-12-07", agoMin: 125,
+  empty: { code: "LOC-CLAMP-07", name: "CLAMP 07", step: "Clamp Work" },
+  empty2: { code: "LOC-CLAMP-06", name: "CLAMP 06", step: "Clamp Work" },
+  done: { code: "LOC-DONE", name: "DONE" },
+};
+/** The cards whose places the plain scenarios watch ("nothing moved"). */
+const PLAIN_WATCH = [...BO_GOLD, "CD-2549-07", "CD-2549-08", "CD-2600-01"];
+
+export async function plainSetup(ctx, mockUrl, { desk = true } = {}) {
+  const t0 = await trackSetup(ctx, { clamp: 7, "humidity-press": 4 });
+  await setReceivingPhotos(mockUrl, [...BO_GOLD, "CD-2549-07", "CD-2549-08", "CD-2600-01"].map((c) => cardIdOf(t0, c)));
+  await plainPut(ctx, mockUrl, t0, PLAIN.card, PLAIN.spot.code);
+  if (desk) await ensureDesk(ctx);
+  const t = await tables();
+  eq(cardsIn(t, PLAIN.spot.code), [PLAIN.card], `cards in ${PLAIN.spot.name}`);
+  eq(latestStage(t, cardIdOf(t, PLAIN.card)), PLAIN.spot.step, `${PLAIN.card} step`);
+  for (const c of ["CD-2549-01", "CD-2549-04", "CD-2549-08", "CD-2600-01"]) eq(cardByCode(t, c).location_id ?? null, null, `${c} in its bag`);
+  return t;
+}
+/** Put a card in a spot through the API (setup; force: setup doesn't depend on limits), as if `agoMin` minutes ago. */
+export async function plainPut(ctx, mockUrl, t, code, spot, agoMin = PLAIN.agoMin) {
+  await assignOk(ctx, spot, [cardIdOf(t, code)], true);
+  await mockUpdate(mockUrl, "cards", { located_at: new Date(Date.now() - agoMin * 60_000).toISOString() }, "card_code", code);
+}
+
+/**
+ * What a person sees in <main>: the text of visible elements (no screen-reader-only lines, nothing
+ * faded out or hidden, a closed <details> left out), one entry per block.
+ */
+const seenLines = (p) => p.locator("main").first().evaluate((main) => {
+  const lines = new Map();
+  const walk = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const el = n.parentElement;
+    const t = (n.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (!el || !t || el.closest(".sr-only")) continue;
+    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 2 || r.height <= 2) continue;
+    let b = el;
+    while (b !== main && b.parentElement && /^(inline|contents)$/.test(getComputedStyle(b).display)) b = b.parentElement;
+    lines.set(b, [...(lines.get(b) ?? []), t]);
+  }
+  return [...lines.values()].map((x) => x.join(" "));
+}).catch(() => []);
+const seenText = async (p) => (await seenLines(p)).join("\n");
+const oneLine = (s) => String(s).replace(/\n/g, " / ");
+/** Wait until the page shows `re`; the words around it, else a failure quoting the page. */
+async function plainSays(p, re, what, ms = 20_000) {
+  const hit = await until(async () => {
+    const x = flat(await seenText(p));
+    const m = re.exec(x);
+    return m ? x.slice(Math.max(0, m.index - 30), m.index + m[0].length + 40) : null;
+  }, ms);
+  assert(hit, `no ${what} (/${re.source}/; the page shows "${oneLine(await seenText(p)).slice(0, 300)}")`);
+  return hit;
+}
+/** Every track POST the page sends (path, body), for "nothing was sent". */
+function watchTrackPosts(p) {
+  const posts = [];
+  p.on("request", (r) => {
+    if (r.method() !== "POST" || !/\/api\/admin\/track\//.test(r.url())) return;
+    let body = {};
+    try { body = JSON.parse(r.postData() ?? "{}"); } catch { /* not JSON */ }
+    posts.push({ path: new URL(r.url()).pathname, body });
+  });
+  return posts;
+}
+const SAVES = /\/api\/admin\/track\/(assign|move|done|release)$/;
+const savesIn = (posts, from = 0) => posts.slice(from).filter((x) => SAVES.test(x.path));
+/** Where the watched cards are, which are done, how many moves and step events there are. */
+function plainSnap(t) {
+  return {
+    cards: PLAIN_WATCH.map((c) => {
+      const x = cardByCode(t, c);
+      return `${c} ${t.locations.find((l) => l.id === x?.location_id)?.code ?? "(bag)"}${x?.completed ? " done" : ""}`;
+    }),
+    moves: t.card_moves.length,
+    steps: stageEventCount(t),
+  };
+}
+/** Nothing saved since `before` (a snapshot) and `posts[from..]`: the database and the requests. */
+async function nothingMoved(before, posts, from, what) {
+  await sleep(1_500);
+  const sent = savesIn(posts, from);
+  assert(!sent.length, `${what}: the page sent ${sent.map((x) => `${x.path} ${JSON.stringify(x.body).slice(0, 80)}`).join(" | ")}`);
+  eq(plainSnap(await tables()), plainSnap(before), `${what}: places, done, moves, steps`);
+}
+/** Is the card shown as a card: its photos, or its Card ID on a line other than "N more cards are out"? */
+async function plainShown(p, code) {
+  if (await UI.scanCardPhotos(p, code).count()) return "its photos";
+  const re = new RegExp(`${esc(code)}(?![0-9-])`);
+  const line = (await seenLines(p)).find((l) => re.test(l) && !UI.plainOutAny.test(l));
+  return line ? `"${line.slice(0, 80)}"` : null;
+}
+/** Wait until every card of `codes` is shown (with its photos list) and none of `hidden` is. */
+async function plainShows(p, codes, hidden = [], ms = 30_000) {
+  const ok = await until(async () => {
+    for (const c of codes) if (!(await UI.scanCardPhotos(p, c).count())) return false;
+    return true;
+  }, ms);
+  const missing = [];
+  for (const c of codes) if (!(await UI.scanCardPhotos(p, c).count())) missing.push(c);
+  assert(ok && !missing.length, `not shown: ${missing.join(", ")} (the page shows "${oneLine(await seenText(p)).slice(0, 300)}")`);
+  const extra = [];
+  for (const c of hidden) { const how = await plainShown(p, c); if (how) extra.push(`${c} (${how})`); }
+  assert(!extra.length, `shown but must not be: ${extra.join(", ")}`);
+}
+/**
+ * The card is picked: the top panel says "Picked: CD-2549-07" (a message such as "CLAMP 07 already
+ * has …" takes the panel's place while it shows), and the picked card's view ([data-picked-card],
+ * named "CD-2549-07 <name>") is the one on screen.
+ */
+async function pickedCheck(p, code) {
+  const view = UI.plainPickedView(p, code);
+  const seen = await until(async () => {
+    const x = flat(await UI.scanReady(p).innerText().catch(() => ""));
+    const shown = await view.isVisible().catch(() => false);
+    return shown ? (UI.plainPicked(code).test(x) ? `"${x.slice(0, 80)}"` : `its card view (the panel says "${x.slice(0, 80)}")`) : null;
+  }, 10_000);
+  assert(seen, `${code} isn't the picked card (the panel says "${flat(await UI.scanReady(p).innerText().catch(() => "")).slice(0, 160)}"; card views: ${await p.locator("main [data-picked-card]").count()})`);
+  const others = await p.locator("main [data-picked-card]").evaluateAll((els, c) => els.filter((e) => !(e.getAttribute("aria-label") ?? "").startsWith(`${c} `) && e.checkVisibility()).length, code);
+  assert(!others, `${others} other card view(s) on screen`);
+  return seen;
+}
+/** Only the waiting panel: "Ready to scan", and no Card, Bag or order ID, photo, card list or card button. */
+async function plainOnly(p, when) {
+  await until(async () => UI.readyToScan.test(flat(await UI.scanReady(p).innerText().catch(() => ""))), 15_000);
+  await sleep(600);
+  const panel = flat(await UI.scanReady(p).innerText().catch(() => ""));
+  const text = await seenText(p);
+  const problems = [];
+  if (!UI.readyToScan.test(panel)) problems.push(`the top panel says "${panel.slice(0, 120)}"`);
+  const codes = [...new Set(text.match(/\bCD-\d{3,5}(?:-[A-Z0-9]{1,3})?\b/g) ?? [])];
+  if (codes.length) problems.push(`codes shown: ${codes.join(", ")}`);
+  const imgs = await p.locator("main img").evaluateAll((els) => els.filter((e) => e.checkVisibility()).length);
+  if (imgs) problems.push(`${imgs} image(s)`);
+  if (await p.locator("main").first().getByRole("list", { name: /^photos of /i }).count()) problems.push("a card's photos");
+  const buttons = (await p.locator("main").first().getByRole("button").evaluateAll((els) => els.filter((e) => e.checkVisibility())
+    .map((e) => (e.getAttribute("aria-label") || e.textContent || "").replace(/\s+/g, " ").trim()))).filter(Boolean);
+  const acts = buttons.filter((b) => /\b(done|take out|move|put in|assign|select|mark)\b/i.test(b));
+  if (acts.length) problems.push(`buttons: ${acts.join(", ")}`);
+  assert(!problems.length, `${when}: ${problems.join(" | ")} (the page shows "${oneLine(text).slice(0, 300)}")`);
+  return `shows "${oneLine(text).slice(0, 140)}"; buttons: ${buttons.join(", ") || "none"}`;
+}
+/** The smallest visible element in <main> whose text matches `re`: where it is on the screen and whether it is covered. */
+const messageBox = (p, re) => p.locator("main").first().evaluate((main, [src, flags]) => {
+  const rx = new RegExp(src, flags);
+  let best = null;
+  for (const el of main.querySelectorAll("*")) {
+    if (el.closest(".sr-only") || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    if (!rx.test((el.innerText || "").replace(/\s+/g, " "))) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3) continue;
+    if (!best || r.width * r.height < best.area) best = { el, area: r.width * r.height };
+  }
+  if (!best) return null;
+  const r = best.el.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + Math.min(24, r.width / 2), r.top + Math.min(r.height / 2, 14));
+  const covered = !(hit && (hit === best.el || best.el.contains(hit) || hit.contains(best.el)));
+  return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: window.innerHeight, vw: window.innerWidth, covered, text: best.el.innerText.replace(/\s+/g, " ").slice(0, 90) };
+}, [re.source, re.flags]).catch(() => null);
+/** `re` is on the first screen where the page is now (no scrolling by hand), not covered. */
+async function messageOnScreen(p, re, what) {
+  const b = await until(() => messageBox(p, re), 15_000);
+  assert(b, `no ${what} on the page ("${oneLine(await seenText(p)).slice(0, 200)}")`);
+  const problems = [];
+  if (b.top < 0 || b.bottom > b.vh) problems.push(`at ${b.top}-${b.bottom}px of ${b.vh}px`);
+  if (b.covered) problems.push("covered");
+  assert(!problems.length, `${what} "${b.text}": ${problems.join(", ")}`);
+  return `${what} at ${b.top}px`;
+}
+/** Wait for the save a scan or tap makes (POST assign/move/done/release), started before it. */
+const saveAwaited = (p, re = SAVES, ms = 60_000) => p.waitForResponse((r) => re.test(new URL(r.url()).pathname) && r.request().method() === "POST", { timeout: ms });
+const sentOf = (res) => { try { return JSON.parse(res.request().postData() ?? "{}"); } catch { return {}; } };
+/** New card_moves rows of a card since `before` as [action, from code, to code, step before, step after]. */
+function newMoves(before, after, code) {
+  const c = cardByCode(after, code);
+  const at = (id) => (id ? after.locations.find((l) => l.id === id)?.code ?? id : null);
+  return movesOf(after, c.id).slice(movesOf(before, c.id).length).map((m) => [m.action, at(m.from_location_id), at(m.to_location_id), m.stage_before ?? null, m.stage_after ?? null]);
+}
+/** Back to plain after a move (or a moment showing the moved card): no card or prompt left, "Ready to scan". */
+async function backToPlain(p, ms = 20_000) {
+  const t0 = Date.now();
+  const ok = await until(async () => {
+    if (!UI.readyToScan.test(flat(await UI.scanReady(p).innerText().catch(() => "")))) return false;
+    if (await p.locator("main").first().getByRole("list", { name: /^photos of /i }).count()) return false;
+    return !UI.plainAgainAny.test(await seenText(p));
+  }, ms);
+  assert(ok, `not back to plain after ${Math.round((Date.now() - t0) / 1000)} s (the page shows "${oneLine(await seenText(p)).slice(0, 300)}")`);
+  const left = oneLine(await seenText(p));
+  return `plain after ${((Date.now() - t0) / 1000).toFixed(1)} s ("${left.slice(0, 120)}")`;
+}
+/** A phone (iPhone 13) with its scanner and the track POSTs it sends. */
+async function plainPhone(browser, appUrl, name) {
+  const phone = await phoneContext(browser, appUrl);
+  const p = phone.page;
+  return {
+    ...phone, p, scan: scannerOn(p), posts: watchTrackPosts(p),
+    shot: (n, full = true) => p.screenshot({ path: path.join(OUT, `${name}-${n}.png`), fullPage: full }).catch(() => {}),
+    noErrors: () => assert(!phone.errors.length, phone.errors.slice(0, 3).join(" | ").slice(0, 300)),
+  };
+}
+/** Scan a spot holding `code` and wait until that card shows (selected). */
+async function plainPick(p, scan, spotCode, code) {
+  await scan(spotCode);
+  await plainShows(p, [code]);
+}
+
+
+// The notes scenario's card: its own note and known defect, its order's customer note (the seed's) and a
+// staff note (each box: UI.plainNoteLabel, its data-note hook)
+const PLAIN_NOTES = {
+  card: "CD-2549-08", spot: { code: "LOC-HUMIDITY-PRESS-03", name: "HUMIDITY PRESS 03" },
+  boxes: [
+    { what: "card notes", hook: "card", table: "cards", column: "notes", text: "Test: keep the sleeve on while it dries." },
+    { what: "known defects", hook: "defects", table: "cards", column: "known_defects", text: "Test: a small dent on the top edge." },
+    { what: "customer notes", hook: "order", table: "orders", column: "customer_notes", text: BO_NOTE },
+    { what: "staff notes", hook: "staff", table: "orders", column: "internal_notes", text: "Test: the owner called about this one." },
+  ],
+  // another card's note (CD-2549-04's, from the seed): never on this card's view
+  other: BO_CARD_NOTE.text,
+};
+/**
+ * Each of PLAIN_NOTES.boxes on the page as it is (nothing tapped): the smallest visible element with
+ * its label (UI.plainNoteLabel) and its text, holding no other box's text (its own box), near the
+ * card's photos (from 200 px above them to 900 px below; beside them on a wide screen); no other
+ * card's note. Returns where each box is.
+ */
+async function checkNoteBoxes(p, code, whats = PLAIN_NOTES.boxes.map((b) => b.what)) {
+  const photos = UI.scanCardPhotos(p, code).first();
+  await photos.waitFor({ timeout: 15_000 });
+  const pb = await photos.evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top + window.scrollY, bottom: r.bottom + window.scrollY, left: r.left, right: r.right }; });
+  const boxes = PLAIN_NOTES.boxes.filter((b) => whats.includes(b.what)).map((b) => ({ what: b.what, hook: b.hook, text: flat(b.text), label: UI.plainNoteLabel[b.what].source }));
+  let last = [];
+  const found = await until(async () => {
+    const f = await p.locator("main").first().evaluate((main, [list, all]) => {
+      const els = [...main.querySelectorAll("*")].filter((el) => !el.closest(".sr-only") && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+      return list.map((b) => {
+        const label = new RegExp(b.label, "i");
+        // the page's own hook (data-note="card|defects|order|staff"), else the smallest box with the label and the text
+        const hooked = els.find((el) => el.getAttribute("data-note") === b.hook);
+        let best = hooked ? { el: hooked, a: 0 } : null;
+        if (hooked && !(label.test(hooked.innerText || "") && (hooked.innerText || "").replace(/\s+/g, " ").includes(b.text))) {
+          return { what: b.what, wrong: (hooked.innerText || "").replace(/\s+/g, " ").slice(0, 120) };
+        }
+        if (!hooked) for (const el of els) {
+          const t = (el.innerText || "").replace(/\s+/g, " ");
+          if (!t.includes(b.text) || !label.test(t)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 3 || r.height < 3) continue;
+          if (!best || r.width * r.height < best.a) best = { el, a: r.width * r.height };
+        }
+        if (!best) return { what: b.what, missing: true };
+        const r = best.el.getBoundingClientRect();
+        const t = best.el.innerText.replace(/\s+/g, " ");
+        return { what: b.what, hooked: !!hooked, top: Math.round(r.top + window.scrollY), bottom: Math.round(r.bottom + window.scrollY), left: Math.round(r.left), right: Math.round(r.right), others: all.filter((o) => o.what !== b.what && t.includes(o.text)).map((o) => o.what), text: t.slice(0, 100) };
+      });
+    }, [boxes, PLAIN_NOTES.boxes.map((b) => ({ what: b.what, text: flat(b.text) }))]);
+    last = f;
+    return f.every((x) => !x.missing && !x.wrong) ? f : null;
+  }, 10_000) ?? last;
+  const problems = [];
+  for (const b of boxes) {
+    const x = found.find((y) => y.what === b.what);
+    if (!x || x.missing) { problems.push(`${b.what}: no box with /${b.label}/ and "${b.text.slice(0, 40)}…"`); continue; }
+    if (x.wrong) { problems.push(`${b.what}: its box [data-note="${b.hook}"] says "${x.wrong}"`); continue; }
+    if (x.others.length) problems.push(`${b.what}: its box also holds ${x.others.join(", ")} ("${x.text}")`);
+    const beside = x.left >= pb.right - 1 && x.top < pb.bottom + 700;
+    if (!beside && (x.top < pb.top - 200 || x.top > pb.bottom + 900)) problems.push(`${b.what}: at ${x.top}px, the photos at ${Math.round(pb.top)}-${Math.round(pb.bottom)}px`);
+  }
+  const text = await seenText(p);
+  if (text.includes(PLAIN_NOTES.other)) problems.push(`another card's note shown ("${PLAIN_NOTES.other}")`);
+  assert(!problems.length, `${problems.join(" | ")} (the page shows "${oneLine(text).slice(0, 400)}")`);
+  return found.map((x) => `${x.what}${x.hooked ? "" : " (no data-note hook)"} ${x.left >= pb.right - 1 ? "beside the photos" : `${x.top - Math.round(pb.bottom)}px under the photos`}`).join("; ");
+}
+
+
+/**
+ * The page's sounds, told apart by the vibration each one starts (feedback.ts beep(): navigator.vibrate is
+ * called for every kind, sound on or off): read 35, pending [40,80,40], soft 15, ok 20, error [120,60,120].
+ * An init script records the calls; `vibes(p)` gives the kinds in order.
+ */
+const VIBE_KIND = { "35": "read", "40,80,40": "pending", "15": "soft", "20": "ok", "120,60,120": "error" };
+const watchVibes = (c) => c.addInitScript(() => {
+  window.__vibes = [];
+  const rec = (pattern) => { window.__vibes.push(Array.isArray(pattern) ? pattern.join(",") : String(pattern)); return true; };
+  try { Object.defineProperty(Navigator.prototype, "vibrate", { value: rec, configurable: true, writable: true }); } catch { navigator.vibrate = rec; }
+});
+const vibes = (p) => p.evaluate(() => window.__vibes ?? []).then((list) => list.map((x) => VIBE_KIND[x] ?? `vibrate(${x})`)).catch(() => []);
+
+const SCAN_PLAIN_SCENARIOS = {
+  // Plain by default; every scan replaces the view; a reload starts plain again
+  async "scan-plain-page"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}; bags CD-2549-G (01-04) and CD-2600-G (CD-2600-01) in their bags`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-page");
+    try {
+      await s.step(`390: after a load, only "Ready to scan" (no card, Card/Bag/order ID, photo, list or card button)`, async () => {
+        await goto(p, ROUTES.scan);
+        await UI.scanReady(p).waitFor({ timeout: 60_000 });
+        const note = await plainOnly(p, "after a load");
+        await shot("01-plain", false);
+        return note;
+      }, { critical: true, shot: false });
+      await s.step(`bag A (CD-2549-G): its 4 cards`, async () => {
+        await scan("CD-2549-G");
+        await gotItSeen(p, "CD-2549-G", 3_000).catch(() => {});
+        await plainShows(p, BO_GOLD);
+        await shot("02-bag-a");
+      }, { critical: true, shot: false });
+      await s.step(`then bag B (CD-2600-G, another customer): its card, and nothing of A remains (no CD-2549 code, no "${BO_CUSTOMER}", no A photo)`, async () => {
+        await scan("CD-2600-G");
+        await plainShows(p, ["CD-2600-01"]);
+        await sleep(1_800); // past the "Got it" flash
+        const text = await seenText(p);
+        const all = flat(await scanMain(p));
+        const problems = [];
+        if (/CD-2549/.test(text)) problems.push(`shows ${[...new Set(text.match(/CD-2549(-[A-Z0-9]+)?/g))].join(", ")}`);
+        const hidden = !/CD-2549/.test(text) && /CD-2549/.test(all) ? `; not on screen but in the page's text: "${all.slice(Math.max(0, all.indexOf("CD-2549") - 40), all.indexOf("CD-2549") + 60)}"` : "";
+        if (new RegExp(`${esc(BO_CUSTOMER)}(?![a-z])`).test(text)) problems.push(`shows "${BO_CUSTOMER}"`);
+        for (const c of BO_GOLD) if (await UI.scanCardPhotos(p, c).count()) problems.push(`${c}'s photos`);
+        await shot("03-bag-b");
+        assert(!problems.length, `${problems.join(" | ")} (the page shows "${oneLine(text).slice(0, 300)}")`);
+        eq(savesIn(posts), [], "saves sent by the scans");
+        return `shows "${oneLine(text).slice(0, 120)}"${hidden}`;
+      }, { shot: false });
+      await s.step(`reloaded: only "Ready to scan" again (nothing kept from the scans before)`, async () => {
+        await goto(p, ROUTES.scan);
+        await UI.scanReady(p).waitFor({ timeout: 60_000 });
+        return plainOnly(p, "after a reload");
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // A bag or order shows only its cards still IN the bag; one left is selected by itself
+  async "scan-plain-bag"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}; CD-2549-02 in CLAMP 05, CD-2549-03 on ${DESK}; 01, 04, 08 in their bags`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      await plainPut(ctx, mockUrl, t, "CD-2549-02", "LOC-CLAMP-05");
+      await plainPut(ctx, mockUrl, t, "CD-2549-03", DESK);
+      t = await tables();
+      eq([cardsIn(t, "LOC-CLAMP-05"), cardsIn(t, DESK)], [["CD-2549-02"], ["CD-2549-03"]], "CLAMP 05, DESK");
+    }, { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-bag");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`bag CD-2549-G: only 01 and 04 (still in the bag); 02 (CLAMP 05) and 03 (desk) not shown as cards; at most a short "2 more cards are out" line`, async () => {
+        await scan("CD-2549-G");
+        await plainShows(p, ["CD-2549-01", "CD-2549-04"], ["CD-2549-02", "CD-2549-03", "CD-2549-07", "CD-2549-08"]);
+        const out = (await seenLines(p)).filter((l) => UI.plainOutAny.test(l));
+        await shot("01-bag-g");
+        if (out.length) assert(UI.plainOut(2).test(out.join(" ")), `the "more cards are out" line: "${out.join(" / ")}"`);
+        return out.length ? `out line: "${out.join(" / ").slice(0, 120)}"` : 'no "more cards are out" line';
+      }, { critical: true, shot: false });
+      await s.step(`two cards in the bag: none selected by itself, so ${PLAIN.empty.name} scanned twice asks nothing and moves nothing`, async () => {
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await sleep(1_000);
+        const asked = UI.plainAgainAny.test(await seenText(p));
+        await scan(PLAIN.empty.code);
+        await nothingMoved(before, posts, from, `${PLAIN.empty.name} twice with nothing selected`);
+        assert(!asked, `"Scan … again" asked with nothing selected ("${oneLine(await seenText(p)).slice(0, 200)}")`);
+        return `the page shows "${oneLine(await seenText(p)).slice(0, 140)}"`;
+      }, { shot: false });
+      await s.step(`bag CD-2549-G again, tap CD-2549-04: selected; ${PLAIN.empty.name} once asks "Scan ${PLAIN.empty.name} again to move CD-2549-04 here" (nothing moves yet)`, async () => {
+        await scan("CD-2549-G");
+        await plainShows(p, ["CD-2549-01", "CD-2549-04"]);
+        const tap = UI.plainCardTap(p, "CD-2549-04");
+        await tap.waitFor({ timeout: 15_000 });
+        const box = await tap.boundingBox();
+        await tap.click();
+        await sleep(300);
+        const note = await pickedCheck(p, "CD-2549-04");
+        await shot("02-tapped");
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, "CD-2549-04"), "move question");
+        await nothingMoved(before, posts, from, "after one scan of the empty spot");
+        assert(box && box.height >= 44, `the card's tap target is ${Math.round(box?.height ?? 0)} px tall`);
+        return `${note}; tap target ${Math.round(box.width)}x${Math.round(box.height)} px`;
+      }, { shot: false });
+      await s.step(`bag CD-2549-P: only CD-2549-08 (07 is in ${PLAIN.spot.name}), selected by itself: ${PLAIN.empty2.name} once asks to move CD-2549-08; nothing moved (the bag scan dropped 04's waiting move)`, async () => {
+        const before = await tables();
+        const from = posts.length;
+        await scan("CD-2549-P");
+        await plainShows(p, ["CD-2549-08"], [PLAIN.card, "CD-2549-04"]);
+        const out = (await seenLines(p)).filter((l) => UI.plainOutAny.test(l));
+        if (out.length) assert(UI.plainOut(1).test(out.join(" ")), `the "more cards are out" line: "${out.join(" / ")}"`);
+        const note = await pickedCheck(p, "CD-2549-08");
+        await shot("03-bag-p-one");
+        await scan(PLAIN.empty2.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty2.name, "CD-2549-08"), "move question for the card selected by itself");
+        await nothingMoved(before, posts, from, "bag P, then one scan of the empty spot");
+        return `${note}${out.length ? `; out line: "${out.join(" / ").slice(0, 80)}"` : ""}`;
+      }, { shot: false });
+      await s.step(`the order label (CD-2549): only the cards in their bags (01, 04, 08); 02, 03, 07 (out) not shown as cards`, async () => {
+        await scan(PLAIN.order);
+        await plainShows(p, ["CD-2549-01", "CD-2549-04", "CD-2549-08"], ["CD-2549-02", "CD-2549-03", PLAIN.card]);
+        const out = (await seenLines(p)).filter((l) => UI.plainOutAny.test(l));
+        await shot("04-order");
+        if (out.length) assert(UI.plainOut(3).test(out.join(" ")), `the "more cards are out" line: "${out.join(" / ")}"`);
+        const notHere = [];
+        for (const c of ["CD-2549-05", "CD-2549-06", "CD-2549-09", "CD-2549-10"]) if (await plainShown(p, c)) notHere.push(c);
+        return `${out.length ? `out line: "${out.join(" / ").slice(0, 100)}"; ` : ""}not received, shown: ${notHere.join(", ") || "none"}`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // A spot with a card: the card and its order, selected
+  async "scan-plain-spot"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name} (put in ${PLAIN.agoMin} min ago)`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-spot");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`390: ${PLAIN.spot.name}: ${PLAIN.card} with its photos, name, Card ID, customer, order, tier, due date, step and time in the spot; selected`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await sleep(1_800);
+        const text = flat(await seenText(p));
+        const missing = [];
+        for (const [what, re] of [
+          ["name", nameRe(PLAIN.cardName)], ["Card ID", nameRe(PLAIN.card)], ["customer", nameRe(PLAIN.customer)],
+          ["order", orderNumberRe(PLAIN.order)], ["tier", new RegExp(`\\b${PLAIN.tier}\\b`, "i")], ["due", dueRe(PLAIN.due)],
+          ["step", new RegExp(`step:?\\s*${esc(PLAIN.spot.step)}|(?<![A-Z] ?)${esc(PLAIN.spot.step)}(?! \\d)`, "i")], ["time in the spot", /\b2 ?(hours?|hrs?|h)\b/i],
+        ]) if (!re.test(text)) missing.push(`${what} /${re.source}/`);
+        await shot("01-spot");
+        assert(!missing.length, `not shown: ${missing.join(", ")} (the page shows "${text.slice(0, 400)}")`);
+        const img = UI.scanCardPhotos(p, PLAIN.card).first().locator("img").first();
+        assert(await until(() => img.evaluate((el) => el.complete && el.naturalWidth > 0).catch(() => false), 15_000), "its photo did not load");
+        eq(savesIn(posts), [], "saves sent by the scan");
+        return pickedCheck(p, PLAIN.card);
+      }, { critical: true, shot: false });
+      await s.step(`it is selected: ${PLAIN.empty.name} once says "Scan ${PLAIN.empty.name} again to move ${PLAIN.card} here" (with its photo); nothing moves`, async () => {
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        const said = await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await sleep(1_800);
+        await shot("02-scan-again");
+        await nothingMoved(before, posts, from, "after one scan");
+        const thumbs = await p.locator('[data-scan-panel][data-panel="pending"] img').evaluateAll((els) => els.filter((e) => e.checkVisibility() && e.complete && e.naturalWidth > 0).length);
+        assert(thumbs > 0, "no thumbnail of the card in the waiting panel");
+        return `"${said}"; its thumbnail in the panel`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // Scan an empty spot twice to move the selected card there
+  async "scan-plain-move"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}; ${PLAIN.empty.name}, ${PLAIN.empty2.name} empty; CD-2600-01 alone in its bag`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-move");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name} (selects ${PLAIN.card}), ${PLAIN.empty.name} once: "Scan ${PLAIN.empty.name} again to move ${PLAIN.card} here"; nothing moves`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        const said = await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await nothingMoved(before, posts, from, "after one scan");
+        await shot("01-scan-again");
+        return said;
+      }, { critical: true, shot: false });
+      await s.step(`${PLAIN.empty.name} again: ${PLAIN.card} in ${PLAIN.empty.name} (one card_moves row from ${PLAIN.spot.name}, step ${PLAIN.empty.step} set by the station), ${PLAIN.spot.name} empty; at most one email; "${PLAIN.card} is in ${PLAIN.empty.name} now"`, async () => {
+        const before = await dump();
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty.code);
+        const res = await saved;
+        assert(res.status() < 300, `${new URL(res.url()).pathname} answered ${res.status()}: ${(await res.text()).slice(0, 200)}`);
+        const said = await plainSays(p, UI.plainMoved(PLAIN.card, PLAIN.empty.name), "moved line");
+        await shot("02-moved", false);
+        const after = await dump();
+        const t = after.tables;
+        eq([cardsIn(t, PLAIN.empty.code), cardsIn(t, PLAIN.spot.code)], [[PLAIN.card], []], `${PLAIN.empty.name}, ${PLAIN.spot.name}`);
+        eq(latestStage(t, cardIdOf(t, PLAIN.card)), PLAIN.empty.step, "step");
+        eq(newMoves(before.tables, t, PLAIN.card), [["move", PLAIN.spot.code, PLAIN.empty.code, PLAIN.spot.step, PLAIN.empty.step]], "card_moves rows (action, from, to, step before, after)");
+        const mails = mailsTo(after.emails.slice(before.emails.length), CUSTOMER_A);
+        assert(mails.length <= 1, `${mails.length} emails to the customer`);
+        return `${new URL(res.url()).pathname} ${JSON.stringify(sentOf(res)).slice(0, 120)}; "${said}"; ${mails.length} email(s)`;
+      }, { critical: true, shot: false });
+      await s.step("then back to plain (no card, no question left)", async () => backToPlain(p), { shot: false });
+      await s.step(`from a bag: CD-2600-G (CD-2600-01 alone, selected by itself), ${PLAIN.empty2.name} read twice 200 ms apart (one double read): it asks, nothing moves; ${PLAIN.empty2.name} again 2 s later: CD-2600-01 there (an assign row from its bag), step ${PLAIN.empty2.step}`, async () => {
+        await scan("CD-2600-G");
+        await plainShows(p, ["CD-2600-01"]);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty2.code);
+        await sleep(200);
+        await scanType(p, SCAN_LINK(PLAIN.empty2.code), { delay: 2 });
+        await plainSays(p, UI.plainAgain(PLAIN.empty2.name, "CD-2600-01"), "move question");
+        await nothingMoved(before, posts, from, "after a double read");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty2.code);
+        const res = await saved;
+        assert(res.status() < 300, `${new URL(res.url()).pathname} answered ${res.status()}`);
+        const t = await tables();
+        eq(cardsIn(t, PLAIN.empty2.code), ["CD-2600-01"], `cards in ${PLAIN.empty2.name}`);
+        eq(latestStage(t, cardIdOf(t, "CD-2600-01")), PLAIN.empty2.step, "step");
+        eq(newMoves(before, t, "CD-2600-01"), [["assign", null, PLAIN.empty2.code, null, PLAIN.empty2.step]], "card_moves rows (action, from, to, step before, after)");
+        await plainSays(p, UI.plainMoved("CD-2600-01", PLAIN.empty2.name), "moved line");
+        return `${new URL(res.url()).pathname} ${JSON.stringify(sentOf(res)).slice(0, 120)}`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // A different scan between the two cancels the move
+  async "scan-plain-cancel"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-cancel");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name}, ${PLAIN.empty.name}, another empty spot (${PLAIN.empty2.name}), ${PLAIN.empty.name}: nothing moves (each asks again)`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), `question for ${PLAIN.empty.name}`);
+        await scan(PLAIN.empty2.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty2.name, PLAIN.card), `question for ${PLAIN.empty2.name}`);
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), `question for ${PLAIN.empty.name} again`);
+        await nothingMoved(before, posts, from, `${PLAIN.empty.name}, ${PLAIN.empty2.name}, ${PLAIN.empty.name}`);
+      }, { shot: false });
+      await s.step(`${PLAIN.spot.name}, ${PLAIN.empty.name}, bag CD-2549-G, ${PLAIN.empty.name}: nothing moves`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await scan("CD-2549-G");
+        await plainShows(p, BO_GOLD);
+        await scan(PLAIN.empty.code);
+        await nothingMoved(before, posts, from, `${PLAIN.empty.name}, a bag, ${PLAIN.empty.name}`);
+      }, { shot: false });
+      await s.step(`${PLAIN.spot.name}, the DONE sign (asks), ${PLAIN.empty.name}, DONE: not done, nothing moves`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.done.code);
+        const asked = await plainSays(p, UI.plainDoneAgain(PLAIN.card), "Done question");
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await scan(PLAIN.done.code);
+        await plainSays(p, UI.plainDoneAgain(PLAIN.card), "Done question again");
+        await nothingMoved(before, posts, from, "DONE, a spot, DONE");
+        return asked;
+      }, { shot: false });
+      await s.step(`the waiting panel's Cancel, and Esc on the page (a computer), each drop the waiting move: ${PLAIN.empty.name} then asks again; nothing moves`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        const panel = () => UI.scanReady(p).innerText().then(flat).catch(() => "");
+        const dropped = async (how) => {
+          const ok = await until(async () => !UI.plainAgainAny.test(await panel()), 5_000);
+          assert(ok, `${how} left "${(await panel()).slice(0, 120)}"`);
+        };
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await p.locator("[data-scan-panel]").first().getByRole("button", { name: /^cancel$/i }).click();
+        await dropped("Cancel");
+        const after1 = await panel();
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question after Cancel");
+        await p.evaluate(() => { const a = document.activeElement; if (a && a !== document.body && typeof a.blur === "function") a.blur(); });
+        await p.keyboard.press("Escape");
+        await dropped("Esc");
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question after Esc");
+        await nothingMoved(before, posts, from, "Cancel / Esc between the scans");
+        return `after Cancel the panel says "${after1.slice(0, 80)}"`;
+      }, { shot: false });
+      await s.step(`(the flow works here) ${PLAIN.spot.name}, ${PLAIN.empty.name}, ${PLAIN.empty.name}: moved`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty.code);
+        eq((await saved).status(), 200, "POST");
+        eq(cardsIn(await tables(), PLAIN.empty.code), [PLAIN.card], `cards in ${PLAIN.empty.name}`);
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // Over 30 s between the two scans: no move (the page's clock is Playwright's, fast-forwarded)
+  async "scan-plain-timeout"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-timeout");
+    try {
+      // No hook in the page is needed: Playwright's clock fakes Date, performance.now and the timers
+      try {
+        await p.clock.install();
+        await goto(p, ROUTES.scan);
+        await UI.scanReady(p).waitFor({ timeout: 60_000 });
+      } catch (e) {
+        s.skip("over 30 s between the two scans: nothing moves", `the page's clock couldn't be faked (page.clock.install: ${String(e?.message ?? e).split("\n")[0].slice(0, 160)})`);
+        return;
+      }
+      await s.step(`${PLAIN.spot.name}, ${PLAIN.empty.name}, 35 s later ${PLAIN.empty.name}: nothing moves`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await p.clock.fastForward(35_000);
+        await sleep(300);
+        const left = oneLine(await seenText(p));
+        await scan(PLAIN.empty.code);
+        await nothingMoved(before, posts, from, "the second scan 35 s later");
+        const said = await saidOnPage(p, UI.plainExpired, 3_000);
+        return `after 35 s the page showed "${left.slice(0, 100)}"; the scan: ${said ? `"${said}"` : `"${oneLine(await seenText(p)).slice(0, 120)}"`}`;
+      }, { shot: false });
+      await s.step(`${PLAIN.spot.name}, ${PLAIN.empty.name}, 20 s later ${PLAIN.empty.name}: moved (inside the window)`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await p.clock.fastForward(20_000);
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/, 30_000);
+        await scan(PLAIN.empty.code);
+        eq((await saved).status(), 200, "POST");
+        eq(cardsIn(await tables(), PLAIN.empty.code), [PLAIN.card], `cards in ${PLAIN.empty.name}`);
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // A full spot switches the selection; nothing moves
+  async "scan-plain-full"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}, CD-2549-08 in ${PLAIN.empty.name}`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      await plainPut(ctx, mockUrl, t, "CD-2549-08", PLAIN.empty.code);
+      eq(cardsIn(await tables(), PLAIN.empty.code), ["CD-2549-08"], `cards in ${PLAIN.empty.name}`);
+    }, { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-full");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name} (selects ${PLAIN.card}), then the full ${PLAIN.empty.name}: nothing moves; CD-2549-08 shows, picked; "${PLAIN.empty.name} already has CD-2549-08" + "${PLAIN.card} didn't move…"`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainShows(p, ["CD-2549-08"]);
+        const said = await plainSays(p, UI.plainFull(PLAIN.empty.name, "CD-2549-08", PLAIN.card), "full-spot line naming both cards");
+        await sleep(1_800);
+        await shot("01-full");
+        await nothingMoved(before, posts, from, "a full spot scanned");
+        return `"${said}"; ${await pickedCheck(p, "CD-2549-08")}`;
+      }, { shot: false });
+      await s.step(`${PLAIN.empty.name} again (the selected card's own spot now): still nothing moves`, async () => {
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainShows(p, ["CD-2549-08"]);
+        await nothingMoved(before, posts, from, "the full spot scanned twice");
+      }, { shot: false });
+      await s.step(`the selection switched to CD-2549-08: ${PLAIN.empty2.name} once asks to move CD-2549-08; again: CD-2549-08 in ${PLAIN.empty2.name}, ${PLAIN.card} still in ${PLAIN.spot.name}`, async () => {
+        await scan(PLAIN.empty2.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty2.name, "CD-2549-08"), "move question for the switched selection");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty2.code);
+        eq((await saved).status(), 200, "POST");
+        const t1 = await tables();
+        eq([cardsIn(t1, PLAIN.empty2.code), cardsIn(t1, PLAIN.empty.code), cardsIn(t1, PLAIN.spot.code)], [["CD-2549-08"], [], [PLAIN.card]], `${PLAIN.empty2.name}, ${PLAIN.empty.name}, ${PLAIN.spot.name}`);
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // The spot the card is already in: nothing to move
+  async "scan-plain-same"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-same");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name} three times: nothing moves, no "Scan … again", ${PLAIN.card} still shown`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.spot.code);
+        await sleep(800);
+        const asked = UI.plainAgainAny.exec(await seenText(p));
+        await scan(PLAIN.spot.code);
+        await nothingMoved(before, posts, from, "its own spot scanned again");
+        await plainShows(p, [PLAIN.card]);
+        assert(!asked, `asked "${asked?.[0]}" for the spot the card is in`);
+        const said = await saidOnPage(p, UI.plainAlready(PLAIN.card, PLAIN.spot.name), 3_000);
+        return said ? `"${said}"` : `the page shows "${oneLine(await seenText(p)).slice(0, 140)}"`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // The desk counts as a spot (no limit; the step stays); a desk lists its cards to tap
+  async "scan-plain-desk"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    let deskName = "DESK";
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}; ${DESK}`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      deskName = placeOf(t, DESK).name;
+    }, { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-desk");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name}, the desk twice: ${PLAIN.card} on ${DESK}, step still ${PLAIN.spot.step} (no step event), one move row ${PLAIN.spot.name} -> desk, no email`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await dump();
+        const from = posts.length;
+        await scan(DESK);
+        const said = await plainSays(p, UI.plainAgain(deskName, PLAIN.card), "move question");
+        await nothingMoved(before.tables, posts, from, "after one desk scan");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(DESK);
+        const res = await saved;
+        assert(res.status() < 300, `${new URL(res.url()).pathname} answered ${res.status()}`);
+        const moved = await plainSays(p, UI.plainMoved(PLAIN.card, deskName), "moved line");
+        const after = await dump();
+        const t1 = after.tables;
+        eq([cardsIn(t1, DESK), cardsIn(t1, PLAIN.spot.code)], [[PLAIN.card], []], `${DESK}, ${PLAIN.spot.name}`);
+        eq(latestStage(t1, cardIdOf(t1, PLAIN.card)), PLAIN.spot.step, "step");
+        eq(stageEventCount(t1), stageEventCount(before.tables), "step events");
+        eq(newMoves(before.tables, t1, PLAIN.card), [["move", PLAIN.spot.code, DESK, PLAIN.spot.step, PLAIN.spot.step]], "card_moves rows (action, from, to, step before, after)");
+        eq(mailsTo(after.emails.slice(before.emails.length), CUSTOMER_A).length, 0, "emails");
+        return `"${said}"; "${moved}"`;
+      }, { critical: true, shot: false });
+      await s.step(`CD-2549-08 on the desk too (API); the desk scanned: both listed; tap CD-2549-08, ${PLAIN.empty2.name} twice: it moves there (step ${PLAIN.empty2.step}), ${PLAIN.card} stays on the desk`, async () => {
+        await plainPut(ctx, mockUrl, t, "CD-2549-08", DESK, 5);
+        await scan(DESK);
+        await plainShows(p, [PLAIN.card, "CD-2549-08"]);
+        await shot("01-desk-list");
+        const tap = UI.plainCardTap(p, "CD-2549-08");
+        await tap.waitFor({ timeout: 15_000 });
+        await tap.click();
+        await sleep(300);
+        const note = await pickedCheck(p, "CD-2549-08");
+        await scan(PLAIN.empty2.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty2.name, "CD-2549-08"), "move question");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty2.code);
+        eq((await saved).status(), 200, "POST");
+        const t1 = await tables();
+        eq([cardsIn(t1, PLAIN.empty2.code), cardsIn(t1, DESK)], [["CD-2549-08"], [PLAIN.card]], `${PLAIN.empty2.name}, ${DESK}`);
+        eq(latestStage(t1, cardIdOf(t1, "CD-2549-08")), PLAIN.empty2.step, "step");
+        return note;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // The DONE sign scanned twice marks the selected card done: back in its bag
+  async "scan-plain-done"({ ctx, s, browser, appUrl, mockUrl }) {
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, () => plainSetup(ctx, mockUrl), { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-done");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name}, the DONE sign once: it asks ("Scan DONE again …"); not done`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.done.code);
+        const said = await plainSays(p, UI.plainDoneAgain(PLAIN.card), "Done question");
+        await sleep(1_800);
+        await shot("01-done-again");
+        await nothingMoved(before, posts, from, "one DONE scan");
+        return said;
+      }, { critical: true, shot: false });
+      await s.step(`DONE again: ${PLAIN.card} done, back in its bag (no place), ${PLAIN.spot.name} empty, one done row, no email; "Done. Put it back in A's bag…"`, async () => {
+        const before = await dump();
+        const saved = saveAwaited(p, /\/api\/admin\/track\/done$/);
+        await scan(PLAIN.done.code);
+        const res = await saved;
+        assert(res.status() < 300, `POST done answered ${res.status()}`);
+        const said = await plainSays(p, UI.doneSentence(BO_LAST), "put-back sentence");
+        await shot("02-done", false);
+        const after = await dump();
+        const problems = doneInBagProblems(before, after, PLAIN.card, PLAIN.spot.code);
+        assert(!problems.length, problems.join(" | "));
+        eq(cardsIn(after.tables, PLAIN.spot.code), [], `cards in ${PLAIN.spot.name}`);
+        eq(mailsTo(after.emails.slice(before.emails.length), CUSTOMER_A).length, 0, "emails");
+        return `${JSON.stringify(sentOf(res)).slice(0, 120)}; "${said}"`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // The order's last card done by the DONE sign: the order completes once, one Completed email
+  async "scan-plain-done-order"({ ctx, s, browser, appUrl, mockUrl }) {
+    const last = DONE_CODES[3];
+    await s.step(`setup: ${DN} received, ${DONE_CODES.slice(0, 3).join(", ")} done, ${DONE_REFUNDED} refunded; ${last} in HUMIDITY PRESS 01`, async () => {
+      const t = await doneOrderSetup(ctx, mockUrl, { done: DONE_CODES.slice(0, 3) });
+      await bulkSlots(ctx, "humidity-press", 1);
+      await assignOk(ctx, "LOC-HUMIDITY-PRESS-01", [cardIdOf(t, last)], true);
+      eq(cardsIn(await tables(), "LOC-HUMIDITY-PRESS-01"), [last], "cards in HUMIDITY PRESS 01");
+    }, { critical: true, shot: false });
+    const { p, scan, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-done-order");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`HUMIDITY PRESS 01, DONE, DONE: ${last} done and back in its bag; ${DN} Completed with exactly one Completed email (+ the held notes email), one status event; the put-back sentence`, async () => {
+        await plainPick(p, scan, "LOC-HUMIDITY-PRESS-01", last);
+        await scan(PLAIN.done.code);
+        await plainSays(p, UI.plainDoneAgain(last), "Done question");
+        const before = await dump();
+        const saved = saveAwaited(p, /\/api\/admin\/track\/done$/);
+        await scan(PLAIN.done.code);
+        eq((await saved).status(), 200, "POST done");
+        const said = await plainSays(p, UI.doneSentence(DONE_CUSTOMER.lastName), "put-back sentence");
+        await until(async () => (await tables()).orders.find((o) => o.id === DONE_ORDER)?.status === "completed", 15_000);
+        await sleep(1_500);
+        const after = await dump();
+        const problems = doneInBagProblems(before, after, last, "LOC-HUMIDITY-PRESS-01");
+        assert(!problems.length, problems.join(" | "));
+        const note = checkOrderCompleted(before, after);
+        const line = await saidOnPage(p, UI.orderCompletedLine(DONE_CUSTOMER.name), 5_000);
+        return `${note}; "${said}"${line ? `; "${line}"` : "; (no \"Order completed\" line)"}`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // Done and Take out: big buttons, taps only; Done asks first
+  async "scan-plain-buttons"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, async () => { t = await plainSetup(ctx, mockUrl); }, { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-buttons");
+    const m = () => p.locator("main").first();
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name}: Done and Take out on the selected card, 44+ px`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const sizes = [];
+        for (const [what, b] of [["Done", UI.holderDone(m())], ["Take out", UI.holderTakeOut(m())]]) {
+          await b.waitFor({ timeout: 15_000 });
+          const box = await b.boundingBox();
+          assert(box && box.height >= 44, `${what} is ${Math.round(box?.height ?? 0)} px tall`);
+          sizes.push(`${what} ${Math.round(box.width)}x${Math.round(box.height)}`);
+        }
+        return sizes.join(", ");
+      }, { critical: true, shot: false });
+      await s.step(`Take out (a tap): no place, step kept, a release row, ${PLAIN.spot.name} empty`, async () => {
+        const before = await tables();
+        const saved = saveAwaited(p, /\/api\/admin\/track\/release$/);
+        await UI.holderTakeOut(m()).click();
+        const res = await saved;
+        assert(res.status() < 300, `POST release answered ${res.status()}`);
+        const after = await tables();
+        eq([cardByCode(after, PLAIN.card).location_id ?? null, cardsIn(after, PLAIN.spot.code)], [null, []], "no place; the spot empty");
+        eq(latestStage(after, cardIdOf(after, PLAIN.card)), PLAIN.spot.step, "step");
+        eq(newMoves(before, after, PLAIN.card).map((r) => r[0]), ["release"], "card_moves rows");
+        eq(sentOf(res).fromCode, PLAIN.spot.code, "release body fromCode (the spot it was picked in)");
+        return JSON.stringify(sentOf(res)).slice(0, 120);
+      }, { shot: false });
+      await s.step(`back in ${PLAIN.spot.name}; Done focused, then a scan (bag CD-2549-G) with the focus left there: the scan's Enter presses nothing`, async () => {
+        await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await UI.holderDone(m()).focus();
+        await scan("CD-2549-G", { blur: false });
+        await plainShows(p, BO_GOLD);
+        await nothingMoved(before, posts, from, "a scan with Done focused");
+      }, { shot: false });
+      await s.step(`Done (a tap) asks first: nothing saved until the answer; the answer: done, back in its bag, a done row; the put-back sentence`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const from = posts.length;
+        await UI.holderDone(m()).click();
+        const yes = UI.holderConfirm(p);
+        await yes.waitFor({ timeout: 10_000 });
+        const asked = flat(await seenText(p));
+        await sleep(1_500);
+        await shot("01-done-question", false);
+        eq(savesIn(posts, from), [], "saves before the answer");
+        eq(cardByCode(await tables(), PLAIN.card).completed, false, "done before the answer");
+        const before = await dump();
+        const saved = saveAwaited(p, /\/api\/admin\/track\/done$/);
+        const yesName = await nameOf(yes);
+        await yes.click();
+        const res = await saved;
+        eq(res.status(), 200, "POST done");
+        eq(sentOf(res).fromCode, PLAIN.spot.code, "done body fromCode (the spot it was picked in)");
+        const after = await dump();
+        const problems = doneInBagProblems(before, after, PLAIN.card, PLAIN.spot.code);
+        assert(!problems.length, problems.join(" | "));
+        const said = await plainSays(p, UI.doneSentence(BO_LAST), "put-back sentence");
+        const q = /\b(mark (it |this card )?done\?|done\?)[^]{0,80}/i.exec(asked)?.[0] ?? asked.slice(0, 80);
+        return `asked "${q.slice(0, 100)}" [${yesName}]; "${said}"`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // Someone else moved the picked card meanwhile (another phone): the double scan and the DONE sign
+  // name the spot it was picked in (fromCode), so the server refuses and nothing changes (the holder
+  // view's review fixes 2, #81, kept on the plain page)
+  async "scan-plain-stale"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, async () => { t = await plainSetup(ctx, mockUrl); }, { critical: true, shot: false });
+    const { p, scan, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-stale");
+    const refusedSave = async (re, what) => {
+      const res = await saveAwaited(p, re);
+      let body = null;
+      try { body = await res.json(); } catch { /* not JSON */ }
+      const ok = res.status() < 300 && (body?.results ?? []).some((r) => r.ok && r.changed !== false);
+      return { res, body, ok, sent: sentOf(res) };
+    };
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name} (picks ${PLAIN.card}); another phone moves it to ${PLAIN.empty2.name}; DONE twice: the done sent with fromCode ${PLAIN.spot.code} is refused: not done, still in ${PLAIN.empty2.name}, no row, no email; the page says why`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await trackOk(ctx, ROUTES.trackMove, { fromCode: PLAIN.spot.code, toCode: PLAIN.empty2.code, cardIds: [cardIdOf(t, PLAIN.card)] });
+        const before = await dump();
+        await scan(PLAIN.done.code);
+        await plainSays(p, UI.plainDoneAgain(PLAIN.card), "Done question");
+        const saved = refusedSave(/\/api\/admin\/track\/done$/);
+        await scan(PLAIN.done.code);
+        const r = await saved;
+        eq(r.sent.fromCode, PLAIN.spot.code, "done body fromCode");
+        assert(!r.ok, `the done went through: HTTP ${r.res.status()} ${JSON.stringify(r.body).slice(0, 160)}`);
+        await sleep(1_500);
+        const after = await dump();
+        const c = cardByCode(after.tables, PLAIN.card);
+        eq([c.completed, cardsIn(after.tables, PLAIN.empty2.code)], [false, [PLAIN.card]], `${PLAIN.card} done, ${PLAIN.empty2.name}`);
+        eq(newMoves(before.tables, after.tables, PLAIN.card), [], "new card_moves rows");
+        eq(mailsTo(after.emails.slice(before.emails.length), CUSTOMER_A).length, 0, "emails");
+        const said = await plainSays(p, new RegExp(`${esc(PLAIN.card)}[^]{0,40}(isn['’]t|not) in ${esc(PLAIN.spot.name)}|moved it just now|any more`, "i"), "refusal");
+        return `HTTP ${r.res.status()}; "${said}"`;
+      }, { shot: false });
+      await s.step(`back in ${PLAIN.spot.name} (API), picked there; another phone moves it to ${PLAIN.empty2.name}; ${PLAIN.empty.name} twice: the move sent with fromCode ${PLAIN.spot.code} is refused: it stays in ${PLAIN.empty2.name}, ${PLAIN.empty.name} empty, no row`, async () => {
+        await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await pickedCheck(p, PLAIN.card);
+        await trackOk(ctx, ROUTES.trackMove, { fromCode: PLAIN.spot.code, toCode: PLAIN.empty2.code, cardIds: [cardIdOf(t, PLAIN.card)] });
+        const before = await tables();
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        const saved = refusedSave(/\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty.code);
+        const r = await saved;
+        eq(r.sent.fromCode ?? null, PLAIN.spot.code, "move body fromCode");
+        assert(!r.ok, `the move went through: HTTP ${r.res.status()} ${JSON.stringify(r.body).slice(0, 160)}`);
+        await sleep(1_500);
+        const after = await tables();
+        eq([cardsIn(after, PLAIN.empty2.code), cardsIn(after, PLAIN.empty.code)], [[PLAIN.card], []], `${PLAIN.empty2.name}, ${PLAIN.empty.name}`);
+        eq(newMoves(before, after, PLAIN.card), [], "new card_moves rows");
+        return `HTTP ${r.res.status()}; the page shows "${oneLine(await seenText(p)).slice(0, 160)}"`;
+      }, { shot: false });
+      await s.step(`the taps: back in ${PLAIN.spot.name} (API), picked there, moved away by another phone; Take out (fromCode ${PLAIN.spot.code}) refused: still in ${PLAIN.empty2.name}, no row; Done, "Mark done" (fromCode) refused: not done, no row, no email`, async () => {
+        const m = p.locator("main").first();
+        const tapStale = async (what, button, re) => {
+          await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+          await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+          await pickedCheck(p, PLAIN.card);
+          await trackOk(ctx, ROUTES.trackMove, { fromCode: PLAIN.spot.code, toCode: PLAIN.empty2.code, cardIds: [cardIdOf(t, PLAIN.card)] });
+          const before = await dump();
+          const saved = refusedSave(re);
+          await button().click();
+          if (what === "Done") await UI.holderConfirm(p).click();
+          const r = await saved;
+          eq(r.sent.fromCode, PLAIN.spot.code, `${what} body fromCode`);
+          assert(!r.ok, `${what} went through: HTTP ${r.res.status()} ${JSON.stringify(r.body).slice(0, 160)}`);
+          await sleep(1_500);
+          const after = await dump();
+          const c = cardByCode(after.tables, PLAIN.card);
+          eq([c.completed, cardsIn(after.tables, PLAIN.empty2.code)], [false, [PLAIN.card]], `${what}: done, ${PLAIN.empty2.name}`);
+          eq(newMoves(before.tables, after.tables, PLAIN.card), [], `${what}: new card_moves rows`);
+          eq(mailsTo(after.emails.slice(before.emails.length), CUSTOMER_A).length, 0, `${what}: emails`);
+          return `${what} HTTP ${r.res.status()}`;
+        };
+        const a = await tapStale("Take out", () => UI.holderTakeOut(m), /\/api\/admin\/track\/release$/);
+        const b = await tapStale("Done", () => UI.holderDone(m), /\/api\/admin\/track\/done$/);
+        return `${a}; ${b}; the page shows "${oneLine(await seenText(p)).slice(0, 140)}"`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // A tap while a scan is still being looked up starts nothing: only a flash says so, and the panel keeps
+  // its message (#81's busy tap, on the plain page); while the lookup runs the buttons are greyed
+  async "scan-plain-busy"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}, CD-2549-08 in ${PLAIN.empty.name}`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      await plainPut(ctx, mockUrl, t, "CD-2549-08", PLAIN.empty.code);
+    }, { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-busy");
+    const m = () => p.locator("main").first();
+    const panelText = () => p.locator("[data-scan-panel]").first().innerText().then(flat).catch(() => "");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`${PLAIN.spot.name}, then the full ${PLAIN.empty.name}: the panel says "${PLAIN.empty.name} already has CD-2549-08", CD-2549-08 picked with Take out`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainFull(PLAIN.empty.name, "CD-2549-08", PLAIN.card), "full-spot line");
+        await pickedCheck(p, "CD-2549-08");
+        await UI.holderTakeOut(m()).waitFor({ timeout: 10_000 });
+        assert(!(await UI.holderTakeOut(m()).isDisabled()), "Take out greyed");
+      }, { critical: true, shot: false });
+      await s.step(`the scanner reads bag CD-2549-G (its lookup held) and Take out is tapped at that moment: nothing is saved, a flash says "${UI.plainBusy.source}", the panel keeps "${PLAIN.empty.name} already has CD-2549-08"; while the lookup runs the buttons are greyed; then the bag shows`, async () => {
+        const from = posts.length;
+        const before = await tables();
+        let release = () => {};
+        const held = new Promise((r) => { release = r; });
+        await p.route(/\/api\/admin\/track\/resolve/, async (route) => { await held; await route.continue().catch(() => {}); });
+        // the scan's keys and Enter, then the tap, in one go (before the page draws its "working" state)
+        await p.evaluate(({ text }) => {
+          const a = document.activeElement;
+          if (a && a !== document.body && typeof a.blur === "function") a.blur();
+          const key = (k) => window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+          for (const ch of text) key(ch);
+          key("Enter");
+          const b = [...document.querySelectorAll("main button")].find((x) => /^take out$/i.test((x.textContent ?? "").trim()));
+          if (!b) throw new Error("no Take out button");
+          b.click();
+        }, { text: SCAN_LINK("CD-2549-G") });
+        const flash = await until(async () => { const x = flat(await p.locator("body").innerText().catch(() => "")); return UI.plainBusy.test(x) ? x.match(UI.plainBusy)[0] : null; }, 5_000);
+        const panel = await panelText();
+        const greyed = await UI.holderTakeOut(m()).isDisabled().catch(() => null);
+        await shot("01-busy-tap", false);
+        release();
+        await p.unroute(/\/api\/admin\/track\/resolve/);
+        await plainShows(p, BO_GOLD);
+        const sent = savesIn(posts, from);
+        eq(sent, [], "saves sent by the tap");
+        eq(plainSnap(await tables()), plainSnap(before), "places, done, moves, steps");
+        assert(flash, "no \"Still saving the last change…\" flash after the tap");
+        assert(!UI.plainBusy.test(panel), `the busy line took the panel ("${panel.slice(0, 120)}")`);
+        assert(/already has CD-2549-08/i.test(panel) || /got it/i.test(panel), `the panel lost its message: "${panel.slice(0, 160)}"`);
+        return `panel during the lookup: "${panel.slice(0, 110)}"; Take out greyed during the lookup: ${greyed}`;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // The review fixes (builder's c7c6f38, ui-text.md "REVIEW FIX n"): (1) a card picked from its bag and
+  // put in a holder by another phone is refused (fromBag) for the double scan and DONE twice; (2) a spot
+  // scanned again goes by what is in it now; (3) a holder filled between the two scans: "already has …",
+  // no Add anyway; (4) a repeat inside 750 ms flashes "Scan CLAMP 06 again" and moves nothing; (5) a
+  // switched-off holder says so and its card can still leave; (6) no error buzz when a full holder's card
+  // is picked instead
+  async "scan-plain-fixes"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    const ID = (code) => cardIdOf(t, code);
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}; CD-2600-01 alone in CD-2600-G`, async () => { t = await plainSetup(ctx, mockUrl); }, { critical: true, shot: false });
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-fixes");
+    await watchVibes(pc);
+    const m = () => p.locator("main").first();
+    const vibesSince = async (n) => (await vibes(p)).slice(n);
+    const release = (code) => trackOk(ctx, ROUTES.trackRelease, { cardIds: [ID(code)] });
+    const setActive = async (code, active) => {
+      const r = await api(ctx, "PATCH", ROUTES.trackLocations(), { id: placeOf(t, code).id, active });
+      eq(r.status, 200, `switch ${code} ${active ? "on" : "off"} (${JSON.stringify(r.body).slice(0, 100)})`);
+    };
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`(2) ${PLAIN.spot.name} picks ${PLAIN.card}; another phone takes it out and puts CD-2549-08 there; ${PLAIN.spot.name} again picks the spot's real card: "${PLAIN.spot.name} already has CD-2549-08", 08 picked, nothing sent; (6) no error buzz`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await release(PLAIN.card);
+        await assignOk(ctx, PLAIN.spot.code, [ID("CD-2549-08")], true);
+        const from = posts.length;
+        const v0 = (await vibes(p)).length;
+        const before = await tables();
+        await scan(PLAIN.spot.code);
+        const said = await plainSays(p, UI.plainFull(PLAIN.spot.name, "CD-2549-08", PLAIN.card), "the spot's real card");
+        const picked = await pickedCheck(p, "CD-2549-08");
+        await nothingMoved(before, posts, from, "the spot scanned again");
+        const sounds = await vibesSince(v0);
+        assert(!sounds.includes("error"), `an error buzz on switching to the spot's card (sounds: ${sounds.join(", ")})`);
+        return `"${said}"; ${picked}; sounds: ${sounds.join(", ") || "none"}`;
+      }, { shot: false });
+      await s.step(`(2) ${PLAIN.card} back in ${PLAIN.spot.name} and picked there; another phone moves it to CLAMP 02 (the spot now empty); ${PLAIN.spot.name} again: not "already in", but "Scan ${PLAIN.spot.name} again to move ${PLAIN.card} here"; nothing moved`, async () => {
+        await release("CD-2549-08");
+        await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await trackOk(ctx, ROUTES.trackMove, { fromCode: PLAIN.spot.code, toCode: "LOC-CLAMP-02", cardIds: [ID(PLAIN.card)] });
+        const from = posts.length;
+        const before = await tables();
+        await scan(PLAIN.spot.code);
+        const said = await plainSays(p, UI.plainAgain(PLAIN.spot.name, PLAIN.card), "move question for the emptied spot");
+        assert(!UI.plainAlready(PLAIN.card, PLAIN.spot.name).test(flat(await seenText(p))), `still says "${PLAIN.card} is already in ${PLAIN.spot.name}"`);
+        await nothingMoved(before, posts, from, "the emptied spot scanned again");
+        return said;
+      }, { shot: false });
+      await s.step(`(3) ${PLAIN.card} back in ${PLAIN.spot.name}, picked; ${PLAIN.empty.name} once (asks); another phone fills it with CD-2549-01; ${PLAIN.empty.name} again: refused, "${PLAIN.empty.name} already has CD-2549-01 · Test Card Gold One" + "${PLAIN.card} didn't move.", no Add anyway; nothing written`, async () => {
+        await scan("CD-2549-G"); // drops the waiting move
+        await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await assignOk(ctx, PLAIN.empty.code, [ID("CD-2549-01")]);
+        const before = await tables();
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty.code);
+        const res = await saved;
+        assert(res.status() >= 400, `the move went through: HTTP ${res.status()}`);
+        const said = await plainSays(p, UI.plainFilled(PLAIN.empty.name, "CD-2549-01", "Test Card Gold One", PLAIN.card), "filled-holder line");
+        eq(await m().getByRole("button", { name: /^add anyway$/i }).count() + await p.locator("[data-scan-panel]").getByRole("button", { name: /^add anyway$/i }).count(), 0, '"Add anyway" buttons');
+        await sleep(800);
+        const after = await tables();
+        eq([cardsIn(after, PLAIN.spot.code), cardsIn(after, PLAIN.empty.code)], [[PLAIN.card], ["CD-2549-01"]], `${PLAIN.spot.name}, ${PLAIN.empty.name}`);
+        eq(newMoves(before, after, PLAIN.card), [], "new card_moves rows");
+        await shot("01-filled", false);
+        return `HTTP ${res.status()}; "${said}"`;
+      }, { shot: false });
+      await s.step(`(6) still with ${PLAIN.card} picked, the full ${PLAIN.empty.name}: CD-2549-01 picked instead, nothing moved, and no error buzz (only the scan's read beep)`, async () => {
+        const from = posts.length;
+        const v0 = (await vibes(p)).length;
+        const before = await tables();
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainFull(PLAIN.empty.name, "CD-2549-01", PLAIN.card), "full-spot line");
+        await pickedCheck(p, "CD-2549-01");
+        await nothingMoved(before, posts, from, "a full holder scanned");
+        const sounds = await vibesSince(v0);
+        assert(!sounds.includes("error"), `an error buzz on switching to the full holder's card (sounds: ${sounds.join(", ")})`);
+        return `sounds: ${sounds.join(", ") || "none"}`;
+      }, { shot: false });
+      await s.step(`(4) ${PLAIN.spot.name} picks ${PLAIN.card}; ${PLAIN.empty2.name} once, then again 300 ms later (inside the 750 ms gate): a flash "Scan ${PLAIN.empty2.name} again", nothing moves; the next read 2 s later moves it`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty2.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty2.name, PLAIN.card), "move question");
+        const v0 = (await vibes(p)).length;
+        await sleep(300);
+        await scanType(p, SCAN_LINK(PLAIN.empty2.code), { delay: 2 });
+        const flash = p.getByText(UI.plainRepeat(PLAIN.empty2.name)).first();
+        const seen = await flash.waitFor({ state: "visible", timeout: 3_000 }).then(() => true, () => false);
+        await shot("02-quick-repeat", false);
+        await nothingMoved(before, posts, from, "a repeat inside 750 ms");
+        const sounds = await vibesSince(v0);
+        assert(seen, `no flash "Scan ${PLAIN.empty2.name} again" (the page shows "${oneLine(await seenText(p)).slice(0, 200)}")`);
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty2.code);
+        eq((await saved).status(), 200, "POST");
+        eq(cardsIn(await tables(), PLAIN.empty2.code), [PLAIN.card], `cards in ${PLAIN.empty2.name}`);
+        return `sounds on the repeat: ${sounds.join(", ") || "none"}`;
+      }, { shot: false });
+      await s.step(`(5) ${PLAIN.card} in ${PLAIN.spot.name}, switched off in Places: scanned, it is picked with "This holder is switched off: use Take out or Done, or switch it on in Places."; the desk twice moves it out (from a switched-off holder)`, async () => {
+        await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+        await setActive(PLAIN.spot.code, false);
+        try {
+          await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+          const said = await plainSays(p, UI.plainSwitchedOff, "switched-off line");
+          await shot("03-switched-off", false);
+          await scan(DESK);
+          await plainSays(p, UI.plainAgain(placeOf(t, DESK).name, PLAIN.card), "move question");
+          const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+          await scan(DESK);
+          const res = await saved;
+          assert(res.status() < 300, `${new URL(res.url()).pathname} answered ${res.status()}: ${(await res.text()).slice(0, 160)}`);
+          eq([cardsIn(await tables(), DESK), cardsIn(await tables(), PLAIN.spot.code)], [[PLAIN.card], []], `${DESK}, ${PLAIN.spot.name}`);
+          return `"${said}"; ${new URL(res.url()).pathname} ${JSON.stringify(sentOf(res)).slice(0, 100)}`;
+        } finally {
+          await setActive(PLAIN.spot.code, true);
+        }
+      }, { shot: false });
+      await s.step(`(5) a switched-off empty holder (CLAMP 05) as the target: "CLAMP 05 is switched off. Turn it back on in Places first.", no question, nothing moved`, async () => {
+        await setActive("LOC-CLAMP-05", false);
+        try {
+          await scan(DESK);
+          await plainShows(p, [PLAIN.card]);
+          const before = await tables();
+          const from = posts.length;
+          await scan("LOC-CLAMP-05");
+          const said = await plainSays(p, /\bCLAMP 05 is switched off\. turn it back on in places first\./i, "switched-off target line");
+          await scan("LOC-CLAMP-05");
+          await nothingMoved(before, posts, from, "a switched-off holder scanned twice");
+          return said;
+        } finally {
+          await setActive("LOC-CLAMP-05", true);
+        }
+      }, { shot: false });
+      await s.step(`(1) bag CD-2600-G picks CD-2600-01 (in its bag); another phone puts it in CLAMP 03; CLAMP 04 twice: the assign (fromBag: true) is refused, 409, "CD-2600-01 isn't in its bag any more (now in CLAMP 03).", nothing written, no email`, async () => {
+        await scan("CD-2600-G");
+        await plainShows(p, ["CD-2600-01"]);
+        await pickedCheck(p, "CD-2600-01");
+        await assignOk(ctx, "LOC-CLAMP-03", [ID("CD-2600-01")]);
+        const before = await dump();
+        await scan("LOC-CLAMP-04");
+        await plainSays(p, UI.plainAgain("CLAMP 04", "CD-2600-01"), "move question");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan("LOC-CLAMP-04");
+        const res = await saved;
+        const sent = sentOf(res);
+        eq([new URL(res.url()).pathname, sent.fromBag, res.status()], [ROUTES.trackAssign, true, 409], "POST (path, fromBag, status)");
+        const said = await plainSays(p, UI.plainNotInBag("CD-2600-01", "in CLAMP 03"), "not-in-its-bag line");
+        await sleep(800);
+        const after = await dump();
+        eq([cardsIn(after.tables, "LOC-CLAMP-03"), cardsIn(after.tables, "LOC-CLAMP-04")], [["CD-2600-01"], []], "CLAMP 03, CLAMP 04");
+        eq(newMoves(before.tables, after.tables, "CD-2600-01"), [], "new card_moves rows");
+        eq(mailsTo(after.emails.slice(before.emails.length), CUSTOMER_G).length, 0, "emails to CD-2600's customer");
+        await shot("04-not-in-bag", false);
+        return said;
+      }, { shot: false });
+      await s.step(`(1) CD-2600-01 back in its bag, picked from bag CD-2600-G again; another phone puts it in CLAMP 03; DONE twice: the done (fromBag: true) is refused, 409, the same line; not done, nothing written, no email`, async () => {
+        await release("CD-2600-01");
+        await scan("CD-2600-G");
+        await plainShows(p, ["CD-2600-01"]);
+        await pickedCheck(p, "CD-2600-01");
+        await assignOk(ctx, "LOC-CLAMP-03", [ID("CD-2600-01")]);
+        const before = await dump();
+        await scan(PLAIN.done.code);
+        await plainSays(p, UI.plainDoneAgain("CD-2600-01"), "Done question");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/done$/);
+        await scan(PLAIN.done.code);
+        const res = await saved;
+        const sent = sentOf(res);
+        eq([sent.fromBag, sent.fromCode ?? null, res.status()], [true, null, 409], "POST done (fromBag, fromCode, status)");
+        const said = await plainSays(p, UI.plainNotInBag("CD-2600-01", "in CLAMP 03"), "not-in-its-bag line");
+        await sleep(800);
+        const after = await dump();
+        const c = cardByCode(after.tables, "CD-2600-01");
+        eq([c.completed, cardsIn(after.tables, "LOC-CLAMP-03")], [false, ["CD-2600-01"]], "done, CLAMP 03");
+        eq(newMoves(before.tables, after.tables, "CD-2600-01"), [], "new card_moves rows");
+        eq(mailsTo(after.emails.slice(before.emails.length), CUSTOMER_G).length, 0, "emails to CD-2600's customer");
+        return said;
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // One card per holder (the one-card rule, branch one-card): a second card into a full clamp is refused
+  async "scan-plain-one-card"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}, CD-2549-08 in ${PLAIN.empty.name}`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      await plainPut(ctx, mockUrl, t, "CD-2549-08", PLAIN.empty.code);
+    }, { critical: true, shot: false });
+    const { p, scan, posts, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-plain-one-card");
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`the page: CD-2549-01 tapped in bag CD-2549-G, ${PLAIN.empty.name} (full) scanned twice: nothing moves`, async () => {
+        await scan("CD-2549-G");
+        await plainShows(p, BO_GOLD);
+        await UI.plainCardTap(p, "CD-2549-01").click();
+        const before = await tables();
+        const from = posts.length;
+        await scan(PLAIN.empty.code);
+        await plainShows(p, ["CD-2549-08"]);
+        await scan(PLAIN.empty.code);
+        await nothingMoved(before, posts, from, "a full clamp scanned twice");
+        eq(cardsIn(await tables(), PLAIN.empty.code), ["CD-2549-08"], `cards in ${PLAIN.empty.name}`);
+      }, { shot: false });
+      await s.step(`the API: CD-2549-01 into the full ${PLAIN.empty.name}, without and with force: 409 HolderFull naming CD-2549-08 (no Add anyway), nothing written`, async () => {
+        const before = await tables();
+        const notes = [];
+        for (const force of [false, true]) {
+          const r = await trackPost(ctx, ROUTES.trackAssign, { locationCode: PLAIN.empty.code, cardIds: [cardIdOf(t, "CD-2549-01")], ...(force ? { force: true } : {}) });
+          notes.push(`${force ? "force" : "no force"}: ${checkHolderFull(r, PLAIN.empty.code, ["CD-2549-08"])}`);
+        }
+        eq(plainSnap(await tables()), plainSnap(before), "nothing written");
+        return notes.join(" | ").slice(0, 240);
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+
+  // 390 and 1440: no sideways scroll; the main message on screen where the page lands
+  async "scan-plain-layout"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: ${PLAIN.card} in ${PLAIN.spot.name}`, async () => { t = await plainSetup(ctx, mockUrl); }, { critical: true, shot: false });
+    const runAt = async (label, p, errors) => {
+      const scan = scannerOn(p);
+      const shot = (name, full = false) => p.screenshot({ path: path.join(OUT, `scan-plain-layout-${label}-${name}.png`), fullPage: full }).catch(() => {});
+      const noSideways = async (what) => { const w = await sidewaysScroll(p); assert(w <= 1, `${what}: scrolls sideways by ${w}px`); };
+      await s.step(`${label}: plain: "Ready to scan" and "Type a code instead" on the first screen; no sideways scroll`, async () => {
+        await goto(p, ROUTES.scan);
+        await UI.scanReady(p).waitFor({ timeout: 60_000 });
+        const b = await onScreenUnscrolled(p, UI.scanReady(p));
+        assert(b.top >= 0 && b.bottom <= b.vh, `the panel at ${b.top}-${b.bottom}px of ${b.vh}px`);
+        const l = await onScreenUnscrolled(p, UI.typeCodeLink(p));
+        assert(l.top >= 0 && l.bottom <= l.vh && !l.covered, `"Type a code instead" at ${l.top}-${l.bottom}px${l.covered ? ", covered" : ""}`);
+        await noSideways("plain");
+        await shot("01-plain");
+      }, { shot: false });
+      await s.step(`${label}: bag CD-2549-G: no sideways scroll; the photos inside the screen`, async () => {
+        await scan("CD-2549-G");
+        await plainShows(p, BO_GOLD);
+        await sleep(1_800);
+        await noSideways("bag");
+        const vw = p.viewportSize().width;
+        const wide = await p.locator("main").first().getByRole("list", { name: /^photos of /i }).evaluateAll((els, w) => els.filter((e) => e.getBoundingClientRect().right > w + 1).length, vw);
+        eq(wide, 0, "photo rows past the screen's edge");
+        await shot("02-bag", true);
+      }, { shot: false });
+      await s.step(`${label}: ${PLAIN.spot.name}: ${PLAIN.card}'s Card ID and name on screen where the page lands; no sideways scroll`, async () => {
+        await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        await sleep(1_800);
+        await noSideways("spot");
+        const a = await messageOnScreen(p, new RegExp(`${esc(PLAIN.card)}(?![0-9-])`), "the Card ID");
+        const b = await messageOnScreen(p, nameRe(PLAIN.cardName), "the card's name");
+        await shot("03-spot");
+        return `${a}; ${b}`;
+      }, { shot: false });
+      await s.step(`${label}: ${PLAIN.empty.name} once: "Scan ${PLAIN.empty.name} again…" on screen, not covered`, async () => {
+        await scan(PLAIN.empty.code);
+        await plainSays(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "move question");
+        await sleep(1_800);
+        await noSideways("question");
+        const x = await messageOnScreen(p, UI.plainAgain(PLAIN.empty.name, PLAIN.card), "the question");
+        await shot("04-scan-again");
+        return x;
+      }, { shot: false });
+      await s.step(`${label}: again: "${PLAIN.card} is in ${PLAIN.empty.name} now" on screen`, async () => {
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan(PLAIN.empty.code);
+        eq((await saved).status(), 200, "POST");
+        await sleep(1_700); // past the scan's "Got it" flash (up to 1.6 s over the panel); the line shows 8 s
+        const x = await messageOnScreen(p, UI.plainMoved(PLAIN.card, PLAIN.empty.name), "the moved line");
+        await shot("05-moved");
+        await noSideways("moved");
+        return x;
+      }, { shot: false });
+      await s.step(`${label}: ${PLAIN.empty.name} (the card now there), Done: the question on screen; Cancel saves nothing`, async () => {
+        await plainPick(p, scan, PLAIN.empty.code, PLAIN.card);
+        await UI.holderDone(p.locator("main").first()).click();
+        const yes = UI.holderConfirm(p);
+        await yes.waitFor({ timeout: 10_000 });
+        await sleep(400);
+        const b = await yes.evaluate((el) => { const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height), vh: window.innerHeight }; });
+        await shot("06-done-question");
+        assert(b.top >= 0 && b.bottom <= b.vh && b.h >= 44, `"${await nameOf(yes)}" at ${b.top}-${b.bottom}px of ${b.vh}px, ${b.h}px tall`);
+        const cancel = p.locator("main").first().getByRole("button", { name: /^(cancel|no\b|not yet)/i }).last();
+        await cancel.click();
+        await sleep(800);
+        eq(cardByCode(await tables(), PLAIN.card).completed, false, "done after Cancel");
+        await noSideways("Done question");
+      }, { shot: false });
+      if (errors) await s.step(`${label}: no browser errors`, async () => assert(!errors.length, errors.slice(0, 3).join(" | ").slice(0, 300)), { shot: false });
+      // put the card back for the next width
+      await plainPut(ctx, mockUrl, t, PLAIN.card, PLAIN.spot.code);
+    };
+    const phone = await phoneContext(browser, appUrl);
+    try {
+      await runAt("390", phone.page, phone.errors);
+    } finally {
+      await phone.ctx.close();
+    }
+    await runAt("1440", page, null);
+  },
+
+  // The card's notes show with its photo, no tap (owner, Nov 26): its own notes, the order's customer
+  // notes, known defects and staff notes, each in a labelled box; the same when a bag picks it by itself
+  async "scan-plain-notes"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    const N = PLAIN_NOTES;
+    let t = null;
+    await s.step(`setup: ${N.card} with a card note, a known defect, its order's customer note and a staff note; in ${N.spot.name} (${PLAIN.card} stays in ${PLAIN.spot.name}, so ${N.card} is ${PLAIN.bag}'s only card in the bag once taken out)`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      for (const b of N.boxes) {
+        if (b.table === "cards") await mockUpdate(mockUrl, "cards", { [b.column]: b.text }, "card_code", N.card);
+        else await mockUpdate(mockUrl, "orders", { [b.column]: b.text }, "id", cardByCode(t, N.card).order_id);
+      }
+      await plainPut(ctx, mockUrl, t, N.card, N.spot.code);
+      t = await tables();
+      const c = cardByCode(t, N.card);
+      const o = t.orders.find((x) => x.id === c.order_id);
+      eq(N.boxes.map((b) => (b.table === "cards" ? c : o)[b.column]), N.boxes.map((b) => b.text), "the notes in the database");
+    }, { critical: true, shot: false });
+    const runAt = async (label, p, errors) => {
+      const scan = scannerOn(p);
+      const shot = (name) => p.screenshot({ path: path.join(OUT, `scan-plain-notes-${label}-${name}.png`), fullPage: true }).catch(() => {});
+      await s.step(`${label}: ${N.spot.name}: ${N.card}'s photo and, without a tap, each note in its own labelled box next to it (${N.boxes.slice(0, 3).map((b) => b.what).join(", ")}); no other card's note`, async () => {
+        await goto(p, ROUTES.scan);
+        await plainPick(p, scan, N.spot.code, N.card);
+        await sleep(1_800);
+        await shot("01-spot");
+        return checkNoteBoxes(p, N.card, N.boxes.slice(0, 3).map((b) => b.what));
+      }, { shot: false });
+      await s.step(`${label}: the staff notes too (orders.${N.boxes[3].column}), in their own labelled box`, async () => checkNoteBoxes(p, N.card, [N.boxes[3].what]), { shot: false });
+      await s.step(`${label}: ${N.card} taken out (API: back in ${PLAIN.bag}); bag ${PLAIN.bag} picks it by itself and shows the same notes`, async () => {
+        const r = await trackPost(ctx, ROUTES.trackRelease, { cardIds: [cardIdOf(t, N.card)] });
+        assert(r.status === 200, `release: HTTP ${r.status}`);
+        eq(cardByCode(await tables(), N.card).location_id ?? null, null, `${N.card} in its bag`);
+        await scan(PLAIN.bag);
+        await plainShows(p, [N.card], [PLAIN.card]);
+        const picked = await pickedCheck(p, N.card);
+        await sleep(1_800);
+        await shot("02-bag");
+        const note = await checkNoteBoxes(p, N.card, N.boxes.slice(0, 3).map((b) => b.what));
+        const staff = await checkNoteBoxes(p, N.card, [N.boxes[3].what]).then(() => "staff notes shown", (e) => `staff notes: ${String(e.message).slice(0, 80)}`);
+        return `${picked}; ${note}; ${staff}`;
+      }, { shot: false });
+      if (errors) await s.step(`${label}: no browser errors`, async () => assert(!errors.length, errors.slice(0, 3).join(" | ").slice(0, 300)), { shot: false });
+      await plainPut(ctx, mockUrl, t, N.card, N.spot.code);
+    };
+    const phone = await phoneContext(browser, appUrl);
+    try {
+      await runAt("390", phone.page, phone.errors);
+    } finally {
+      await phone.ctx.close();
+    }
+    await runAt("1440", page, null);
+  },
+};
+Object.assign(SCENARIOS, SCAN_PLAIN_SCENARIOS);
+
+// ─── One card per holder (owner, Nov 26 2026: "okay so I want every single sticker station thingy to
+// only be able to hold one card other than my desk"; #83): on the plain Scan page (390 px) a holder that
+// has a card is never a place to move a card into, even one stored "no limit" from before the rule: it
+// shows its own card instead; the server refuses a second card (409 HolderFull, force or not); Places
+// says "Holds 1 card" with no capacity setting. (The holder view's picker steps went with that view.)
+// Screenshots: scan-one-card-*.png
+const ONE_CARD_SCENARIOS = {
+  async "scan-one-card"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step(`setup: as scan-plain-* (${PLAIN.card} in ${PLAIN.spot.name}, ${DESK}); HEAT PRESS 01..02; CD-2549-08 in CLAMP 01, CD-2600-01 in CLAMP 02, CD-2549-04 in HEAT PRESS 02 (stored no limit: made before the rule)`, async () => {
+      t = await plainSetup(ctx, mockUrl);
+      await bulkSlots(ctx, "heat-press", 2);
+      await mockUpdate(mockUrl, "locations", { capacity: null }, "code", "LOC-HEAT-PRESS-02");
+      for (const [code, slot] of [["CD-2549-08", "LOC-CLAMP-01"], ["CD-2600-01", "LOC-CLAMP-02"], ["CD-2549-04", "LOC-HEAT-PRESS-02"]]) await assignOk(ctx, slot, [cardIdOf(t, code)]);
+      t = await tables();
+      eq([cardsIn(t, "LOC-CLAMP-01"), cardsIn(t, "LOC-CLAMP-02"), cardsIn(t, "LOC-HEAT-PRESS-02")], [["CD-2549-08"], ["CD-2600-01"], ["CD-2549-04"]], "CLAMP 01, CLAMP 02, HEAT PRESS 02");
+    }, { critical: true, shot: false });
+
+    const { p, scan, posts, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-one-card");
+    const m = () => p.locator("main").first();
+    try {
+      await goto(p, ROUTES.scan);
+      await s.step(`390: ${PLAIN.spot.name} picks ${PLAIN.card}; HEAT PRESS 02 (stored no limit, holding CD-2549-04) scanned twice: never a place to move it, CD-2549-04 is picked instead; nothing sent`, async () => {
+        await plainPick(p, scan, PLAIN.spot.code, PLAIN.card);
+        const before = await tables();
+        const from = posts.length;
+        await scan("LOC-HEAT-PRESS-02");
+        const said = await plainSays(p, UI.plainFull("HEAT PRESS 02", "CD-2549-04", PLAIN.card), "full-spot line");
+        await pickedCheck(p, "CD-2549-04");
+        await scan("LOC-HEAT-PRESS-02");
+        await nothingMoved(before, posts, from, "a one-card holder with a card, scanned twice");
+        await shot("01-full-holder");
+        return said;
+      }, { shot: false });
+      await s.step(`the server: ${PLAIN.card} into HEAT PRESS 02 (move from ${PLAIN.spot.name}), with and without force: 409 HolderFull naming CD-2549-04, nothing written`, async () => {
+        const before = await tables();
+        const notes = [];
+        for (const force of [false, true]) {
+          const r = await trackPost(ctx, ROUTES.trackMove, { fromCode: PLAIN.spot.code, toCode: "LOC-HEAT-PRESS-02", cardIds: [cardIdOf(t, PLAIN.card)], ...(force ? { force: true } : {}) });
+          notes.push(checkHolderFull(r, "LOC-HEAT-PRESS-02", ["CD-2549-04"]));
+        }
+        eq(plainSnap(await tables()), plainSnap(before), "nothing written");
+        return notes[0];
+      }, { shot: false });
+      await s.step(`an empty holder next (CLAMP 03) scanned twice: CD-2549-04 goes there, HEAT PRESS 02 is empty`, async () => {
+        await scan("LOC-CLAMP-03");
+        await plainSays(p, UI.plainAgain("CLAMP 03", "CD-2549-04"), "move question");
+        const saved = saveAwaited(p, /\/api\/admin\/track\/(assign|move)$/);
+        await scan("LOC-CLAMP-03");
+        eq((await saved).status(), 200, "POST");
+        const after = await tables();
+        eq([cardsIn(after, "LOC-CLAMP-03"), cardsIn(after, "LOC-HEAT-PRESS-02")], [["CD-2549-04"], []], "CLAMP 03, HEAT PRESS 02");
+      }, { shot: false });
+      await s.step('Places at 390: each station says "Holds 1 card" (HEAT PRESS: "1 slot was set to no limit: now 1 card (owner\'s rule).") and has no capacity setting ("Set for all", "No limit"); desks say "No limit"; no sideways scroll', async () => {
+        await goto(p, ROUTES.places);
+        const text = flat(await m().innerText());
+        assert(/Clamp\b[^]*?Holds 1 card/.test(text), `no "Holds 1 card" for Clamp ("${text.slice(0, 300)}")`);
+        assert(text.includes("1 slot was set to no limit: now 1 card (owner's rule)."), "no note for HEAT PRESS 02's stored no limit");
+        for (const gone of [/Set for all \d+/i, /No limit \(a stack/i, /Each holds a stack/i]) assert(!gone.test(text), `still says /${gone.source}/`);
+        assert(/DESK\b[^]*?No limit/.test(text), 'no desk says "No limit"');
+        const w = await sidewaysScroll(p);
+        assert(w <= 1, `scrolls sideways by ${w}px`);
+        await shot("03-places", true);
+        await p.getByRole("heading", { name: /^Heat Press$/ }).first().scrollIntoViewIfNeeded().catch(() => {});
+        await shot("04-places-heat-press");
+      }, { shot: false });
+      await s.step("no browser errors on the phone", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
+};
+Object.assign(SCENARIOS, ONE_CARD_SCENARIOS);
+
+// ─── Changing a tier after receiving (owner, Nov 28 2026: "I want to be able to change tiers after
+// recieiving the cards even if its already in the system"; lib/intake/retier.ts): a bagged card's tier
+// change answers 409 { moveNeeded, plan, error } and writes nothing; with confirmMove it moves the card
+// into the order's bag for the new tier (found, else made with the next Bag ID and a due date), removes
+// a bag left empty, keeps the Card ID, step, photos and place, sends no email, and writes one staff-only
+// tier_changed line. A removed bag's QR opens its order's scan landing with a note. API and data checks
+// plus the landing (the confirm dialog itself is the UI's own scenarios). Run: --only 'retier-*'
+const RT = {
+  card: "CD-2549-07", // Platinum, at Humidor (bagOpenSetup): "Test Card Platinum One"
+  name: "Test Card Platinum One",
+  by: "harness-admin",
+  printed: "2026-11-15T20:00:00.000Z",
+};
+/** PATCH a card's tier (the order page's switch, the receiving page, the Desk). */
+const cardTier = (ctx, cardId, tier, confirmMove) => api(ctx, "PATCH", ROUTES.cardTierApi(cardId), { tier, ...(confirmMove ? { confirmMove: true } : {}) });
+const orderTier = (ctx, orderId, tier, confirmMove) => api(ctx, "PATCH", `/api/admin/orders/${orderId}/tier`, { tier, ...(confirmMove ? { confirmMove: true } : {}) });
+/** The tables a refused or asked-first change must leave alone. */
+const RT_TABLES = ["cards", "tier_bags", "order_events", "orders", "locations"];
+function unchanged(before, after) {
+  for (const tb of RT_TABLES) eq(after.tables[tb], before.tables[tb], `${tb} unchanged`);
+  eq(after.emails.length, before.emails.length, "emails");
+}
+/** The one new staff-only tier_changed line (`before`/`after`: dump()). */
+function oneTierLine(before, after, want) {
+  const rows = newRows(before, after, "order_events");
+  eq(rows.map((e) => [e.event_type, e.is_customer_visible, e.description]), [["tier_changed", false, want]], "new history rows");
+}
+/** A label's card IDs (the bag route's ?format=json, one label page). */
+async function labelCodes(ctx, bagId) {
+  const body = await labelJson(ctx, ROUTES.bagLabel(bagId, "?format=json"));
+  const entry = body.bags?.[0];
+  assert(entry && entry.labels?.length === 1, `label JSON for ${bagId}: ${JSON.stringify(body).slice(0, 160)}`);
+  return sorted(entry.labels[0].cardCodes ?? []);
+}
+const bodyText = async (page) => flat(await page.locator("body").innerText());
+/** A due day as the history line ("Mon Nov 30") and a shelf slot ("MON NOV 30") say it (same year). */
+const rtDue = (day) => { const p = dueParts(day); return { short: `${p.wd} ${p.mon} ${p.d}`, upper: `${p.wd} ${p.mon} ${p.d}`.toUpperCase() }; };
+
+const RETIER_SCENARIOS = {
+  // One card to a tier the order already has a bag of: asked first, then moved into it
+  async "retier-card"({ page, ctx, s, mockUrl }) {
+    let t = null;
+    let cardId = null;
+    await s.step("setup: as bag-open-qr (CD-2549-G 01-04, CD-2549-P 07-09, received 2026-11-15; 07 at Humidor); both labels printed", async () => {
+      t = await bagOpenSetup(ctx, mockUrl);
+      for (const code of ["CD-2549-G", "CD-2549-P"]) await mockUpdate(mockUrl, "tier_bags", { label_printed_at: RT.printed }, "bag_code", code);
+      t = await tables();
+      cardId = cardIdOf(t, RT.card);
+      eq(bagByCode(t, "CD-2549-G").due_date, addBusinessDays("2026-11-15", TURNAROUND.premium), "Gold due");
+    }, { critical: true, shot: false });
+    await s.step(`PATCH ${RT.card} to Gold: 409 { moveNeeded, plan, error }, nothing written`, async () => {
+      const before = await dump();
+      const r = await cardTier(ctx, cardId, "premium");
+      eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body?.moveNeeded, true, "moveNeeded");
+      eq(r.body.plan, {
+        cards: [{ id: cardId, name: RT.name, cardCode: RT.card }],
+        from: [{ bagId: bagByCode(t, "CD-2549-P").id, bagCode: "CD-2549-P", tier: "ultra_premium", willBeRemoved: false }],
+        to: { bagCode: "CD-2549-G", tier: "premium", tierName: "Gold", isNew: false, dueDate: "2026-12-14" },
+      }, "plan");
+      assert(/^Test Card Platinum One is in bag CD-2549-P: changing its tier to Gold moves it to bag CD-2549-G \(due Mon Dec 14(, 2026)?\)\.$/.test(r.body.error ?? ""), `error: "${r.body.error}"`);
+      unchanged(before, await dump());
+      return r.body.error;
+    }, { shot: false });
+    await s.step(`confirmMove: ${RT.card} is in CD-2549-G (Card ID, step, receipt, photos, place kept); both labels to print again; one staff-only line; no email`, async () => {
+      const before = await dump();
+      const was = cardByCode(before.tables, RT.card);
+      const r = await cardTier(ctx, cardId, "premium", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const tt = after.tables;
+      const G = bagByCode(tt, "CD-2549-G");
+      const P = bagByCode(tt, "CD-2549-P");
+      eq(r.body, { ok: true, moves: [{ to: { bagId: G.id, bagCode: "CD-2549-G", isNew: false, dueDate: "2026-12-14", place: null }, from: [{ bagId: P.id, bagCode: "CD-2549-P", removed: false }], reprint: [G.id, P.id] }] }, "answer");
+      const now = cardByCode(tt, RT.card);
+      eq([now.bag_id, now.tier], [G.id, "premium"], "bag and tier");
+      for (const k of ["card_code", "card_seq", "received_at", "received_by", "location_id", "photo_urls", "receiving_photo_urls", "completed", "notes", "known_defects", "estimated_value_cents", "service_price_cents", "status"]) eq(now[k], was[k], k);
+      eq(latestStage(tt, cardId), BO_STEP.stage, "step");
+      eq(tt.order_events.filter((e) => e.event_type === "stage_update").length, before.tables.order_events.filter((e) => e.event_type === "stage_update").length, "step events");
+      eq(bagCardCodes(tt, "CD-2549-G"), sorted([...BO_GOLD, RT.card]), "CD-2549-G");
+      eq(bagCardCodes(tt, "CD-2549-P"), BO_PLAT.filter((c) => c !== RT.card), "CD-2549-P");
+      eq([G.label_printed_at ?? null, P.label_printed_at ?? null], [null, null], "labels to print again");
+      eq(G.due_date, "2026-12-14", "Gold due kept");
+      oneTierLine(before, after, `${RT.name}: tier changed from Platinum to Gold by ${RT.by}; moved from bag CD-2549-P to CD-2549-G (due Mon Dec 14)`);
+      eq(after.emails.length, before.emails.length, "emails");
+      eq(tt.orders.find((o) => o.id === IDS.mailOrder).status, before.tables.orders.find((o) => o.id === IDS.mailOrder).status, "order status");
+      return `reprint ${r.body.moves[0].reprint.length} labels`;
+    }, { shot: false });
+    await s.step(`the labels: CD-2549-G's lists ${RT.card}, CD-2549-P's doesn't`, async () => {
+      const tt = await tables();
+      eq(await labelCodes(ctx, bagByCode(tt, "CD-2549-G").id), sorted([...BO_GOLD, RT.card]), "CD-2549-G label");
+      eq(await labelCodes(ctx, bagByCode(tt, "CD-2549-P").id), BO_PLAT.filter((c) => c !== RT.card), "CD-2549-P label");
+    }, { shot: false });
+    await s.step("the same confirm again (a double tap): { ok: true, moves: [] }, nothing written", async () => {
+      const before = await dump();
+      const r = await cardTier(ctx, cardId, "premium", true);
+      eq([r.status, r.body], [200, { ok: true, moves: [] }], "answer");
+      unchanged(before, await dump());
+    }, { shot: false });
+    await s.step(`the scan landing of CD-2549-G: "5 cards", ${RT.card} among them`, async () => {
+      await goto(page, ROUTES.open("CD-2549-G"));
+      await openReady(page);
+      const txt = await bodyText(page);
+      assert(/\b5 cards\b/.test(txt), `no "5 cards": ${txt.slice(0, 240)}`);
+      assert(txt.includes(RT.card), `${RT.card} not shown`);
+    });
+  },
+
+  // Every card of a bag to a tier with no bag: a new bag (next Bag ID, due date; the Open bags box when a
+  // card is out), the emptied bag removed, and its old QR opens the order's landing with a note
+  async "retier-new-bag"({ page, ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    const DUE = addBusinessDays("2026-11-15", TURNAROUND.elite);
+    const OUT = "CD-2549-08";
+    await s.step(`setup: as bag-open-qr; CLAMP 01..07; ${OUT} in CLAMP 07 (so CD-2549-P is in the Open bags box)`, async () => {
+      t = await bagOpenSetup(ctx, mockUrl);
+      await bulkSlots(ctx, "clamp", 7);
+      await assignOk(ctx, "LOC-CLAMP-07", [cardIdOf(t, OUT)]);
+      t = await tables();
+      eq([cardsIn(t, "LOC-CLAMP-07"), bagPlaceCode(t, "CD-2549-P")], [[OUT], "LOC-OPEN-BAGS"], "CLAMP 07, P's place");
+    }, { critical: true, shot: false });
+    await s.step(`${RT.card} (in its bag) to Diamond: a new bag CD-2549-D, received 2026-11-15, due ${DUE} (10 business days), no place yet ("on shelf …")`, async () => {
+      const before = await dump();
+      const ask = await cardTier(ctx, cardIdOf(t, RT.card), "elite");
+      eq([ask.status, ask.body?.plan?.to], [409, { bagCode: "CD-2549-D", tier: "elite", tierName: "Diamond", isNew: true, dueDate: DUE }], "asked first");
+      const r = await cardTier(ctx, cardIdOf(t, RT.card), "elite", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const D = bagByCode(after.tables, "CD-2549-D");
+      assert(D, "no CD-2549-D");
+      const P = bagByCode(after.tables, "CD-2549-P");
+      eq(r.body.moves, [{ to: { bagId: D.id, bagCode: "CD-2549-D", isNew: true, dueDate: DUE, place: `on shelf DUE ${rtDue(DUE).upper}` }, from: [{ bagId: P.id, bagCode: "CD-2549-P", removed: false }], reprint: [D.id, P.id] }], "moves");
+      eq([D.tier, D.batch, D.received_on, D.due_date, D.due_status, D.turnaround_days, D.source, D.created_by, D.location_id ?? null, D.label_printed_at ?? null],
+        ["elite", 1, "2026-11-15", DUE, "calculated", 10, "receiving", RT.by, null, null], "the new bag");
+      eq(cardByCode(after.tables, RT.card).bag_id, D.id, `${RT.card}'s bag`);
+      oneTierLine(before, after, `${RT.name}: tier changed from Platinum to Diamond by ${RT.by}; moved from bag CD-2549-P to CD-2549-D (new, due ${rtDue(DUE).short})`);
+      return r.body.moves[0].to.place;
+    }, { shot: false });
+    await s.step(`${OUT} (in CLAMP 07) to Diamond: joins CD-2549-D, which goes in the Open bags box; ${OUT} stays in CLAMP 07`, async () => {
+      const r = await cardTier(ctx, cardIdOf(t, OUT), "elite", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const tt = await tables();
+      eq([r.body.moves[0].to.bagCode, r.body.moves[0].to.isNew, r.body.moves[0].to.place], ["CD-2549-D", false, `Open bags box, under ${BO_LETTER}`], "moved to");
+      eq([bagPlaceCode(tt, "CD-2549-D"), cardsIn(tt, "LOC-CLAMP-07")], ["LOC-OPEN-BAGS", [OUT]], "D's place, CLAMP 07");
+    }, { shot: false });
+    await s.step("the last Platinum card to Diamond: CD-2549-P is left empty and removed; reprint only CD-2549-D", async () => {
+      const before = await dump();
+      const last = BO_PLAT.find((c) => c !== RT.card && c !== OUT);
+      const r = await cardTier(ctx, cardIdOf(t, last), "elite", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const D = bagByCode(after.tables, "CD-2549-D");
+      eq([r.body.moves[0].from, r.body.moves[0].reprint], [[{ bagId: bagByCode(before.tables, "CD-2549-P").id, bagCode: "CD-2549-P", removed: true }], [D.id]], "from, reprint");
+      eq(bagByCode(after.tables, "CD-2549-P") ?? null, null, "CD-2549-P");
+      eq(bagCardCodes(after.tables, "CD-2549-D"), BO_PLAT, "CD-2549-D");
+      const line = newRows(before, after, "order_events").map((e) => e.description)[0] ?? "";
+      assert(line.endsWith("; bag CD-2549-P was left empty and removed"), `line: "${line}"`);
+      return line;
+    }, { shot: false });
+    await s.step("/q/CD-2549-P (the old label, signed in) -> the order's scan landing ?gone=CD-2549-P", async () => {
+      const r = await api(ctx, "GET", ROUTES.qr("CD-2549-P"));
+      assert([302, 303, 307].includes(r.status), `HTTP ${r.status}`);
+      const loc = new URL(r.headers.location, appUrl);
+      eq(`${loc.pathname}${loc.search}`, `${ROUTES.open(ORDER_NUMBERS.mailOrder)}?gone=CD-2549-P`, "redirect");
+      eq(r.headers["cache-control"], "no-store", "no-store");
+    }, { shot: false });
+    await s.step(`scanning it in the browser: the order's landing says "Bag CD-2549-P no longer exists: its cards moved." and lists CD-2549-D and CD-2549-G`, async () => {
+      await goto(page, ROUTES.qrUpper("CD-2549-P"));
+      await openReady(page);
+      eq(new URL(page.url()).pathname, ROUTES.open(ORDER_NUMBERS.mailOrder), "landed on");
+      const note = page.getByRole("status").filter({ hasText: "Bag CD-2549-P no longer exists: its cards moved." });
+      await note.first().waitFor({ timeout: 15_000 });
+      const txt = await bodyText(page);
+      for (const code of ["CD-2549-D", "CD-2549-G"]) assert(txt.includes(code), `${code} not listed`);
+    });
+    await s.step("a bag the order never had (/q/CD-2549-Z): the same landing, \"There's no bag CD-2549-Z on this order now.\"; an unknown order's bag is still 404", async () => {
+      await goto(page, ROUTES.qr("CD-2549-Z"));
+      await openReady(page);
+      await page.getByRole("status").filter({ hasText: "There's no bag CD-2549-Z on this order now." }).first().waitFor({ timeout: 15_000 });
+      eq((await api(ctx, "GET", ROUTES.qr("CD-0000-P"))).status, 404, "CD-0000-P");
+    });
+    await s.step("signed out, the old label still asks to sign in first (no lookup)", async () => {
+      const anon = await browser.newContext({ baseURL: appUrl, ignoreHTTPSErrors: true });
+      try {
+        eq(await signInNext(anon, appUrl, ROUTES.qr("CD-2549-P")), "/q/CD-2549-P", "next");
+      } finally {
+        await anon.close();
+      }
+    }, { shot: false });
+    await s.step("phone (390 px): the note on the landing, no sideways scroll", async () => {
+      const problem = await phoneShot(browser, appUrl, `${ROUTES.open(ORDER_NUMBERS.mailOrder)}?gone=CD-2549-P`, "retier-new-bag-landing");
+      assert(!problem, problem);
+    }, { shot: false });
+  },
+
+  // An order's tier: its bagged cards that follow it move into one bag; a done card refuses; a closed order refuses
+  async "retier-order"({ ctx, s, mockUrl }) {
+    const ORDER = IDS.dropoffOrder;
+    const NUM = ORDER_NUMBERS.dropoffOrder;
+    const DUE = addBusinessDays("2026-11-21", TURNAROUND.ultra_premium);
+    let t = null;
+    await s.step(`setup: receive ${NUM}'s 2 Gold cards on 2026-11-21 (bag ${NUM}-G)`, async () => {
+      await receiveViaApi(ctx, ORDER, IDS.dropoffCards, "2026-11-21");
+      t = await tables();
+      eq(bagCardCodes(t, `${NUM}-G`), [`${NUM}-01`, `${NUM}-02`], `${NUM}-G`);
+    }, { critical: true, shot: false });
+    await s.step("a done card that would move refuses the order's change (409 { error }, nothing written)", async () => {
+      await mockUpdate(mockUrl, "cards", { completed: true }, "card_code", `${NUM}-01`);
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "ultra_premium", true);
+      eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      eq(r.body?.moveNeeded ?? null, null, "no moveNeeded");
+      eq(r.body.error, `Test Drop-off Card 1 (${NUM}-01) is marked done, so the order's tier can't change: it would have to leave bag ${NUM}-G. Change the other cards' tiers one at a time instead.`, "error");
+      unchanged(before, await dump());
+      await mockUpdate(mockUrl, "cards", { completed: false }, "card_code", `${NUM}-01`);
+      return r.body.error;
+    }, { shot: false });
+    await s.step(`PATCH the order to Platinum: 409 plan (2 cards, ${NUM}-G left empty, a new ${NUM}-P due ${DUE}); confirm: both in ${NUM}-P, ${NUM}-G removed, the tier saved`, async () => {
+      const ask = await orderTier(ctx, ORDER, "ultra_premium");
+      eq(ask.status, 409, `HTTP (${JSON.stringify(ask.body).slice(0, 200)})`);
+      eq(ask.body.plan, {
+        cards: [{ id: IDS.dropoffCards[0], name: "Test Drop-off Card 1", cardCode: `${NUM}-01` }, { id: IDS.dropoffCards[1], name: "Test Drop-off Card 2", cardCode: `${NUM}-02` }],
+        from: [{ bagId: bagByCode(t, `${NUM}-G`).id, bagCode: `${NUM}-G`, tier: "premium", willBeRemoved: true }],
+        to: { bagCode: `${NUM}-P`, tier: "ultra_premium", tierName: "Platinum", isNew: true, dueDate: DUE },
+      }, "plan");
+      assert(new RegExp(`^2 cards are in bag ${NUM}-G: changing the order to Platinum moves them to bag ${NUM}-P \\(new bag, due `).test(ask.body.error), `error: "${ask.body.error}"`);
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "ultra_premium", true);
+      eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
+      const after = await dump();
+      const P = bagByCode(after.tables, `${NUM}-P`);
+      assert(P, `no ${NUM}-P`);
+      eq([r.body.moves.length, r.body.moves[0].to.bagCode, r.body.moves[0].to.isNew, r.body.moves[0].from[0].removed, r.body.moves[0].reprint], [1, `${NUM}-P`, true, true, [P.id]], "moves");
+      eq(bagByCode(after.tables, `${NUM}-G`) ?? null, null, `${NUM}-G`);
+      eq(bagCardCodes(after.tables, `${NUM}-P`), [`${NUM}-01`, `${NUM}-02`], `${NUM}-P`);
+      eq(after.tables.orders.find((o) => o.id === ORDER).restoration_tier, "ultra_premium", "order tier");
+      eq(cardsOf(after.tables, ORDER).map((c) => c.tier), ["ultra_premium", "ultra_premium"], "the cards carrying the old tier follow");
+      oneTierLine(before, after, `Tier changed from Gold to Platinum by ${RT.by}; 2 cards moved from bag ${NUM}-G to ${NUM}-P (new, due ${rtDue(DUE).short}); bag ${NUM}-G was left empty and removed`);
+      eq(after.emails.length, before.emails.length, "emails");
+    }, { shot: false });
+    await s.step("again (a double tap): { ok: true, moves: [] }", async () => {
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "ultra_premium", true);
+      eq([r.status, r.body], [200, { ok: true, moves: [] }], "answer");
+      unchanged(before, await dump());
+    }, { shot: false });
+    await s.step("the order shipped back: its cards can't move (409 { error }), nothing written", async () => {
+      await mockUpdate(mockUrl, "orders", { status: "shipped_back" }, "id", ORDER);
+      const before = await dump();
+      const r = await orderTier(ctx, ORDER, "premium", true);
+      eq([r.status, r.body], [409, { error: "This order was shipped back already, so its cards can't move to another tier's bag." }], "answer");
+      unchanged(before, await dump());
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, RETIER_SCENARIOS);
+
+// Setup helpers for scripts that reuse a running harness (screenshots of a page in a given state)
+export { deskReceive, bulkSlots, assignOk, cardIdOf, scanType, typeCode, PLAIN, PLAIN_NOTES };
 
 // ─── Main ───────────────────────────────────────────────────────────────────
 export async function runScenarios({ only = null } = {}) {

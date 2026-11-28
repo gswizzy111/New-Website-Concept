@@ -314,6 +314,11 @@ function eqValue(col, val) {
   return String(col) === String(val);
 }
 
+/** A Postgres regex as a JS one; the ***= prefix (Postgres's literal director) makes the rest plain text. */
+function pgRegex(raw, flags) {
+  return raw.startsWith("***=") ? new RegExp(raw.slice(4).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags) : new RegExp(raw, flags);
+}
+
 function likeToRegex(pattern, flags) {
   let re = "";
   for (const ch of pattern) {
@@ -349,8 +354,8 @@ function applyOp(op, colVal, raw) {
     case "lte": return colVal != null && compare(colVal, raw) <= 0;
     case "like": return colVal != null && likeToRegex(raw, "").test(String(colVal));
     case "ilike": return colVal != null && likeToRegex(raw, "i").test(String(colVal));
-    case "match": return colVal != null && new RegExp(raw).test(String(colVal));
-    case "imatch": return colVal != null && new RegExp(raw, "i").test(String(colVal));
+    case "match": return colVal != null && pgRegex(raw, "").test(String(colVal));
+    case "imatch": return colVal != null && pgRegex(raw, "i").test(String(colVal));
     case "in": {
       const list = splitTop(raw.replace(/^\(|\)$/g, "")).map(unquote);
       return colVal != null && list.some((v) => eqValue(colVal, v));

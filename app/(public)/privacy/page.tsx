@@ -19,6 +19,7 @@ const SECTIONS = [
   { id: "processing-location", text: "11. Data Processing Location" },
   { id: "changes", text: "12. Changes to This Privacy Policy" },
   { id: "contact", text: "13. Contact Us" },
+  { id: "text-messages", text: "14. Text Messages" },
 ];
 
 function SectionLinks() {
@@ -450,6 +451,11 @@ export default function PrivacyPage() {
                 notices and password links).
               </li>
               <li>
+                <strong>Telnyx</strong> delivers our text messages (order updates and
+                restoration-spot alerts) and passes on the texts people send back. It receives the
+                phone number and the words of each text, as described in section 14.
+              </li>
+              <li>
                 <strong>Netlify</strong> hosts our website and the server code that runs it,
                 including the logs of requests to it.
               </li>
@@ -737,6 +743,68 @@ export default function PrivacyPage() {
                 <strong>State of formation:</strong> New Jersey, USA
               </li>
             </ul>
+          </section>
+
+          {/* ─── 14. Text Messages ────────────────────────────────────────────── */}
+          <section id="text-messages">
+            <h2 className="caps mb-5 font-display text-[28px] font-black leading-[1] text-ink md:text-[36px] [text-wrap:balance]">14. Text Messages</h2>
+            <p>
+              This section covers <strong>The Card Doc text updates</strong>, our texts by SMS. It
+              applies from November 28, 2026. Our{" "}
+              <a href="/sms-terms" className="font-bold text-cobalt underline decoration-2 underline-offset-4 hover:text-ink">
+                SMS Terms
+              </a>{" "}
+              explain the program in full. We send two kinds of texts:
+            </p>
+            <ul className="list-disc space-y-2.5 pl-6">
+              <li>
+                <strong>Order updates</strong> to the phone number you give with an order (reply
+                STOP to stop them)
+              </li>
+              <li>
+                <strong>Restoration-spot alerts</strong> to people who opt in on the restoration
+                waitlist by ticking its text box
+              </li>
+            </ul>
+            <p>For these texts, we collect:</p>
+            <ul className="list-disc space-y-2.5 pl-6">
+              <li>
+                <strong>Your mobile number</strong>, linked to your order or waitlist sign-up
+              </li>
+              <li>
+                <strong>A record of how texts started:</strong> the exact words shown to you (the
+                notice under the Phone field at checkout, or the waitlist box you ticked) or your
+                yes in person, their version, and the date and time
+              </li>
+              <li>
+                <strong>Our texts to you:</strong> what each text said and whether it was delivered
+              </li>
+              <li>
+                <strong>Your texts to us:</strong> your replies, including STOP, START and HELP
+              </li>
+            </ul>
+            <p>
+              We use this only to send the texts described here, to read and answer your replies
+              (we forward them to our team by email), to honor STOP requests, and to show what you
+              agreed to and when. Telnyx delivers our texts and receives your phone number and the
+              words of each text.
+            </p>
+            <p className="font-semibold">
+              No mobile information will be shared with third parties or affiliates for marketing
+              or promotional purposes. Text messaging originator opt-in data and consent are not
+              shared with any third parties, except the service providers that deliver our texts
+              (Telnyx).
+            </p>
+            <p>
+              You can stop texts at any time by replying STOP, and get help by replying HELP. Msg
+              &amp; data rates may apply. Signing up for restoration-spot alerts is never a
+              condition of purchase.
+            </p>
+            <p>
+              We keep the record of your consent and of any STOP or START reply. These records
+              can&rsquo;t be changed, and we keep them even after a deletion request, because they
+              show what you agreed to and make sure we never text a number that has opted out.
+            </p>
           </section>
 
           <div className="mt-12 rounded-[18px] bg-sun p-6 text-ink md:p-8 [&_a]:!text-ink [&_a:hover]:!decoration-cobalt">

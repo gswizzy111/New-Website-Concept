@@ -189,9 +189,19 @@ test("Ready to ship: the finished bag goes to LOC-SHIP; again changes nothing", 
 });
 
 test("a switched-off Open bags box is switched back on when a bag needs it", async () => {
+  // Card 1 is re-checked: a done card goes on no desk (it goes back in its bag), so it is un-done first
+  const refused = await moves.assignCards(admin, { locationCode: "LOC-DESK", cardIds: [C(1)], by: "gavin" });
+  assert.ok(refused.ok && refused.changed === 0 && !refused.results[0].ok, JSON.stringify(refused));
+  assert.equal(cardRow(C(1)).location_id, null, "still in its bag");
+  const toggle = await import("@/lib/intake/card-completion");
+  const off = await toggle.toggleCardCompletion(admin, { cardId: C(1), by: "gavin" });
+  assert.ok(off.ok && off.completed === false, JSON.stringify(off));
+  // The reopened bag left the Ready to ship bin for the box; staff put it back on its shelf
+  await shelf.shelveBags(admin, { bagIds: [BAG], by: "gavin" });
+  assert.equal(bagRow().location_id, SHELF);
   const box = placeOf("LOC-OPEN-BAGS")!;
   box.active = false;
-  // Card 1 comes out again (re-checked on the desk): its bag leaves the Ready to ship bin for the box
+  // Card 1 comes out again (on the desk): its bag goes in the box, switched back on
   const r = await moves.assignCards(admin, { locationCode: "LOC-DESK", cardIds: [C(1)], by: "gavin" });
   assert.ok(r.ok, r.ok ? "" : r.error);
   if (!r.ok) return;
@@ -204,12 +214,9 @@ test("the order page's Done toggle ends like every Done: back in its bag, off th
   const toggle = await import("@/lib/intake/card-completion");
   const { bagSentences } = await import("@/lib/intake/tracking/bag-home");
   const emails = sent.length;
-  // Card 1 is done and on the desk (the test before): un-done, it stays where it is
-  assert.deepEqual([cardRow(C(1)).completed, cardRow(C(1)).location_id], [true, DESK]);
-  const off = await toggle.toggleCardCompletion(admin, { cardId: C(1), by: "gavin" });
-  assert.ok(off.ok && off.completed === false && !off.bagPlaces && !off.orderCompletion, JSON.stringify(off));
-  assert.equal(cardRow(C(1)).location_id, DESK, "un-doing never moves the card");
-  assert.equal(bagRow().completed_at, null, "the bag reopens");
+  // Card 1 is to do and on the desk (the test before)
+  assert.deepEqual([cardRow(C(1)).completed, cardRow(C(1)).location_id], [false, DESK]);
+  assert.equal(bagRow().completed_at, null, "its bag is open");
 
   const before = mock.store.table("card_moves").length;
   const on = await toggle.toggleCardCompletion(admin, { cardId: C(1), by: "gavin" });
@@ -229,6 +236,17 @@ test("the order page's Done toggle ends like every Done: back in its bag, off th
   assert.equal(on.orderCompletion?.reason, "already_done");
   assert.equal(sent.length, emails);
 
+  // Un-doing never moves the card: a done card recorded on the desk (ticked done where the holder isn't
+  // cleared, e.g. the old site) stays there when un-done; Done again puts it back
+  Object.assign(cardRow(C(1)), { location_id: DESK, located_at: "2026-11-28T10:00:00+00:00" });
+  const off = await toggle.toggleCardCompletion(admin, { cardId: C(1), by: "gavin" });
+  assert.ok(off.ok && off.completed === false && !off.bagPlaces && !off.orderCompletion, JSON.stringify(off));
+  assert.equal(cardRow(C(1)).location_id, DESK, "un-doing never moves the card");
+  assert.equal(bagRow().completed_at, null, "the bag reopens");
+  const again = await toggle.toggleCardCompletion(admin, { cardId: C(1), by: "gavin" });
+  assert.ok(again.ok && again.completed === true, JSON.stringify(again));
+  assert.deepEqual([cardRow(C(1)).location_id, mock.store.table("card_moves").at(-1)!.from_location_id], [null, DESK]);
+
   // A card in no place: done all the same, no move row
   const off2 = await toggle.toggleCardCompletion(admin, { cardId: C(2), by: "gavin" });
   assert.ok(off2.ok && !off2.completed);
@@ -239,9 +257,13 @@ test("the order page's Done toggle ends like every Done: back in its bag, off th
 });
 
 test("Ready to ship waits for a done card still out of the bag (in a holder, on the Done shelf); Done puts it back", async () => {
-  // Card 1 is done and in its bag (the test before); it goes into CLAMP 02 again (re-checked)
+  // Card 1 is done and in its bag (the test before). A done card goes in no holder now (refused), but one
+  // can still be recorded in one from before, or ticked done where the holder isn't cleared (the old site)
   const put = await moves.assignCards(admin, { locationCode: "LOC-CLAMP-02", cardIds: [C(1)], by: "gavin" });
-  assert.ok(put.ok, put.ok ? "" : put.error);
+  assert.ok(put.ok && put.changed === 0, JSON.stringify(put));
+  assert.equal(put.ok && put.message, "CD-7001-01 is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.");
+  assert.equal(cardRow(C(1)).location_id, null, "refused: still in its bag");
+  Object.assign(cardRow(C(1)), { location_id: CLAMP2, located_at: "2026-11-28T10:00:00+00:00" });
   assert.deepEqual([cardRow(C(1)).completed, cardRow(C(1)).location_id], [true, CLAMP2]);
   const refused = await places.putBagReadyToShip(admin, { bagId: BAG, by: "gavin" });
   assert.deepEqual(refused, { ok: false, status: 409, error: "CD-7001-01 is still in CLAMP 02: tap Done on it first." });
@@ -254,15 +276,18 @@ test("Ready to ship waits for a done card still out of the bag (in a holder, on 
   assert.deepEqual(back.bags?.map((b) => [b.code, b.finished, b.returned, b.tierName, b.returnedCodes]), [["CD-7001-G", true, 1, "Gold", ["CD-7001-01"]]]);
   assert.match(back.message, /Put it back in REYES's bag: Open bags box, under R\. Bag finished: put it in the Ready to ship bin\.$/);
 
-  // Left on the old Done shelf (scanned to LOC-DONE): a loose pile, not the bag
-  const doneShelf = await moves.assignCards(admin, { locationCode: "LOC-DONE", cardIds: [C(2)], by: "gavin" });
-  assert.ok(doneShelf.ok, doneShelf.ok ? "" : doneShelf.error);
-  if (!doneShelf.ok) return;
-  assert.equal(doneShelf.bags?.[0]?.finished, false, "not finished while a card is on the Done shelf");
+  // Left on the old Done shelf from before (a loose pile, not the bag): assigning to LOC-DONE today is a
+  // Done, so the card can only be there from an older row
+  Object.assign(cardRow(C(2)), { location_id: placeOf("LOC-DONE")!.id, located_at: "2026-11-28T10:00:00+00:00" });
   const shelfRefused = await places.putBagReadyToShip(admin, { bagId: BAG, by: "gavin" });
   assert.deepEqual(shelfRefused, { ok: false, status: 409, error: "CD-7001-02 is still on the Done shelf: tap Done on it first." });
-  const back2 = await moves.markCardsDone(admin, { cardIds: [C(2)], by: "gavin" });
-  assert.ok(back2.ok && cardRow(C(2)).location_id === null);
+  // Scanning it to the Done place again is Done: back in the bag, one 'done' row from the Done shelf
+  const rows = mock.store.table("card_moves").length;
+  const back2 = await moves.assignCards(admin, { locationCode: "LOC-DONE", cardIds: [C(2)], by: "gavin" });
+  assert.ok(back2.ok && cardRow(C(2)).location_id === null, JSON.stringify(back2));
+  assert.equal(back2.ok && back2.location, null);
+  assert.deepEqual(mock.store.table("card_moves").slice(rows).map((m) => [m.action, m.from_location_id, m.to_location_id]), [["done", placeOf("LOC-DONE")!.id, null]]);
+  assert.equal(back2.ok && back2.bags?.[0]?.finished, true, "the bag is finished again");
 
   const ready = await places.putBagReadyToShip(admin, { bagId: BAG, by: "gavin" });
   assert.ok(ready.ok, ready.ok ? "" : ready.error);
@@ -319,9 +344,9 @@ test("putting done cards back in their bag: a move row that can't be saved stops
       }) as typeof fetch,
     },
   });
-  // Card 1 in CLAMP 01, card 2 on the desk (both done)
-  assert.ok((await moves.assignCards(admin, { locationCode: "LOC-CLAMP-01", cardIds: [C(1)], by: "gavin" })).ok);
-  assert.ok((await moves.assignCards(admin, { locationCode: "LOC-DESK", cardIds: [C(2)], by: "gavin" })).ok);
+  // Card 1 in CLAMP 01, card 2 on the desk (both done: recorded there from before, as a done card can't be put there now)
+  Object.assign(cardRow(C(1)), { location_id: CLAMP, located_at: "2026-11-28T10:00:00+00:00" });
+  Object.assign(cardRow(C(2)), { location_id: DESK, located_at: "2026-11-28T10:00:00+00:00" });
   const rows = mock.store.table("card_moves").length;
   const r = await places.returnCardsToBags(failing, { cards: [{ id: C(1), stageBefore: "Clamp Work" }, { id: C(2), stageBefore: null }], by: "gavin" });
   assert.deepEqual(r, { ok: false, status: 500, error: "Couldn't save the move. (disk full)" });
@@ -344,8 +369,9 @@ test("putting done cards back in their bag: a move row that can't be saved stops
 test("one customer with two bags: Done names the bag by tier and Bag ID (every Done path); one bag keeps \"REYES's bag\"", async () => {
   const toggle = await import("@/lib/intake/card-completion");
   const { bagSentences } = await import("@/lib/intake/tracking/bag-home");
-  // Before: the order has one bag (the tests above): "REYES's bag"
-  assert.ok((await moves.assignCards(admin, { locationCode: "LOC-DESK", cardIds: [C(1)], by: "gavin" })).ok);
+  // Before: the order has one bag (the tests above): "REYES's bag". Card 1 is done and recorded on the
+  // desk (a done card can't be put there now: ticked done where the place isn't cleared, e.g. the old site)
+  Object.assign(cardRow(C(1)), { location_id: DESK, located_at: "2026-11-28T10:00:00+00:00" });
   const one = await moves.markCardsDone(admin, { cardIds: [C(1)], by: "gavin" });
   // (card 1 was done already: "Already done. Taken out of its slot. Put it back in REYES's bag: ...")
   assert.ok(one.ok && /Put it back in REYES's bag: /.test(one.message), one.ok ? one.message : one.error);
@@ -361,7 +387,7 @@ test("one customer with two bags: Done names the bag by tier and Bag ID (every D
   mock.store.table("restoration_settings").push({ tier: "ultra_premium", display_name: "Platinum", turnaround_min_days: 10, turnaround_max_days: 12 });
 
   // The tracking Done (scan landing, Desk): "Put it back in REYES's Gold bag CD-7001-G: ..."
-  assert.ok((await moves.assignCards(admin, { locationCode: "LOC-DESK", cardIds: [C(1)], by: "gavin" })).ok);
+  Object.assign(cardRow(C(1)), { location_id: DESK, located_at: "2026-11-28T10:05:00+00:00" });
   const two = await moves.markCardsDone(admin, { cardIds: [C(1)], by: "gavin" });
   assert.ok(two.ok, two.ok ? "" : two.error);
   if (!two.ok) return;

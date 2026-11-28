@@ -1,5 +1,6 @@
 import { adminStageLabel } from "@/lib/restoration-stages";
-import { stageIndex, stepEmailsCustomer } from "@/lib/intake/stage-plan";
+import { doneCardPlaceText, stageIndex, stepEmailsCustomer } from "@/lib/intake/stage-plan";
+import { isBackInBag } from "@/lib/intake/tracking/bag-home";
 import { DONE_STAGE_KEY } from "@/lib/intake/tracking/places";
 import type { LocationKind, MoveAction, TrackCardResult } from "@/lib/intake/tracking/types";
 
@@ -15,14 +16,25 @@ import type { LocationKind, MoveAction, TrackCardResult } from "@/lib/intake/tra
  * - Into a slot (kind 'station'): the card's step becomes the slot's step,
  *   whether that is later or earlier than its step now: steps are taken in
  *   any order (the owner, Nov 25 2026), so a Clamp Work card put in a heat
- *   press is at Heat Press. A done card stays done (un-done it on the order
- *   page first).
+ *   press is at Heat Press.
+ * - A done card is at no step and in no holder (owner, Nov 28 2026: "When a
+ *   card is marked as done, mark it as done and remove it from any of the
+ *   steps"): assign / move refuse to put it in a holder, on a desk or at any
+ *   other place that isn't a bag's (doneCardPlaceText; un-do it on the order
+ *   page first). Its bag's places (a shelf, the Open bags box, Shipping)
+ *   still take it.
  * - The customer is emailed only about a step past the furthest one the card
  *   reached this round (stepEmailsCustomer in lib/intake/stage-plan.ts; the
  *   move's `email`); going back, or to a step it already reached, writes a
  *   staff-only step event and no email.
- * - Into a Done place (kind 'done'), or `done`: the card is marked done.
+ * - `done`, or into the Done place (kind 'done'): the card is marked done and
+ *   goes back in its bag (no place, its holder frees up), exactly as every
+ *   other Done; the Done place itself is never where a card ends up.
  * - Shelves, Shipping and other places only change where the card is.
+ * - A one-card holder (every slot, every other place but a desk or the Open
+ *   bags box: holdsOneCard in places.ts) takes one card: moves.ts refuses a
+ *   second card, or several at once, before anything is written
+ *   (oneCardRefusal below; force never bypasses it).
  * - `release` takes the card out of its slot (no place); its step stays.
  * - A card is in one place at a time, so going anywhere frees its old slot.
  * - Idempotent: a card already there, at that step, is left alone (no move
@@ -85,14 +97,15 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const cardsWord = (n: number) => plural(n, "card");
 const label = (c: Pick<PlanCard, "code" | "name">) => c.code ?? c.name ?? "This card";
 
-type Note = "stage_set" | "done_kept" | "completed" | "released" | null;
+type Note = "stage_set" | "completed" | "released" | null;
 
 /**
  * Plan `action` for the cards `cardIds` (in that order; repeats count once).
- * `target` is where they go: the slot or place for assign / move, the Done
- * place for done (null if there is none: the cards then leave their slot),
- * ignored for release. `cards` holds at least the requested cards.
- * `actionName` overrides the move rows' action (e.g. "receive").
+ * `target` is where they go: the slot or place for assign / move; ignored
+ * for release and done (the cards go back in their bag: no place). Assign /
+ * move to the Done place (kind 'done') is a done. `cards` holds at least the
+ * requested cards. `actionName` overrides the move rows' action (e.g.
+ * "receive").
  */
 export function planCards(input: {
   action: PlanAction;
@@ -101,12 +114,13 @@ export function planCards(input: {
   cards: readonly PlanCard[];
   actionName?: MoveAction;
 }): CardPlan {
-  const { action } = input;
-  const target = action === "release" ? null : input.target;
+  // Into the Done place is Done: back in the bag, like every Done
+  const action: PlanAction = input.action !== "release" && input.target?.kind === "done" ? "done" : input.action;
+  const target = action === "release" || action === "done" ? null : input.target;
   const byId = new Map(input.cards.map((c) => [c.id, c]));
   const moves: PlannedMove[] = [];
   const results: TrackCardResult[] = [];
-  const notes = { stageSet: 0, doneKept: 0, completed: 0, released: 0 };
+  const notes = { stageSet: 0, completed: 0, released: 0 };
   const refused: string[] = [];
   const stageLabel = target?.kind === "station" && target.stage ? adminStageLabel(target.stage) : null;
 
@@ -129,19 +143,26 @@ export function planCards(input: {
       continue;
     }
 
+    const toId = target?.id ?? null;
+    const locationChanges = card.locationId !== toId;
+    // A done card goes in no holder, desk or other card place: it stays with its bag
+    if (card.completed && target && locationChanges && !isBackInBag(target)) {
+      results.push({ ...base, ok: false, changed: false, message: doneCardPlaceText(label(card)) });
+      refused.push("done");
+      continue;
+    }
+
     const before = stageKey(card);
     let stageEvent: PlannedMove["stageEvent"] = null;
     let complete = false;
     let note: Note = null;
-    if (action === "done" || target?.kind === "done") {
+    if (action === "done") {
       if (!card.completed) { complete = true; note = "completed"; }
-    } else if (target?.kind === "station" && target.stage) {
-      if (card.completed) note = "done_kept";
-      else if (card.current !== target.stage) { stageEvent = { stage: target.stage, round: card.round }; note = "stage_set"; }
+    } else if (target?.kind === "station" && target.stage && !card.completed && card.current !== target.stage) {
+      stageEvent = { stage: target.stage, round: card.round };
+      note = "stage_set";
     }
     const email = !!stageEvent && stepEmailsCustomer(stageEvent.stage, card.furthest ?? stageIndex(card.current));
-    const toId = target?.id ?? null;
-    const locationChanges = card.locationId !== toId;
     if (action === "release" && locationChanges) note = "released";
     const after = complete ? DONE_STAGE_KEY : stageEvent ? stageEvent.stage : before;
     const atStage = target?.kind === "station" && !!target.stage && after === target.stage;
@@ -170,7 +191,6 @@ export function planCards(input: {
     });
     if (note === "stage_set") notes.stageSet++;
     if (note === "completed") notes.completed++;
-    if (note === "done_kept") notes.doneKept++;
     if (note === "released") notes.released++;
     results.push({ ...base, ok: true, changed: true, ...stageFields, message: cardMessage(action, target, note, stageLabel) });
   }
@@ -180,11 +200,10 @@ export function planCards(input: {
 
 function cardMessage(action: PlanAction, target: PlanLocation | null, note: Note, stageLabel: string | null): string {
   if (action === "release") return "Taken out of its slot.";
-  if (note === "completed") return target ? `Done. In ${target.name}.` : "Done.";
-  if (action === "done") return target ? `Already done. In ${target.name}.` : "Already done. Taken out of its slot.";
+  if (note === "completed") return "Done.";
+  if (action === "done") return "Already done. Taken out of its slot.";
   const where = `In ${target!.name}.`;
   if (note === "stage_set") return `${where} Step: ${stageLabel}.`;
-  if (note === "done_kept") return `${where} It's done, so the step wasn't changed.`;
   return where;
 }
 
@@ -193,7 +212,7 @@ function summary(
   target: PlanLocation | null,
   changed: number,
   results: readonly TrackCardResult[],
-  notes: { stageSet: number; doneKept: number; completed: number; released: number },
+  notes: { stageSet: number; completed: number; released: number },
   stageLabel: string | null,
   refused: readonly string[],
 ): string {
@@ -213,7 +232,6 @@ function summary(
   if (changed && ok > changed) parts.push(`${ok - changed} already there.`);
   if (action !== "done" && notes.completed) parts.push(`${cardsWord(notes.completed)} marked done.`);
   if (notes.stageSet) parts.push(`Step: ${stageLabel}${notes.stageSet < ok ? ` for ${cardsWord(notes.stageSet)}` : ""}.`);
-  if (notes.doneKept) parts.push(`${cardsWord(notes.doneKept)} already done.`);
   if (refused.length) {
     const counts = new Map<string, number>();
     for (const r of refused) counts.set(r, (counts.get(r) ?? 0) + 1);
@@ -229,4 +247,42 @@ function summary(
 export function overCapacity(capacity: number | null | undefined, occupantIds: readonly string[], movingIds: readonly string[]): boolean {
   if (capacity == null) return false;
   return new Set([...occupantIds, ...movingIds]).size > capacity;
+}
+
+/** A card in a sentence: "CD-2549-03 · Charizard" (what's known of it). */
+function cardRef(c: { code: string | null; name: string | null }): string {
+  return [c.code, c.name?.trim() || null].filter(Boolean).join(" · ") || "a card";
+}
+
+/** "CLAMP 07 holds one card. Pick one card to put here." (several cards at once into a one-card holder). */
+export function oneCardOnlyText(holderName: string): string {
+  return `${holderName} holds one card. Pick one card to put here.`;
+}
+
+/**
+ * A one-card holder that has a card in it already: "CLAMP 07 already has a
+ * card (CD-2549-03 · Charizard). Take it out first, or pick another holder."
+ * (2+ from before the rule: "already has 2 cards (…, …). Take them out first,
+ * …"; not known: "already has a card. Take it out first, …").
+ */
+export function holderTakenText(holderName: string, occupants: readonly { code: string | null; name: string | null }[]): string {
+  const tail = occupants.length > 1 ? "Take them out first, or pick another holder." : "Take it out first, or pick another holder.";
+  if (!occupants.length) return `${holderName} already has a card. ${tail}`;
+  if (occupants.length === 1) return `${holderName} already has a card (${cardRef(occupants[0])}). ${tail}`;
+  return `${holderName} already has ${occupants.length} cards (${occupants.map(cardRef).join(", ")}). ${tail}`;
+}
+
+/**
+ * The owner's one-card rule for a request into a one-card holder (places.ts
+ * holdsOneCard), whatever its stored capacity and whatever `force` says:
+ * `going` = the cards that would go in (a card already in it isn't going:
+ * putting it there again is no change), `others` = the cards in it now that
+ * aren't going. "taken" when it has another card (whatever is going),
+ * "several" when 2+ would go in at once, else null (allowed).
+ */
+export function oneCardRefusal(going: readonly string[], others: readonly string[]): "taken" | "several" | null {
+  const g = new Set(going);
+  if (!g.size) return null;
+  if (others.some((id) => !g.has(id))) return "taken";
+  return g.size > 1 ? "several" : null;
 }

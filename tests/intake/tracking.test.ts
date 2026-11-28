@@ -1,7 +1,8 @@
 /**
  * Slot tracking without a database (lib/intake/tracking): place codes, slot
  * and shelf names, the planner's rules (steps in any order, the email rule, done, take out,
- * idempotency, refused cards), capacity and ship-check statuses.
+ * idempotency, refused cards), capacity, ship-check statuses and the photos the
+ * Scan page shows under each card.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +12,7 @@ import {
   compareLocations, hasRoom, locationCodeCandidates, locationSlug, moveStageLabel, shelfSlotCode, shelfSlotName, shelfSlotSort,
 } from "@/lib/intake/tracking/places";
 import { STATION_TYPES, capacityText, slotCode, slotName, stationType } from "@/lib/intake/tracking/stations";
-import { shipCheckStatus } from "@/lib/intake/tracking/summaries";
+import { MAX_CARD_PHOTOS, cardPhotos, cardSummary, shipCheckStatus, type TrackCardRow } from "@/lib/intake/tracking/summaries";
 import { STAGES } from "@/lib/restoration-stages";
 
 const CLAMP: PlanLocation = { id: "loc-clamp-07", code: "LOC-CLAMP-07", name: "CLAMP 07", kind: "station", stage: "Clamp Work" };
@@ -66,14 +67,14 @@ test("slots: one station type per step, codes LOC-CLAMP-07, names CLAMP 07", () 
   assert.throws(() => slotCode("Clamp", 1));
 });
 
-test("default capacity: holders that take a stack have no limit; a clamp and a slab crack hold 1", () => {
+test("default capacity: every slot holds one card (owner, Nov 26 2026: one card per holder but the desk)", () => {
   assert.deepEqual(Object.fromEntries(STATION_TYPES.map((t) => [t.key, t.defaultCapacity])), {
-    "slab-crack": 1, humidor: null, "humidity-press": null, drying: null, "heat-press": null, clamp: 1, "book-weights": null, "final-dry": null,
+    "slab-crack": 1, humidor: 1, "humidity-press": 1, drying: 1, "heat-press": 1, clamp: 1, "book-weights": 1, "final-dry": 1,
   });
   assert.deepEqual([capacityText(null), capacityText(undefined), capacityText(1), capacityText(8)], ["No limit", "No limit", "Holds 1 card", "Holds 8 cards"]);
-  // A stack of 8 fits a no-limit heat press; a clamp takes one
-  assert.equal(overCapacity(stationType("heat-press")!.defaultCapacity, [], ["a", "b", "c", "d", "e", "f", "g", "h"]), false);
-  assert.equal(hasRoom(stationType("heat-press")!.defaultCapacity, 8, 8), true);
+  // A heat press takes one card now, like a clamp
+  assert.equal(overCapacity(stationType("heat-press")!.defaultCapacity, [], ["a", "b"]), true);
+  assert.equal(hasRoom(stationType("heat-press")!.defaultCapacity, 1), false);
   assert.equal(overCapacity(stationType("clamp")!.defaultCapacity, ["a"], ["b"]), true);
 });
 
@@ -152,19 +153,21 @@ test("into a slot: the step jumps to the slot's step, the old slot frees up; a n
   assert.deepEqual(plan.moves.map((m) => m.email), [true, true]);
 });
 
-test("backwards too: a card past the slot's step takes the slot's step, with no email; a done card stays done", () => {
+test("backwards too: a card past the slot's step takes the slot's step, with no email; a done card goes in no holder", () => {
   const plan = planCards({
     action: "move", target: HEAT, cardIds: ["c01", "c02"],
     cards: [card("c01", { current: "Book with Weights", locationId: "loc-clamp-07" }), card("c02", { completed: true, locationId: "loc-clamp-07" })],
   });
   assert.deepEqual(plan.moves.map((m) => [m.stageEvent, m.stageBefore, m.stageAfter, m.locationChanges, m.complete, m.email, m.action]), [
     [{ stage: "Heat Press", round: 1 }, "Book with Weights", "Heat Press", true, false, false, "move"],
-    [null, "done", "done", true, false, false, "move"],
   ]);
   assert.equal(plan.results[0].message, "In HEAT PRESS 03. Step: Heat Press.");
   assert.equal(plan.results[0].stage, "Heat Press");
-  assert.equal(plan.results[1].message, "In HEAT PRESS 03. It's done, so the step wasn't changed.");
-  assert.equal(plan.message, "2 cards in HEAT PRESS 03. Step: Heat Press for 1 card. 1 card already done.");
+  // Owner, Nov 28 2026: a done card is at no step and in no holder (it goes back in its bag)
+  assert.deepEqual([plan.results[1].ok, plan.results[1].changed, plan.results[1].message], [
+    false, false, "CD-2549-02 is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.",
+  ]);
+  assert.equal(plan.message, "1 card in HEAT PRESS 03. Step: Heat Press. Not moved: 1 done.");
 });
 
 test("email rule in a slot: past the furthest step this round emails; going back or coming back doesn't", () => {
@@ -219,15 +222,28 @@ test("refunded and not-received cards are refused, the others still go in", () =
   assert.equal(plan.message, "1 card in CLAMP 07. Step: Clamp Work. Not moved: 1 refunded, 1 not received yet, 1 not found.");
 });
 
-test("done: marked done and put at the Done place; already done and there = nothing", () => {
+test("done (or into the Done place): marked done and back in its bag, no place; already done and in its bag = nothing", () => {
   const plan = planCards({
     action: "done", target: DONE, cardIds: ["c01", "c02"],
-    cards: [card("c01", { current: "Final Dry", locationId: "loc-final-1" }), card("c02", { completed: true, locationId: "loc-done" })],
+    cards: [card("c01", { current: "Final Dry", locationId: "loc-final-1" }), card("c02", { completed: true })],
   });
   assert.deepEqual(plan.moves.map((m) => [m.cardId, m.complete, m.stageBefore, m.stageAfter, m.toLocationId, m.action]), [
-    ["c01", true, "Final Dry", "done", "loc-done", "done"],
+    ["c01", true, "Final Dry", "done", null, "done"],
   ]);
-  assert.deepEqual(plan.results.map((r) => r.message), ["Done. In Done.", "Already done."]);
+  assert.deepEqual(plan.results.map((r) => r.message), ["Done.", "Already done."]);
+  // Assign / move to the Done place is that same Done: the place never keeps a card (a card left there
+  // from before goes back in its bag)
+  for (const action of ["assign", "move"] as const) {
+    const into = planCards({
+      action, target: DONE, cardIds: ["c01", "c02"],
+      cards: [card("c01", { current: "Clamp Work", locationId: "loc-clamp-07" }), card("c02", { completed: true, locationId: "loc-done" })],
+    });
+    assert.deepEqual(into.moves.map((m) => [m.cardId, m.complete, m.stageBefore, m.stageAfter, m.fromLocationId, m.toLocationId, m.stageEvent, m.action]), [
+      ["c01", true, "Clamp Work", "done", "loc-clamp-07", null, null, "done"],
+      ["c02", false, "done", "done", "loc-done", null, null, "done"],
+    ], action);
+    assert.deepEqual(into.results.map((r) => r.message), ["Done.", "Already done. Taken out of its slot."], action);
+  }
   // Without a Done place the card just leaves its slot
   const bare = planCards({ action: "done", target: null, cardIds: ["c01"], cards: [card("c01", { locationId: "loc-clamp-07" })] });
   assert.deepEqual(bare.moves.map((m) => [m.complete, m.toLocationId]), [[true, null]]);
@@ -288,4 +304,54 @@ test("history labels: null = Not started, done = Done, Book = Drying", () => {
   assert.equal(moveStageLabel("done"), "Done");
   assert.equal(moveStageLabel("Book"), "Drying");
   assert.equal(moveStageLabel("Clamp Work"), "Clamp Work");
+});
+
+// ─── Photos under each card on the Scan page (owner, Nov 26: "add the images under each card") ───
+
+const SB = "https://example.supabase.co/storage/v1/object/public/card-photos";
+const photoRow = (over: Partial<TrackCardRow> = {}): TrackCardRow => ({
+  id: "card-1", order_id: "order-1", card_name: "Charizard", card_set: "Base Set", card_year: "1999", card_number: "4/102",
+  tier: "premium", status: "active", completed: false, completed_at: null, current_round: 1, card_seq: 1, card_code: "CD-2549-01",
+  bag_id: "bag-1", received_at: "2026-11-15T15:00:00Z", awaiting_arrival: false, photo_urls: [], receiving_photo_urls: [],
+  catalog_image_url: null, location_id: null, located_at: null, ...over,
+});
+
+test("card photos: receiving photos first, then the customer's; web addresses only; at most MAX_CARD_PHOTOS", () => {
+  const photos = cardPhotos(photoRow({
+    receiving_photo_urls: [`${SB}/r1.jpg`, "javascript:alert(1)"],
+    photo_urls: [`${SB}/c1.jpg`, "not a link", `${SB}/c2.jpg`],
+    catalog_image_url: "https://assets.tcgdex.net/en/base/base1/4/high.webp",
+  }));
+  assert.deepEqual(photos.map((p) => [p.kind, p.url]), [["receiving", `${SB}/r1.jpg`], ["customer", `${SB}/c1.jpg`], ["customer", `${SB}/c2.jpg`]]);
+  // Off Netlify (no IMAGE_CDN) the tile and the viewer get the original
+  assert.deepEqual(photos[0].tile, { src: `${SB}/r1.jpg` });
+  assert.deepEqual(photos[0].full, { src: `${SB}/r1.jpg` });
+  const many = cardPhotos(photoRow({ receiving_photo_urls: [1, 2, 3, 4].map((n) => `${SB}/r${n}.jpg`), photo_urls: [1, 2, 3, 4].map((n) => `${SB}/c${n}.jpg`) }));
+  assert.equal(many.length, MAX_CARD_PHOTOS);
+  assert.deepEqual(many.map((p) => p.kind), ["receiving", "receiving", "receiving", "receiving", "customer", "customer"]);
+});
+
+test("card photos: the catalog picture only when there are no own photos, as a reference with its small picture", () => {
+  const ref = cardPhotos(photoRow({ catalog_image_url: "https://assets.tcgdex.net/en/base/base1/4/high.webp" }));
+  assert.deepEqual(ref, [{
+    url: "https://assets.tcgdex.net/en/base/base1/4/high.webp",
+    kind: "reference",
+    tile: { src: "https://assets.tcgdex.net/en/base/base1/4/low.webp" },
+    full: { src: "https://assets.tcgdex.net/en/base/base1/4/high.webp" },
+  }]);
+  // Not a catalog host, or nothing at all: no photo
+  assert.deepEqual(cardPhotos(photoRow({ catalog_image_url: "https://example.com/x.png" })), []);
+  assert.deepEqual(cardPhotos(photoRow({ photo_urls: null, receiving_photo_urls: null })), []);
+  // A receiving photo wins over the catalog picture
+  assert.deepEqual(cardPhotos(photoRow({ receiving_photo_urls: [`${SB}/r1.jpg`], catalog_image_url: "https://assets.tcgdex.net/en/base/base1/4/high.webp" })).map((p) => p.kind), ["receiving"]);
+});
+
+test("card summary: photos added next to photoUrl (unchanged), so older pages keep working", () => {
+  const ctx = { orders: new Map(), bags: new Map(), events: new Map(), locations: new Map() };
+  const s = cardSummary(photoRow({ photo_urls: [`${SB}/c1.jpg`], receiving_photo_urls: [`${SB}/r1.jpg`] }), ctx);
+  assert.equal(s.photoUrl, `${SB}/r1.jpg`);
+  assert.deepEqual(s.photos?.map((p) => p.kind), ["receiving", "customer"]);
+  const none = cardSummary(photoRow(), ctx);
+  assert.equal(none.photoUrl, null);
+  assert.deepEqual(none.photos, []);
 });

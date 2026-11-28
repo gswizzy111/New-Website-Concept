@@ -10,6 +10,7 @@ import { MAX_CARD_PHOTOS } from "@/lib/site-config";
 import { uploadPhotos } from "../[id]/upload-photos";
 import type { DropoffPrefill } from "@/lib/show-dropoff-prefill";
 import { ShowDropoffStarter } from "./show-dropoff-starter";
+import { SMS_MANUAL_CONSENT_TEXT } from "@/lib/sms/consent-text";
 
 /** Today's date in New York (the business's day), as YYYY-MM-DD for the date picker. */
 function newYorkToday(): string {
@@ -211,6 +212,8 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
   const [phone, setPhone] = useState(prefill?.phone ?? "");
   // Drop-offs: email the customer their confirmation and account invite
   const [sendConfirmation, setSendConfirmation] = useState(true);
+  // Order-update texts: ticked by default once there's a phone; untick if they don't want them
+  const [smsOptIn, setSmsOptIn] = useState(true);
 
   // Shipping address (online + buy_label only)
   const [street1, setStreet1] = useState("");
@@ -384,6 +387,8 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
           ...(orderType === "dropoff" ? { send_confirmation: sendConfirmation } : {}),
           // Made from a show drop-off: links it and uses its return address
           ...(prefill ? { show_dropoff_id: prefill.dropoffId } : {}),
+          // Recorded with SMS_MANUAL_CONSENT_TEXT once the order exists
+          ...(smsOptIn && phone.trim() ? { smsOptIn: true } : {}),
           cards: filledCards.map((c) => ({
             card_name: c.name.trim(),
             tier: (c.tier && c.tier !== "custom") ? c.tier : undefined,
@@ -576,6 +581,21 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
               Add their email to send a confirmation. With an account under that email they can follow their cards and request updates.
             </p>
           )
+        )}
+        {phone.trim() && (
+          <label className="flex items-start gap-2.5 text-sm text-foreground cursor-pointer min-h-11 sm:min-h-0">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4 accent-primary shrink-0"
+              checked={smsOptIn}
+              onChange={(e) => setSmsOptIn(e.target.checked)}
+            />
+            <span>
+              Text this customer order updates
+              <span className="block text-xs text-muted-foreground mt-0.5">{SMS_MANUAL_CONSENT_TEXT}</span>
+              <span className="block text-xs text-muted-foreground mt-1">Untick if they don&apos;t want texts. Tell them they can reply STOP.</span>
+            </span>
+          </label>
         )}
       </div>
 

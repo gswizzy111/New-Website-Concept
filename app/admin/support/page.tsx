@@ -7,6 +7,8 @@ import { PROBLEM_TYPE } from "@/lib/problem-reports";
 import { openProblemCount } from "@/lib/email-problems";
 import { ViewAsButton } from "@/app/admin/view-as-button";
 import { cleanSearch, etDate, orderNumberFrom, statusLabel, tierLabel } from "@/lib/support-view";
+import { parseAdminSearch } from "@/lib/admin-search/parse";
+import { searchOrders } from "@/lib/admin-search/search";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +52,8 @@ export default async function SupportHomePage({ searchParams }: { searchParams: 
     const n = orderNumberFrom(query);
     const pattern = `%${likeExact(query)}%`;
     const KIT_COLUMNS = "id, order_number, customer_name, customer_email, status, tracking_number, carrier, created_at, shipped_at";
-    const [byNumber, byName, byEmail, byCard, kitByNumber, kitByName, kitByEmail] = await Promise.all([
+    // A show drop-off number ("1005") or a phone number (any format) finds its order too (lib/admin-search)
+    const [byNumber, byName, byEmail, byCard, kitByNumber, kitByName, kitByEmail, extra] = await Promise.all([
       n.restoration ? admin.from("orders").select(ORDER_COLUMNS).eq("order_number", n.restoration) : { data: [] },
       admin.from("orders").select(ORDER_COLUMNS).ilike("customer_name", pattern).order("created_at", { ascending: false }).limit(LIMIT),
       admin.from("orders").select(ORDER_COLUMNS).ilike("customer_email", pattern).order("created_at", { ascending: false }).limit(LIMIT),
@@ -58,6 +61,7 @@ export default async function SupportHomePage({ searchParams }: { searchParams: 
       n.kit ? admin.from("shop_orders").select(KIT_COLUMNS).eq("order_number", n.kit) : { data: [] },
       admin.from("shop_orders").select(KIT_COLUMNS).ilike("customer_name", pattern).order("created_at", { ascending: false }).limit(LIMIT),
       admin.from("shop_orders").select(KIT_COLUMNS).ilike("customer_email", pattern).order("created_at", { ascending: false }).limit(LIMIT),
+      searchOrders<OrderRow>(admin, parseAdminSearch(query), ORDER_COLUMNS, { parts: ["dropoff", "phone"], limit: LIMIT }),
     ]);
     const cardOrderIds = [...new Set((byCard.data ?? []).map((c) => c.order_id as string))];
     const { data: byCardOrders } = cardOrderIds.length
@@ -67,8 +71,8 @@ export default async function SupportHomePage({ searchParams }: { searchParams: 
     const unique = <T extends { id: string; created_at: string }>(rows: T[]) =>
       [...new Map(rows.map((r) => [r.id, r])).values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
     // An exact order number goes first
-    const exact = (byNumber.data ?? []) as OrderRow[];
-    orders = unique([...exact, ...((byName.data ?? []) as OrderRow[]), ...((byEmail.data ?? []) as OrderRow[]), ...((byCardOrders ?? []) as OrderRow[])]);
+    const exact = [...((byNumber.data ?? []) as OrderRow[]), ...extra.rows.filter((o) => extra.reasons.get(o.id)?.has("dropoff"))];
+    orders = unique([...exact, ...((byName.data ?? []) as OrderRow[]), ...((byEmail.data ?? []) as OrderRow[]), ...((byCardOrders ?? []) as OrderRow[]), ...extra.rows]);
     orders = [...exact, ...orders.filter((o) => !exact.some((e) => e.id === o.id))]
       // Checkouts that were never paid for aren't customer orders yet
       .filter((o) => o.status !== "awaiting_payment")
@@ -111,7 +115,7 @@ export default async function SupportHomePage({ searchParams }: { searchParams: 
             id="q"
             name="q"
             defaultValue={query}
-            placeholder="Order number (CD-2082 or K566), customer name, email or card name"
+            placeholder="Order number (CD-2082 or K566), drop-off number, customer name, email, phone or card name"
             className="flex-1 min-w-0 h-11 px-4 rounded-lg border border-border bg-white text-sm outline-none focus:border-primary transition-colors"
             autoFocus
           />

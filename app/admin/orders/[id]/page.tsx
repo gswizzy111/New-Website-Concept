@@ -15,6 +15,7 @@ import { CheckpointAdder } from "./checkpoint-adder";
 import { InboundTrackingEditor } from "./inbound-tracking-editor";
 import { OrderEditor } from "./order-editor";
 import { CustomerEditor } from "./customer-editor";
+import { SmsPanel } from "./sms-panel";
 import { DeleteOrderButton } from "./delete-order-button";
 import { CardCompletionToggle } from "./card-completion-toggle";
 import { AdminCardEditor } from "./admin-card-editor";
@@ -23,7 +24,7 @@ import { ReferencePhoto } from "./reference-photo";
 import { RefundButton } from "./refund-button";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
-import { currentStages } from "@/lib/restoration-stages";
+import { currentStepsOf } from "@/lib/intake/stage-plan";
 import { PREGRADE_SERVICE_IDS, pregradeCount } from "@/lib/pregrade";
 import { trackingCarrier } from "@/lib/tracking-carrier";
 import { ResendConfirmationButton } from "./resend-confirmation-button";
@@ -79,9 +80,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   let order = orderRes.data;
   if (!order) notFound();
 
-  // Each card's current restoration stage in its current round (events are newest first)
-  const roundByCard: Record<string, number> = Object.fromEntries((cards ?? []).map((c) => [c.id, c.current_round ?? 1]));
-  const stageByCard = currentStages(events ?? [], roundByCard);
+  // Each card's step now in its current round (events are newest first); a done card is at no step
+  // (currentStepsOf: it shows as Done, never as the step it was at when it was marked done)
+  const stageByCard = currentStepsOf(cards ?? [], events ?? []);
 
   // Pre-grades paid for on this order, and how many have been sent (lib/pregrade.ts)
   const pregradesPaidFor = (services ?? []).filter((s) => PREGRADE_SERVICE_IDS.includes(s.service_id)).reduce((n, s) => n + (s.quantity ?? 1), 0);
@@ -247,12 +248,14 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
         <OrderBagsPanel orderId={order.id} />
         <div className="flex flex-col lg:flex-row gap-6">
           {/* Left column */}
-          <div className="flex-1 flex flex-col gap-5">
+          {/* min-w-0: wide content can't push the right column off the page */}
+          <div className="flex-1 min-w-0 flex flex-col gap-5">
 
             {/* Header */}
             <div className="bg-white rounded-xl border border-border p-6">
-              <div className="flex items-start justify-between gap-4">
-                <div>
+              {/* Wraps on a phone: the total (and the drop-off note) go under the order instead of off the page */}
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                <div className="min-w-0">
                   <div className="flex items-center gap-3 flex-wrap mb-1">
                     <h1 className="font-heading font-black text-2xl text-foreground">Order #{order.order_number}</h1>
                     {order.restoration_tier && (() => {
@@ -275,11 +278,13 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   <p className="text-sm text-muted-foreground">{new Date(order.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
                   <TierSwitcher
                     orderId={order.id}
+                    orderNumber={order.order_number}
                     current={(order.restoration_tier as string | null) ?? null}
+                    baggedTiers={(cards ?? []).filter((c) => c.bag_id && c.status !== "refunded").map((c) => (c.tier as string | null) ?? null)}
                     placeholder={(cards ?? []).some((c) => c.tier) || (services ?? []).filter((s) => s.service_id && s.service_id in RESTORATION_TIERS).length > 1 ? "Restoration — mixed tiers" : "Restoration — no tier"}
                   />
                 </div>
-                <div className="shrink-0 text-right">
+                <div className="ml-auto shrink-0 text-right">
                   <span className="font-heading font-black text-2xl text-primary">{formatCurrency(order.total_cents)}</span>
                   {showDropoff && (
                     <AdminLink
@@ -455,7 +460,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                         <p className={`font-bold ${card.completed ? "text-green-700 line-through decoration-green-400" : "text-foreground"}`}>
                           {i + 1}. {card.card_name}
                         </p>
-                        <TierSwitcher orderId={order.id} cardId={card.id} current={cardTier ?? null} placeholder="Restoration — choose tier" className={`font-bold ${tierBadge?.cls ?? "border border-border bg-white"}`} />
+                        <TierSwitcher orderId={order.id} orderNumber={order.order_number} cardId={card.id} current={cardTier ?? null} bagged={!!card.bag_id} placeholder="Restoration — choose tier" className={`font-bold ${tierBadge?.cls ?? "border border-border bg-white"}`} />
                         {anyChanged && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">Edited</span>
                         )}
@@ -760,8 +765,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             })()}
           </div>
 
-          {/* Right column */}
-          <div className="lg:w-72 flex flex-col gap-5">
+          {/* Right column: always 18rem on a computer (never widened by a long email or code); long words wrap */}
+          <div className="min-w-0 lg:w-72 lg:shrink-0 flex flex-col gap-5 break-words">
 
             {/* Customer info */}
             <div className="bg-white rounded-xl border border-border p-6">
@@ -789,6 +794,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 zip={address?.zip}
               />
             </div>
+            <SmsPanel orderId={order.id} />
 
             {/* Slab-Removal Authorizations signed at checkout */}
             {(agreements ?? []).length > 0 && (
@@ -875,6 +881,13 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               />
               {/* Each bag's package when the order ships bag by bag (its packing page) */}
               <BagPackages orderId={order.id} cards={cards ?? []} />
+
+              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels */}
+              <div className="mt-3">
+                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} variant="primary" refreshAfterBagging>
+                  Print baggy label
+                </PrintOrderLabels>
+              </div>
 
               {/* Live return tracking — shown once the return label is purchased */}
               {order.tracking_number && (

@@ -1,10 +1,12 @@
+import { catalogThumb, isCatalogImageUrl } from "@/lib/card-catalog";
 import { effectiveTier, orderPhotosPath, tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { cardStageState, isBagComplete } from "@/lib/intake/stage-plan";
 import { isBackInBag } from "@/lib/intake/tracking/bag-home";
 import type { StageEventRow } from "@/lib/intake/types";
 import type {
-  LocationRef, ShipCheckCard, ShipCheckResponse, ShipCheckStatus, TrackBagSummary, TrackCardSummary,
+  LocationRef, ShipCheckCard, ShipCheckResponse, ShipCheckStatus, TrackBagSummary, TrackCardPhoto, TrackCardSummary,
 } from "@/lib/intake/tracking/types";
+import { productImage } from "@/lib/thumbnail";
 
 /**
  * Builders for what the Scan page and ship checks show, from rows already
@@ -17,6 +19,17 @@ export const TRACK_CARD_COLUMNS =
   "id, order_id, card_name, card_set, card_year, card_number, tier, status, completed, completed_at, current_round, card_seq, card_code, bag_id, received_at, awaiting_arrival, photo_urls, receiving_photo_urls, catalog_image_url, location_id, located_at";
 export const TRACK_ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, restoration_tier";
 export const TRACK_BAG_COLUMNS = "id, order_id, bag_code, tier, batch, due_date, completed_at, source, location_id, located_at";
+/**
+ * What the Scan page also reads to show a card's notes (owner, Nov 26 2026:
+ * "when a card is attached to a spot, I want to be able to see the notes when
+ * I scan on the spot along with the photo"): the card's variation, the
+ * customer's note on it and its known defects, and the order's notes from the
+ * customer and the staff's own notes on it (`internal_notes`). Only the Scan
+ * page's reads add them (loadOrdersContext `notes`). Never `admin_notes`: that
+ * holds the completion notes the customer gets.
+ */
+export const TRACK_CARD_NOTE_COLUMNS = "variation, notes, known_defects";
+export const TRACK_ORDER_NOTE_COLUMNS = "customer_notes, internal_notes";
 
 export type TrackCardRow = {
   id: string;
@@ -40,6 +53,10 @@ export type TrackCardRow = {
   catalog_image_url: string | null;
   location_id: string | null;
   located_at: string | null;
+  /** Read only with TRACK_CARD_NOTE_COLUMNS (the Scan page). */
+  variation?: string | null;
+  notes?: string | null;
+  known_defects?: string | null;
 };
 export type TrackOrderRow = {
   id: string;
@@ -48,6 +65,9 @@ export type TrackOrderRow = {
   customer_email: string | null;
   status: string;
   restoration_tier: string | null;
+  /** Read only with TRACK_ORDER_NOTE_COLUMNS (the Scan page). */
+  customer_notes?: string | null;
+  internal_notes?: string | null;
 };
 export type TrackBagRow = {
   id: string;
@@ -92,6 +112,59 @@ export type SummaryContext = {
   tierNames?: Readonly<Record<string, string>>;
 };
 
+/** At most this many photos per card in a summary (a search answers up to 30 cards). */
+export const MAX_CARD_PHOTOS = 6;
+/**
+ * Thumbnail widths in real pixels: the Scan page shows a tile 84 px wide
+ * under a card in a list (240 serves a 2x screen, 360 a 3x one) and up to
+ * 160 px wide for a holder's own card (480). The viewer gets the desk's
+ * sizes.
+ */
+const TILE_WIDTHS = [240, 360, 480];
+const FULL_WIDTHS = [1280, 2048];
+
+/** Web addresses only (a photo list can hold anything typed into it). */
+export const webUrls = (urls: readonly (string | null)[] | null | undefined): string[] =>
+  (urls ?? []).filter((u): u is string => typeof u === "string" && /^https?:\/\//i.test(u));
+
+/**
+ * A card's photos for the Scan page: receiving photos first, then the
+ * customer's (web addresses only, at most MAX_CARD_PHOTOS); the catalog's
+ * reference picture only when there are neither. Resized copies on Netlify
+ * (lib/thumbnail.ts), so a bag of 20 cards never pulls 20 originals.
+ */
+export function cardPhotos(card: Pick<TrackCardRow, "receiving_photo_urls" | "photo_urls" | "catalog_image_url">): TrackCardPhoto[] {
+  const own = (urls: string[], kind: "receiving" | "customer"): TrackCardPhoto[] =>
+    urls.map((url) => ({ url, kind, tile: productImage(url, TILE_WIDTHS), full: productImage(url, FULL_WIDTHS) }));
+  const photos = [...own(webUrls(card.receiving_photo_urls), "receiving"), ...own(webUrls(card.photo_urls), "customer")].slice(0, MAX_CARD_PHOTOS);
+  if (photos.length) return photos;
+  const catalog = card.catalog_image_url;
+  if (!isCatalogImageUrl(catalog)) return [];
+  return [{ url: catalog, kind: "reference", tile: { src: catalogThumb(catalog) }, full: { src: catalog } }];
+}
+
+const noteText = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/**
+ * A card's notes for the Scan page, from rows read with the note columns:
+ * only the fields whose column was read (`variation`, `notes`,
+ * `knownDefects` from the card; `customerNotes`, `staffNotes` from its
+ * order), blank text as null. Rows read without them give {} (the summary
+ * then has no note fields, which is not the same as "no notes").
+ */
+export function cardNotes(
+  card: Pick<TrackCardRow, "variation" | "notes" | "known_defects">,
+  order: Pick<TrackOrderRow, "customer_notes" | "internal_notes"> | null | undefined,
+): Pick<TrackCardSummary, "variation" | "notes" | "knownDefects" | "customerNotes" | "staffNotes"> {
+  return {
+    ...("variation" in card ? { variation: noteText(card.variation) } : {}),
+    ...("notes" in card ? { notes: noteText(card.notes) } : {}),
+    ...("known_defects" in card ? { knownDefects: noteText(card.known_defects) } : {}),
+    ...(order && "customer_notes" in order ? { customerNotes: noteText(order.customer_notes) } : {}),
+    ...(order && "internal_notes" in order ? { staffNotes: noteText(order.internal_notes) } : {}),
+  };
+}
+
 export function cardSummary(card: TrackCardRow, ctx: SummaryContext): TrackCardSummary {
   const order = ctx.orders.get(card.order_id);
   const bag = card.bag_id ? ctx.bags.get(card.bag_id) ?? null : null;
@@ -126,8 +199,10 @@ export function cardSummary(card: TrackCardRow, ctx: SummaryContext): TrackCardS
     locatedAt: card.located_at,
     bagLocation: bag?.location_id ? ctx.locations.get(bag.location_id) ?? null : null,
     photoUrl: card.receiving_photo_urls?.[0] ?? card.photo_urls?.[0] ?? card.catalog_image_url ?? null,
+    photos: cardPhotos(card),
     photosUrl: orderPhotosPath(card.order_id, card.bag_id),
     cardUrl: `/admin/receiving/card/${encodeURIComponent(card.id)}`,
+    ...cardNotes(card, order),
   };
 }
 
