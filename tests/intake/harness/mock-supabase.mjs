@@ -184,6 +184,23 @@ export const SCHEMA = {
     defaults: () => ({ status: "new", tiers: [], five_plus: false, cards: [], media_permission: false, tag_permission: false, signed_at: now(), updated_at: now() }),
     noDelete: "show_dropoffs rows are signed records and cannot be deleted",
   },
+  // Extra labels to send cards in (20261128_inbound_labels.sql): one row per tap, claimed before buying
+  inbound_labels: {
+    pk: ["id"],
+    unique: [
+      { name: "inbound_labels_order_request_key", cols: ["order_id", "request_id"] },
+      // partial unique index: one purchase in flight per order
+      { name: "inbound_labels_one_claim_per_order", cols: ["order_id"], where: (r) => r.status === "claimed" },
+    ],
+    notNull: ["order_id", "request_id", "status", "created_at"],
+    checks: {
+      inbound_labels_request_id_check: (r) => typeof r.request_id === "string" && r.request_id.length >= 8 && r.request_id.length <= 100,
+      inbound_labels_status_check: (r) => ["claimed", "purchased", "failed", "voided"].includes(r.status),
+      inbound_labels_note_check: (r) => r.note == null || String(r.note).length <= 120,
+    },
+    fks: { order_id: { table: "orders", onDelete: "cascade" } },
+    defaults: () => ({ status: "claimed" }),
+  },
   refunds: { pk: ["id"], fks: { order_id: { table: "orders" }, card_id: { table: "cards" } } },
   refund_requests: { pk: ["id"], fks: { order_id: { table: "orders", onDelete: "cascade" } }, defaults: () => ({ status: "pending", card_ids: [], stripe_refund_ids: [] }) },
   cases: { pk: ["id"], defaults: () => ({ type: "internal", status: "open", priority: "normal", photo_urls: [], updated_at: now() }) },
@@ -792,7 +809,9 @@ function checkRow(store, table, row, allRows, selfIndex) {
   const uniques = [{ name: `${table}_pkey`, cols: store.pkOf(table) }, ...(sch.unique ?? [])];
   for (const u of uniques) {
     if (u.cols.some((c) => row[c] == null)) continue;
-    const clash = allRows.findIndex((r, i) => i !== selfIndex && u.cols.every((c) => r[c] != null && r[c] === row[c]));
+    // A partial unique index (`where`): only rows it covers clash
+    if (u.where && !u.where(row)) continue;
+    const clash = allRows.findIndex((r, i) => i !== selfIndex && (!u.where || u.where(r)) && u.cols.every((c) => r[c] != null && r[c] === row[c]));
     if (clash >= 0) {
       throw pgError(409, "23505", `duplicate key value violates unique constraint "${u.name}"`, `Key (${u.cols.join(", ")})=(${u.cols.map((c) => row[c]).join(", ")}) already exists.`);
     }
