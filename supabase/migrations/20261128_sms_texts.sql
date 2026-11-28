@@ -80,8 +80,9 @@ language plpgsql
 set search_path to 'public'
 as $function$
 begin
-  -- Nested: PL/pgSQL doesn't short-circuit, and sms_opt_events has no order_id
-  if tg_op = 'UPDATE' and tg_table_name = 'sms_consents' then
+  -- Nested: PL/pgSQL doesn't short-circuit, and sms_opt_events has no order_id.
+  -- pg_trigger_depth() > 1: inside the foreign key's own action, not a direct update
+  if tg_op = 'UPDATE' and tg_table_name = 'sms_consents' and pg_trigger_depth() > 1 then
     if (to_jsonb(old) ->> 'order_id') is not null
        and (to_jsonb(new) ->> 'order_id') is null
        and (to_jsonb(new) - 'order_id') = (to_jsonb(old) - 'order_id') then

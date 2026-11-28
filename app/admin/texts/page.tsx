@@ -6,7 +6,6 @@ import { siteUrl } from "@/lib/site-url";
 import { smsSetupStatus } from "@/lib/sms/config";
 import { isMissingTable } from "@/lib/sms/db";
 import { recentSms, type SmsInboundRow, type SmsMessageRow } from "@/lib/sms/messages";
-import { parseKeyword } from "@/lib/sms/opt-outs";
 import { formatPhone } from "@/lib/sms/phone";
 import { heldUntil, setupLines, setupReady, smsKindLabel, smsStatusBadge, smsWhen } from "./_components/text-helpers";
 import { ReplyBox } from "./_components/reply-box";
@@ -19,6 +18,11 @@ const KEYWORD_BADGES = {
   opt_in: { label: "START", cls: "bg-green-100 text-green-700" },
   help: { label: "HELP", cls: "bg-blue-100 text-blue-700" },
 } as const;
+
+/** The keyword the webhook stored for this text (Telnyx's own mark wins there), never a re-guess from the words. */
+function inboundKeyword(r: SmsInboundRow): keyof typeof KEYWORD_BADGES | null {
+  return r.keyword && r.keyword in KEYWORD_BADGES ? (r.keyword as keyof typeof KEYWORD_BADGES) : null;
+}
 
 /**
  * Texts (Telnyx, lib/sms): the Setup box (which settings are in place, never
@@ -56,7 +60,7 @@ export default async function TextsPage() {
   const lines = setupLines(status, sms.setUp, status.fromNumber ? formatPhone(status.fromNumber) : null);
   const ready = setupReady(lines);
   const webhookUrl = `${siteUrl()}/api/webhooks/telnyx`;
-  const unhandled = sms.inbound.filter((r) => !r.handled_at && !parseKeyword(r.body ?? "")).length;
+  const unhandled = sms.inbound.filter((r) => !r.handled_at && !inboundKeyword(r)).length;
 
   function orderLink(orderId: string | null) {
     if (!orderId) return null;
@@ -175,7 +179,7 @@ function InboundItem({ r, orderLink, customer, canReply, ready }: {
   canReply: boolean;
   ready: boolean;
 }) {
-  const keyword = parseKeyword(r.body ?? "");
+  const keyword = inboundKeyword(r);
   const badge = keyword ? KEYWORD_BADGES[keyword] : null;
   return (
     <li className="py-3">

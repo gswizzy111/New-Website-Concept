@@ -1,0 +1,682 @@
+/**
+ * Texts core (lib/sms/*): phone numbers, the exact message texts, STOP /
+ * START / HELP words, quiet hours, reading Telnyx's answers, what the send
+ * job does with each queued text (on an in-memory store and a fake Telnyx),
+ * one-off texts (replies, waitlist), and static checks of the migration.
+ * No network, no database.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { formatPhone, maskPhone, toE164 } from "@/lib/sms/phone";
+import { smsConfigured, smsSetupStatus } from "@/lib/sms/config";
+import { gsm, isGsm7, orderSmsText, smsSegments, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT, withStopLine } from "@/lib/sms/templates";
+import { parseKeyword } from "@/lib/sms/opt-outs";
+import { insideWindow, nextSendTime, sendWindowForState } from "@/lib/sms/quiet-hours";
+import { parseTelnyxSendResponse, telnyxErrorText, type SendSmsResult } from "@/lib/sms/telnyx";
+import { isMissingTable } from "@/lib/sms/db";
+import { currentOptOuts, deliveryUpdateFrom } from "@/lib/sms/messages";
+import {
+  decideOrderText,
+  decideWaitlistText,
+  MAX_ATTEMPTS,
+  orderTrackingUrl,
+  outcomeForSend,
+  runOneOff,
+  runOutbox,
+  type OneOffStore,
+  type OutboxOrder,
+  type OutboxRow,
+  type OutboxStore,
+} from "@/lib/sms/outbox";
+
+// ─── Phones ──────────────────────────────────────────────────────────────────
+
+test("toE164 takes US and Canada numbers in the usual shapes", () => {
+  for (const raw of ["(201) 555-1234", "201-555-1234", "201.555.1234", "2015551234", "1 201 555 1234", "+1 (201) 555-1234", "+12015551234", " 201 555 1234 "]) {
+    assert.equal(toE164(raw), "+12015551234", raw);
+  }
+  assert.equal(toE164("416-555-0199"), "+14165550199"); // Toronto
+});
+
+test("toE164 refuses everything else", () => {
+  for (const raw of [null, undefined, "", "   ", "555-1234", "+44 20 7946 0958", "+52 55 1234 5678", "012-555-1234", "201-155-1234",
+    "911-555-1234", "201555123", "220155512345", "201-555-1234 ext 5", "201-555-1234 x5", "call me", "201-555-12a4"]) {
+    assert.equal(toE164(raw as string | null | undefined), null, String(raw));
+  }
+});
+
+test("formatPhone and maskPhone", () => {
+  assert.equal(formatPhone("+12015551234"), "(201) 555-1234");
+  assert.equal(formatPhone("+447700900123"), "+447700900123");
+  assert.equal(maskPhone("+12015551234"), "(201) ***-1234");
+  assert.equal(maskPhone("junk"), "(unknown number)");
+});
+
+// ─── Config ──────────────────────────────────────────────────────────────────
+
+test("smsConfigured needs the key and a valid from number, and never in preview", () => {
+  const saved = { ...process.env };
+  try {
+    delete process.env.TELNYX_API_KEY;
+    delete process.env.TELNYX_FROM_NUMBER;
+    delete process.env.NEXT_PUBLIC_PREVIEW_MODE;
+    assert.equal(smsConfigured(), false);
+    process.env.TELNYX_API_KEY = "KEYsecret123";
+    assert.equal(smsConfigured(), false);
+    process.env.TELNYX_FROM_NUMBER = "2015551234"; // not E.164
+    assert.equal(smsConfigured(), false);
+    process.env.TELNYX_FROM_NUMBER = "+12015551234";
+    assert.equal(smsConfigured(), true);
+    const status = smsSetupStatus();
+    assert.deepEqual(status, { apiKey: true, fromNumber: "+12015551234", profileId: false, publicKey: false, preview: false });
+    assert.ok(!JSON.stringify(status).includes("KEYsecret123"), "the key's value never shows");
+    process.env.NEXT_PUBLIC_PREVIEW_MODE = "true";
+    assert.equal(smsConfigured(), false);
+    assert.equal(smsSetupStatus().preview, true);
+  } finally {
+    process.env = saved;
+  }
+});
+
+// ─── Texts ───────────────────────────────────────────────────────────────────
+
+test("order texts word for word", () => {
+  assert.equal(orderSmsText("received", { orderNumber: "TCD-1042" }),
+    "The Card Doc: We received your cards for order TCD-1042. We'll text you when they're done. Reply STOP to opt out.");
+  assert.equal(orderSmsText("completed", { orderNumber: "TCD-1042" }),
+    "The Card Doc: Your cards for order TCD-1042 are done! We'll text you tracking when they ship. Reply STOP to opt out.");
+  assert.equal(orderSmsText("shipped", { orderNumber: "TCD-1042", trackingUrl: "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490" }),
+    "The Card Doc: Order TCD-1042 is on its way back to you. Track it: https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490 Reply STOP to opt out.");
+  assert.equal(orderSmsText("shipped", { orderNumber: "TCD-1042" }),
+    "The Card Doc: Order TCD-1042 is on its way back to you. Reply STOP to opt out.");
+  // Not a link: left out
+  assert.equal(orderSmsText("shipped", { orderNumber: "TCD-1042", trackingUrl: "javascript:alert(1)" }),
+    "The Card Doc: Order TCD-1042 is on its way back to you. Reply STOP to opt out.");
+});
+
+test("HELP and STOP texts", () => {
+  assert.equal(SMS_HELP_TEXT, "The Card Doc: order updates by text. Questions? Email thecarddoc1@gmail.com. Msg & data rates may apply. Reply STOP to opt out.");
+  assert.equal(SMS_STOP_TEXT, "The Card Doc: You're unsubscribed and won't get more texts. Reply START to opt back in.");
+});
+
+test("every text is plain GSM-7, and the short ones are one segment", () => {
+  const texts = [
+    orderSmsText("received", { orderNumber: "TCD-99999" }),
+    orderSmsText("completed", { orderNumber: "TCD-99999" }),
+    orderSmsText("shipped", { orderNumber: "TCD-99999" }),
+    SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT,
+  ];
+  for (const t of texts) {
+    assert.ok(isGsm7(t), t);
+    assert.equal(smsSegments(t), 1, t);
+  }
+  const shipped = orderSmsText("shipped", { orderNumber: "TCD-99999", trackingUrl: "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490" });
+  assert.ok(isGsm7(shipped));
+  assert.equal(smsSegments(shipped), 2);
+  assert.equal(isGsm7("Don’t"), false);
+  assert.equal(smsSegments("Don’t"), 1);
+  assert.equal(smsSegments("x".repeat(161)), 2);
+  assert.equal(smsSegments("’".repeat(71)), 2);
+});
+
+test("gsm() swaps typographic characters; withStopLine adds the opt-out once", () => {
+  assert.equal(gsm("“We’re open” — book…"), "\"We're open\" - book...");
+  assert.equal(withStopLine("We're open! Book: https://x.test/tier-selection"), "We're open! Book: https://x.test/tier-selection. Reply STOP to opt out.");
+  assert.equal(withStopLine("We're open."), "We're open. Reply STOP to opt out.");
+  assert.equal(withStopLine("We're open. Text STOP to end."), "We're open. Text STOP to end.");
+});
+
+// ─── Keywords ────────────────────────────────────────────────────────────────
+
+test("parseKeyword reads the whole message as one word", () => {
+  for (const t of ["STOP", "stop", " Stop. ", "STOPALL", "Unsubscribe", "cancel", "END", "quit", "opt out", "\"STOP\"", "Stop!"]) assert.equal(parseKeyword(t), "opt_out", t);
+  for (const t of ["START", "start", "Unstop", "subscribe"]) assert.equal(parseKeyword(t), "opt_in", t);
+  for (const t of ["HELP", "help?", "Info"]) assert.equal(parseKeyword(t), "help", t);
+  for (const t of ["", "   ", "Please stop texting me", "stop it", "yes", "When will my cards ship?", "Thanks!"]) assert.equal(parseKeyword(t), null, t);
+});
+
+// ─── Quiet hours ─────────────────────────────────────────────────────────────
+
+test("state -> send window", () => {
+  assert.deepEqual(sendWindowForState("NJ"), { zones: ["America/New_York"], openHour: 9, closeHour: 20, known: true });
+  assert.deepEqual(sendWindowForState(" california "), { zones: ["America/Los_Angeles"], openHour: 9, closeHour: 20, known: true });
+  assert.deepEqual(sendWindowForState("tx").zones, ["America/Chicago", "America/Denver"]);
+  assert.deepEqual(sendWindowForState("Puerto Rico").zones, ["America/Puerto_Rico"]);
+  assert.deepEqual(sendWindowForState(null), { zones: ["America/New_York"], openHour: 10, closeHour: 20, known: false });
+  assert.deepEqual(sendWindowForState("Narnia"), { zones: ["America/New_York"], openHour: 10, closeHour: 20, known: false });
+});
+
+test("insideWindow and nextSendTime", () => {
+  const ny = sendWindowForState("NY");
+  const ca = sendWindowForState("CA");
+  // Nov 28 2026 is standard time: New York UTC-5, Los Angeles UTC-8
+  assert.equal(insideWindow(new Date("2026-11-28T14:00:00Z"), ny), true); // 9:00 ET
+  assert.equal(insideWindow(new Date("2026-11-28T13:59:00Z"), ny), false); // 8:59 ET
+  assert.equal(insideWindow(new Date("2026-11-29T00:59:00Z"), ny), true); // 19:59 ET
+  assert.equal(insideWindow(new Date("2026-11-29T01:00:00Z"), ny), false); // 20:00 ET
+  // 21:00 ET -> 9:00 ET next morning
+  assert.equal(nextSendTime(new Date("2026-11-28T02:00:00Z"), ny)?.toISOString(), "2026-11-28T14:00:00.000Z");
+  // 6:03 PT -> 9:00 PT
+  assert.equal(nextSendTime(new Date("2026-11-28T14:03:00Z"), ca)?.toISOString(), "2026-11-28T17:00:00.000Z");
+  assert.equal(nextSendTime(new Date("2026-11-28T18:00:00Z"), ca), null);
+  // Unknown state: 10:00 ET
+  assert.equal(nextSendTime(new Date("2026-11-28T14:30:00Z"), sendWindowForState(""))?.toISOString(), "2026-11-28T15:00:00.000Z");
+  // Two zones (Texas): open once it's 9:00 in Mountain time, closed at 20:00 Central
+  const tx = sendWindowForState("TX");
+  assert.equal(nextSendTime(new Date("2026-11-28T15:00:00Z"), tx)?.toISOString(), "2026-11-28T16:00:00.000Z");
+  assert.equal(insideWindow(new Date("2026-11-29T01:59:00Z"), tx), true); // 19:59 CT
+  assert.equal(insideWindow(new Date("2026-11-29T02:00:00Z"), tx), false); // 20:00 CT
+  // Summer time (EDT, UTC-4)
+  assert.equal(nextSendTime(new Date("2026-07-01T03:00:00Z"), ny)?.toISOString(), "2026-07-01T13:00:00.000Z");
+});
+
+// ─── Telnyx answers ──────────────────────────────────────────────────────────
+
+test("parseTelnyxSendResponse: taken", () => {
+  const r = parseTelnyxSendResponse(200, { data: { id: "40317a1c-msg", to: [{ phone_number: "+12015551234", status: "queued" }] } });
+  assert.deepEqual(r, { id: "40317a1c-msg", error: null, code: null, definite: false, httpStatus: 200, retryLater: false });
+});
+
+test("parseTelnyxSendResponse: refusals, busy, unknown", () => {
+  const stop = parseTelnyxSendResponse(400, { errors: [{ code: "40300", title: "Blocked (STOP)", detail: "Messages cannot be sent to this number because the recipient opted out." }] });
+  assert.equal(stop.code, "40300");
+  assert.equal(stop.definite, true);
+  assert.equal(stop.retryLater, false);
+  assert.equal(stop.error, "Blocked (STOP): Messages cannot be sent to this number because the recipient opted out.");
+
+  const numeric = parseTelnyxSendResponse(422, { errors: [{ code: 40310, title: "Invalid 'to' address" }] });
+  assert.equal(numeric.code, "40310");
+  assert.equal(numeric.error, "Invalid 'to' address");
+
+  const busy = parseTelnyxSendResponse(429, { errors: [{ code: "10011", title: "Too many requests" }] });
+  assert.equal(busy.definite, true);
+  assert.equal(busy.retryLater, true);
+  const queueFull = parseTelnyxSendResponse(400, { errors: [{ code: "40318", title: "Queue full" }] });
+  assert.equal(queueFull.retryLater, true);
+
+  const auth = parseTelnyxSendResponse(401, { errors: [{ code: "10009", title: "Authentication failed" }] });
+  assert.equal(auth.definite, true);
+
+  for (const status of [500, 502, 503, 408, 409]) {
+    const r = parseTelnyxSendResponse(status, null);
+    assert.equal(r.definite, false, String(status));
+    assert.equal(r.code, `http_${status}`);
+    assert.equal(r.error, `Telnyx answered HTTP ${status}`);
+  }
+  const noId = parseTelnyxSendResponse(200, { data: {} });
+  assert.equal(noId.id, null);
+  assert.equal(noId.definite, false);
+  assert.equal(telnyxErrorText({ title: "Spend limit reached", detail: "Spend limit reached for profile" }, 400), "Spend limit reached for profile");
+});
+
+// ─── Outcomes ────────────────────────────────────────────────────────────────
+
+const NOW = new Date("2026-11-28T17:00:00Z"); // 12:00 ET, 9:00 PT
+const ok = (id = "msg-1"): SendSmsResult => ({ id, error: null, code: null, definite: false, httpStatus: 200, retryLater: false });
+const refusal = (code: string, httpStatus = 400, title = "Refused"): SendSmsResult => parseTelnyxSendResponse(httpStatus, { errors: [{ code, title }] });
+
+test("outcomeForSend", () => {
+  const sent = outcomeForSend(ok("abc"), { body: "hi", attempts: 1, now: NOW });
+  assert.equal(sent.kind, "sent");
+  assert.deepEqual(sent.patch, { body: "hi", status: "sent", telnyx_message_id: "abc", sent_at: NOW.toISOString(), error: null });
+
+  const stop = outcomeForSend(refusal("40300", 400, "Blocked (STOP)"), { body: "hi", attempts: 1, now: NOW });
+  assert.equal(stop.kind, "failed");
+  assert.ok(stop.kind === "failed" && stop.optOut);
+  assert.equal(stop.patch.status, "failed");
+  assert.equal(stop.patch.error, "Blocked (STOP) (40300)");
+
+  const badTo = outcomeForSend(refusal("40310"), { body: "hi", attempts: 1, now: NOW });
+  assert.ok(badTo.kind === "failed" && !badTo.optOut);
+
+  const busy = outcomeForSend(refusal("10011", 429), { body: "hi", attempts: 1, now: NOW });
+  assert.equal(busy.kind, "retry");
+  assert.equal(busy.patch.status, "queued");
+  assert.equal(busy.patch.send_after, "2026-11-28T17:02:00.000Z");
+
+  const spend = outcomeForSend(refusal("40333"), { body: "hi", attempts: 1, now: NOW });
+  assert.equal(spend.kind, "retry");
+  assert.equal(spend.patch.send_after, "2026-11-28T17:30:00.000Z");
+  const auth = outcomeForSend(refusal("10009", 401), { body: "hi", attempts: 1, now: NOW });
+  assert.equal(auth.kind, "retry");
+
+  const gaveUp = outcomeForSend(refusal("10011", 429), { body: "hi", attempts: MAX_ATTEMPTS, now: NOW });
+  assert.equal(gaveUp.kind, "failed");
+
+  const unknown = outcomeForSend(parseTelnyxSendResponse(503, null), { body: "hi", attempts: 1, now: NOW });
+  assert.equal(unknown.kind, "unknown");
+  assert.equal(unknown.patch.status, "unknown");
+  assert.match(String(unknown.patch.error), /Not retried/);
+});
+
+// ─── Deciding an order text ──────────────────────────────────────────────────
+
+const order = (o: Partial<OutboxOrder> = {}): OutboxOrder => ({
+  id: "order-1", order_number: "TCD-1042", status: "received", payment_status: "paid",
+  tracking_number: null, outbound_tracking_number: null, outbound_carrier: null, outbound_tracking_url: null,
+  ship_from_address: { state: "NJ" }, ...o,
+});
+const row = (o: Partial<OutboxRow> = {}): OutboxRow => ({
+  id: "row-1", order_id: "order-1", kind: "received", to_phone: "+12015551234", attempts: 1, created_at: "2026-11-28T16:00:00Z", ...o,
+});
+const decide = (o: Partial<Parameters<typeof decideOrderText>[0]> = {}) =>
+  decideOrderText({ row: row(), order: order(), consentPhone: "+12015551234", optedOut: false, otherKinds: [], now: NOW, ...o });
+
+test("decideOrderText sends when everything checks out", () => {
+  assert.deepEqual(decide(), { action: "send", to: "+12015551234", text: orderSmsText("received", { orderNumber: "TCD-1042" }) });
+  // Still fits while the cards are being worked on
+  assert.equal(decide({ order: order({ status: "in_progress" }) }).action, "send");
+  // The latest consent's phone wins
+  assert.deepEqual((decide({ consentPhone: "(973) 555-0100" }) as { to: string }).to, "+19735550100");
+});
+
+test("decideOrderText skips", () => {
+  assert.deepEqual(decide({ order: null }), { action: "skip", reason: "order_missing" });
+  assert.deepEqual(decide({ order: order({ status: "cancelled" }) }), { action: "skip", reason: "order_cancelled" });
+  assert.deepEqual(decide({ order: order({ payment_status: "refunded" }) }), { action: "skip", reason: "order_refunded" });
+  assert.deepEqual(decide({ order: order({ status: "awaiting_cards" }) }), { action: "skip", reason: "status_changed" });
+  assert.deepEqual(decide({ order: order({ status: "completed" }) }), { action: "skip", reason: "superseded" });
+  assert.deepEqual(decide({ consentPhone: null }), { action: "skip", reason: "no_consent" });
+  assert.deepEqual(decide({ consentPhone: "+447700900123" }), { action: "skip", reason: "not_us_number" });
+  assert.deepEqual(decide({ optedOut: true }), { action: "skip", reason: "opted_out" });
+  assert.deepEqual(decide({ otherKinds: ["completed"] }), { action: "skip", reason: "superseded" });
+  assert.equal(decide({ row: row({ kind: "completed" }), order: order({ status: "completed" }), otherKinds: ["received"] }).action, "send");
+  assert.deepEqual(decide({ row: row({ kind: "completed" }), order: order({ status: "shipped_back" }) }), { action: "skip", reason: "superseded" });
+  assert.deepEqual(decide({ row: row({ kind: "shipped" }), order: order({ status: "delivered" }) }), { action: "skip", reason: "superseded" });
+  assert.deepEqual(decide({ row: row({ kind: "waitlist_open" }) }), { action: "skip", reason: "order_missing" });
+});
+
+test("decideOrderText: older than 24 hours expires; quiet hours hold", () => {
+  assert.deepEqual(decide({ row: row({ created_at: "2026-11-27T16:59:00Z" }) }), { action: "expire" });
+  assert.equal(decide({ row: row({ created_at: "2026-11-27T17:01:00Z" }) }).action, "send");
+  // 9:00 ET is too early for California: wait for 9:00 PT
+  const early = decide({ now: new Date("2026-11-28T14:00:00Z"), row: row({ created_at: "2026-11-28T13:00:00Z" }), order: order({ ship_from_address: { state: "CA" } }) });
+  assert.deepEqual(early, { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
+  // No state (drop-off orders): 10:00 ET
+  const noState = decide({ now: new Date("2026-11-28T14:30:00Z"), row: row({ created_at: "2026-11-28T14:00:00Z" }), order: order({ ship_from_address: {} }) });
+  assert.deepEqual(noState, { action: "hold", sendAfter: new Date("2026-11-28T15:00:00Z") });
+});
+
+test("the shipped text carries the return tracking link the order pages show", () => {
+  const shipped = order({ status: "shipped_back", tracking_number: "1Z999AA10123456784", outbound_tracking_number: "1Z999AA10123456784", outbound_carrier: "UPS", outbound_tracking_url: null });
+  assert.equal(orderTrackingUrl(shipped), "https://www.ups.com/track?tracknum=1Z999AA10123456784");
+  assert.equal(orderTrackingUrl({ ...shipped, outbound_tracking_url: "https://track.example/abc" }), "https://track.example/abc");
+  // A number typed by hand (not the bought label's): told from its format
+  assert.equal(orderTrackingUrl({ ...shipped, tracking_number: "9400111899223197428490" }), "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490");
+  assert.equal(orderTrackingUrl({ ...shipped, tracking_number: null }), null);
+  const d = decide({ row: row({ kind: "shipped" }), order: shipped });
+  assert.equal(d.action === "send" && d.text, "The Card Doc: Order TCD-1042 is on its way back to you. Track it: https://www.ups.com/track?tracknum=1Z999AA10123456784 Reply STOP to opt out.");
+});
+
+test("decideWaitlistText", () => {
+  const w = (o: Partial<Parameters<typeof decideWaitlistText>[0]> = {}) => decideWaitlistText({
+    row: row({ kind: "waitlist_open", order_id: null, body: "We're open! Reply STOP to opt out.", created_at: "2026-11-28T03:00:00Z" }),
+    optedOut: false, hasConsent: true, duplicate: false, now: NOW, ...o,
+  });
+  assert.deepEqual(w(), { action: "send", to: "+12015551234", text: "We're open! Reply STOP to opt out." });
+  assert.deepEqual(w({ optedOut: true }), { action: "skip", reason: "opted_out" });
+  assert.deepEqual(w({ hasConsent: false }), { action: "skip", reason: "no_consent" });
+  assert.deepEqual(w({ duplicate: true }), { action: "skip", reason: "already_sent" });
+  assert.deepEqual(w({ row: row({ kind: "waitlist_open", body: null }) }), { action: "skip", reason: "no_text" });
+  assert.deepEqual(w({ now: new Date("2026-11-29T03:01:00Z") }), { action: "expire" });
+  // 11:00 ET: waits for noon ET
+  assert.deepEqual(w({ now: new Date("2026-11-28T16:00:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
+});
+
+// ─── The send job on an in-memory store ──────────────────────────────────────
+
+type MemRow = OutboxRow & { status: string; send_after: string; body?: string | null; [k: string]: unknown };
+
+class MemStore implements OutboxStore {
+  rows: MemRow[] = [];
+  orders = new Map<string, OutboxOrder>();
+  consents = new Map<string, string>();
+  waitlistPhones = new Set<string>();
+  optedOutPhones = new Set<string>();
+  optOutsRecorded: string[] = [];
+  now = NOW;
+  failOrderRead = false;
+
+  async sweepStale(before: Date) {
+    for (const r of this.rows) if (r.status === "sending" && Date.parse(String(r.claimed_at)) < before.getTime()) r.status = "unknown";
+  }
+  async claim(limit: number) {
+    const due = this.rows
+      .filter((r) => r.status === "queued" && Date.parse(r.send_after) <= this.now.getTime() && r.kind !== "reply")
+      .slice(0, limit);
+    for (const r of due) { r.status = "sending"; r.claimed_at = this.now.toISOString(); r.attempts += 1; }
+    return due.map((r) => ({ ...r }));
+  }
+  async order(id: string) {
+    if (this.failOrderRead) throw new Error("order: timeout");
+    return this.orders.get(id) ?? null;
+  }
+  async consentPhone(orderId: string) { return this.consents.get(orderId) ?? null; }
+  async optedOut(phone: string) { return this.optedOutPhones.has(phone); }
+  async otherKinds(orderId: string, exceptId: string) {
+    return this.rows.filter((r) => r.order_id === orderId && r.id !== exceptId && ["queued", "sending", "sent", "delivered"].includes(r.status)).map((r) => r.kind);
+  }
+  async waitlistConsent(phone: string) { return this.waitlistPhones.has(phone); }
+  async sentRecently(phone: string, kind: string, body: string, exceptId: string) {
+    return this.rows.some((r) => r.id !== exceptId && r.to_phone === phone && r.kind === kind && r.body === body && ["sent", "delivered", "unknown", "sending"].includes(r.status));
+  }
+  async update(id: string, patch: Record<string, unknown>) {
+    const r = this.rows.find((x) => x.id === id)!;
+    Object.assign(r, patch);
+  }
+  async release(ids: string[], patch?: Record<string, unknown>) {
+    for (const r of this.rows) if (ids.includes(r.id) && r.status === "sending") Object.assign(r, { status: "queued", claimed_at: null, ...(patch ?? {}) });
+  }
+  async recordOptOut(phone: string) { this.optOutsRecorded.push(phone); this.optedOutPhones.add(phone); }
+
+  add(r: Partial<MemRow> & { id: string }): MemRow {
+    const full: MemRow = { order_id: null, kind: "received", to_phone: "+12015551234", attempts: 0, created_at: "2026-11-28T16:30:00Z", status: "queued", send_after: "2026-11-28T16:30:00Z", ...r };
+    this.rows.push(full);
+    return full;
+  }
+}
+
+function fakeTelnyx(answers: Record<string, SendSmsResult> = {}) {
+  const calls: { to: string; text: string; key: string | null | undefined }[] = [];
+  const send = async (to: string, text: string, opts?: { idempotencyKey?: string | null }) => {
+    calls.push({ to, text, key: opts?.idempotencyKey });
+    return answers[to] ?? ok(`msg-${calls.length}`);
+  };
+  return { calls, send };
+}
+
+function storeWithOrders(n: number) {
+  const s = new MemStore();
+  for (let i = 1; i <= n; i++) {
+    const phone = `+1201555${String(1000 + i)}`;
+    s.orders.set(`o${i}`, order({ id: `o${i}`, order_number: `TCD-${i}` }));
+    s.consents.set(`o${i}`, phone);
+    s.add({ id: `r${i}`, order_id: `o${i}`, to_phone: phone });
+  }
+  return s;
+}
+
+test("runOutbox sends due texts once, with the row id as Telnyx's idempotency key", async () => {
+  const store = storeWithOrders(3);
+  store.add({ id: "later", order_id: "o9", kind: "completed", send_after: "2026-11-28T18:00:00Z" }); // not due yet
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 3, held: 0, skipped: 0, failed: 0, expired: 0 });
+  assert.deepEqual(t.calls.map((c) => c.key), ["r1", "r2", "r3"]);
+  assert.equal(t.calls[0].text, orderSmsText("received", { orderNumber: "TCD-1" }));
+  assert.deepEqual(store.rows.map((r) => r.status), ["sent", "sent", "sent", "queued"]);
+  assert.equal(store.rows[0].telnyx_message_id, "msg-1");
+  assert.equal(store.rows[0].body, t.calls[0].text);
+  // A second run sends nothing more
+  const again = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(again, { sent: 0, held: 0, skipped: 0, failed: 0, expired: 0 });
+  assert.equal(t.calls.length, 3);
+});
+
+test("runOutbox: skipped, expired, held, opted out by the carrier, unknown", async () => {
+  const store = storeWithOrders(5);
+  store.consents.delete("o1"); // no consent -> skipped
+  store.rows[1].created_at = "2026-11-27T10:00:00Z"; // r2: stale -> expired
+  store.orders.set("o3", order({ id: "o3", order_number: "TCD-3", ship_from_address: { state: "HI" } })); // 7:00 in Honolulu -> held
+  const t = fakeTelnyx({
+    "+12015551004": refusal("40300", 400, "Blocked (STOP)"),
+    "+12015551005": parseTelnyxSendResponse(502, null),
+  });
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 0, held: 1, skipped: 1, failed: 2, expired: 1 });
+  const by = Object.fromEntries(store.rows.map((r) => [r.id, r]));
+  assert.equal(by.r1.status, "skipped");
+  assert.equal(by.r1.skip_reason, "no_consent");
+  assert.equal(by.r2.status, "expired");
+  assert.equal(by.r3.status, "queued");
+  assert.equal(by.r3.send_after, "2026-11-28T19:00:00.000Z"); // 9:00 HST
+  assert.equal(by.r4.status, "failed");
+  assert.deepEqual(store.optOutsRecorded, ["+12015551004"]);
+  assert.equal(by.r5.status, "unknown");
+  // Unknown is never retried
+  const again = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.equal(again.sent + again.failed, 0);
+  assert.equal(t.calls.length, 2);
+});
+
+test("runOutbox: a busy Telnyx stops the run and puts every untried text back", async () => {
+  const store = storeWithOrders(4);
+  const t = fakeTelnyx({ "+12015551002": refusal("10011", 429, "Too many requests") });
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 1, held: 1, skipped: 0, failed: 0, expired: 0 });
+  assert.deepEqual(store.rows.map((r) => r.status), ["sent", "queued", "queued", "queued"]);
+  assert.equal(store.rows[1].send_after, "2026-11-28T17:02:00.000Z");
+  assert.equal(store.rows[2].claimed_at, null);
+  assert.equal(t.calls.length, 2);
+});
+
+test("runOutbox: an account problem holds texts for 30 minutes instead of failing them", async () => {
+  const store = storeWithOrders(2);
+  const t = fakeTelnyx({ "+12015551001": refusal("40333", 400, "Spend limit reached") });
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.equal(res.held, 1);
+  assert.equal(store.rows[0].status, "queued");
+  assert.equal(store.rows[0].send_after, "2026-11-28T17:30:00.000Z");
+  assert.equal(store.rows[1].status, "queued"); // released, not tried
+  assert.equal(t.calls.length, 1);
+});
+
+test("runOutbox: a failed read puts the text back for 5 minutes; nothing is sent", async () => {
+  const store = storeWithOrders(1);
+  store.failOrderRead = true;
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 0, held: 1, skipped: 0, failed: 0, expired: 0 });
+  assert.equal(store.rows[0].status, "queued");
+  assert.equal(store.rows[0].send_after, "2026-11-28T17:05:00.000Z");
+  assert.equal(t.calls.length, 0);
+});
+
+test("runOutbox: a text cut off mid-send becomes unknown, never resent", async () => {
+  const store = storeWithOrders(1);
+  Object.assign(store.rows[0], { status: "sending", claimed_at: "2026-11-28T16:40:00Z" });
+  const t = fakeTelnyx();
+  await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.equal(store.rows[0].status, "unknown");
+  assert.equal(t.calls.length, 0);
+});
+
+test("runOutbox: superseded texts in the same batch, and limits", async () => {
+  const store = new MemStore();
+  store.orders.set("o1", order({ id: "o1", status: "completed" }));
+  store.consents.set("o1", "+12015551234");
+  store.add({ id: "a", order_id: "o1", kind: "received" });
+  store.add({ id: "b", order_id: "o1", kind: "completed" });
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 1, held: 0, skipped: 1, failed: 0, expired: 0 });
+  assert.equal(store.rows[0].skip_reason, "superseded");
+  assert.equal(t.calls[0].text, orderSmsText("completed", { orderNumber: "TCD-1042" }));
+
+  const many = storeWithOrders(25);
+  const limited = await runOutbox({ store: many, send: fakeTelnyx().send, now: () => NOW, limit: 12 });
+  assert.equal(limited.sent, 12);
+  assert.equal(many.rows.filter((r) => r.status === "queued").length, 13);
+});
+
+test("runOutbox: the migration not applied -> notSetUp", async () => {
+  const store = new MemStore();
+  store.claim = async () => "not_set_up" as const;
+  assert.deepEqual(await runOutbox({ store, send: fakeTelnyx().send, now: () => NOW }), { sent: 0, held: 0, skipped: 0, failed: 0, expired: 0, notSetUp: true });
+});
+
+test("runOutbox: queued waitlist texts go at noon ET after the checks", async () => {
+  const store = new MemStore();
+  store.waitlistPhones.add("+12015551234").add("+12015551235");
+  const body = "Hi Sam! We're open. Reply STOP to opt out.";
+  store.add({ id: "w1", kind: "waitlist_open", to_phone: "+12015551234", body, created_at: "2026-11-28T03:00:00Z" });
+  store.add({ id: "w2", kind: "waitlist_open", to_phone: "+12015551236", body, created_at: "2026-11-28T03:00:00Z" }); // no consent
+  store.add({ id: "w3", kind: "waitlist_open", to_phone: "+12015551235", body, created_at: "2026-11-28T03:00:00Z" });
+  store.optedOutPhones.add("+12015551235");
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 1, held: 0, skipped: 2, failed: 0, expired: 0 });
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: body, key: "w1" }]);
+  assert.deepEqual(store.rows.map((r) => r.skip_reason ?? r.status), ["sent", "no_consent", "opted_out"]);
+});
+
+// ─── One-off texts ───────────────────────────────────────────────────────────
+
+class MemOneOff implements OneOffStore {
+  rows: Record<string, unknown>[] = [];
+  opted = new Set<string>();
+  consent = new Set<string>();
+  notSetUp = false;
+  optOuts: string[] = [];
+  async optedOut(phone: string) { return this.opted.has(phone); }
+  async hasConsent(phone: string) { return this.consent.has(phone); }
+  async sentRecently(phone: string, kind: string, body: string) {
+    return this.rows.some((r) => r.to_phone === phone && r.kind === kind && r.body === body && ["queued", "sending", "sent", "delivered", "unknown"].includes(String(r.status)));
+  }
+  async insert(row: Record<string, unknown>) {
+    if (this.notSetUp) return { error: "relation \"sms_messages\" does not exist", notSetUp: true };
+    const id = `m${this.rows.length + 1}`;
+    this.rows.push({ id, ...row });
+    return { id };
+  }
+  async update(id: string, patch: Record<string, unknown>) { Object.assign(this.rows.find((r) => r.id === id)!, patch); }
+  async recordOptOut(phone: string) { this.optOuts.push(phone); }
+}
+
+test("runOneOff: a reply goes out and is logged", async () => {
+  const store = new MemOneOff();
+  store.consent.add("+12015551234");
+  const t = fakeTelnyx();
+  const r = await runOneOff({ to: "(201) 555-1234", text: "Thanks — they ship Monday.", kind: "reply", createdBy: "gavin", orderId: "o1" }, { store, send: t.send, now: () => NOW });
+  assert.deepEqual(r, { ok: true, error: null });
+  assert.deepEqual(t.calls, [{ to: "+12015551234", text: "Thanks - they ship Monday.", key: "m1" }]);
+  assert.equal(store.rows[0].status, "sent");
+  assert.equal(store.rows[0].created_by, "gavin");
+  assert.equal(store.rows[0].order_id, "o1");
+  assert.equal(store.rows[0].telnyx_message_id, "msg-1");
+});
+
+test("runOneOff refuses opted-out, unconsented and bad numbers", async () => {
+  const store = new MemOneOff();
+  store.opted.add("+12015551234");
+  const t = fakeTelnyx();
+  const opted = await runOneOff({ to: "+12015551234", text: "hi", kind: "reply", allowWithoutConsent: true }, { store, send: t.send, now: () => NOW });
+  assert.equal(opted.ok, false);
+  assert.match(String(opted.error), /opted out/);
+  assert.equal(store.rows[0].status, "skipped");
+  assert.equal(store.rows[0].skip_reason, "opted_out");
+  const noConsent = await runOneOff({ to: "+12015559999", text: "hi", kind: "reply" }, { store, send: t.send, now: () => NOW });
+  assert.equal(noConsent.ok, false);
+  assert.equal(store.rows[1].skip_reason, "no_consent");
+  assert.deepEqual(await runOneOff({ to: "555-1234", text: "hi", kind: "reply" }, { store, send: t.send, now: () => NOW }), { ok: false, error: "That isn't a US or Canada phone number." });
+  assert.deepEqual(await runOneOff({ to: "+12015559999", text: "  ", kind: "reply" }, { store, send: t.send, now: () => NOW }), { ok: false, error: "The text is empty." });
+  assert.equal(t.calls.length, 0);
+});
+
+test("runOneOff: the admin test text skips only the consent check and shows Telnyx's words", async () => {
+  const store = new MemOneOff();
+  const t = fakeTelnyx({ "+12015559999": parseTelnyxSendResponse(400, { errors: [{ code: "40010", title: "Not 10DLC registered", detail: "The from number is not assigned to an approved campaign." }] }) });
+  const r = await runOneOff({ to: "+12015559999", text: "Test", kind: "reply", allowWithoutConsent: true, createdBy: "gavin" }, { store, send: t.send, now: () => NOW });
+  assert.deepEqual(r, { ok: false, error: "Not 10DLC registered: The from number is not assigned to an approved campaign." });
+  assert.equal(store.rows[0].status, "failed");
+  assert.equal(t.calls.length, 1);
+});
+
+test("runOneOff: waitlist texts outside texting hours wait for noon ET; duplicates are skipped", async () => {
+  const store = new MemOneOff();
+  store.consent.add("+12015551234");
+  const t = fakeTelnyx();
+  const night = new Date("2026-11-28T03:00:00Z"); // 22:00 ET
+  const q = await runOneOff({ to: "+12015551234", text: "We're open! Reply STOP to opt out.", kind: "waitlist_open" }, { store, send: t.send, now: () => night });
+  assert.deepEqual(q, { ok: true, error: null, queued: true });
+  assert.equal(store.rows[0].status, "queued");
+  assert.equal(store.rows[0].send_after, "2026-11-28T17:00:00.000Z");
+  assert.equal(t.calls.length, 0);
+  // The same blast again: already waiting
+  const dup = await runOneOff({ to: "+12015551234", text: "We're open! Reply STOP to opt out.", kind: "waitlist_open" }, { store, send: t.send, now: () => night });
+  assert.equal(dup.ok, false);
+  assert.equal(store.rows[1].skip_reason, "already_sent");
+  // In texting hours it goes at once
+  store.consent.add("+12015551235");
+  assert.deepEqual(await runOneOff({ to: "+12015551235", text: "We're open!", kind: "waitlist_open" }, { store, send: t.send, now: () => NOW }), { ok: true, error: null });
+  assert.equal(t.calls.length, 1);
+});
+
+test("runOneOff: busy once is tried again; Telnyx STOP refusal records the opt-out; unknown isn't ok", async () => {
+  const store = new MemOneOff();
+  store.consent.add("+12015551234").add("+12015551235").add("+12015551236");
+  let n = 0;
+  const flaky = async () => (++n === 1 ? refusal("10011", 429, "Too many requests") : ok("second"));
+  assert.deepEqual(await runOneOff({ to: "+12015551234", text: "hi", kind: "reply" }, { store, send: flaky, now: () => NOW, retryWaitMs: 1 }), { ok: true, error: null });
+  assert.equal(store.rows[0].attempts, 2);
+
+  const t = fakeTelnyx({ "+12015551235": refusal("40300", 400, "Blocked (STOP)"), "+12015551236": parseTelnyxSendResponse(500, null) });
+  const stop = await runOneOff({ to: "+12015551235", text: "hi", kind: "reply" }, { store, send: t.send, now: () => NOW });
+  assert.deepEqual(stop, { ok: false, error: "Blocked (STOP)" });
+  assert.deepEqual(store.optOuts, ["+12015551235"]);
+  const unknown = await runOneOff({ to: "+12015551236", text: "hi", kind: "reply" }, { store, send: t.send, now: () => NOW });
+  assert.equal(unknown.ok, false);
+  assert.match(String(unknown.error), /may have gone out/);
+  assert.equal(store.rows[2].status, "unknown");
+});
+
+test("runOneOff: the tables missing -> not set up, nothing sent", async () => {
+  const store = new MemOneOff();
+  store.notSetUp = true;
+  store.consent.add("+12015551234");
+  const t = fakeTelnyx();
+  assert.deepEqual(await runOneOff({ to: "+12015551234", text: "hi", kind: "reply" }, { store, send: t.send, now: () => NOW }), { ok: false, error: "Texts aren't set up yet." });
+  assert.equal(t.calls.length, 0);
+});
+
+// ─── Log helpers ─────────────────────────────────────────────────────────────
+
+test("currentOptOuts keeps phones whose latest event is an opt-out", () => {
+  const events = [
+    { phone_e164: "+1", event: "opt_in", keyword: "START", created_at: "2026-11-28T03:00:00Z" },
+    { phone_e164: "+2", event: "opt_out", keyword: "STOP", created_at: "2026-11-28T02:00:00Z" },
+    { phone_e164: "+1", event: "opt_out", keyword: "STOP", created_at: "2026-11-28T01:00:00Z" },
+    { phone_e164: "+2", event: "opt_in", keyword: "START", created_at: "2026-11-28T00:00:00Z" },
+  ];
+  assert.deepEqual(currentOptOuts(events), [{ phone: "+2", at: "2026-11-28T02:00:00Z", keyword: "STOP" }]);
+});
+
+test("delivery updates never go backwards", () => {
+  assert.deepEqual(deliveryUpdateFrom("sent"), ["sending", "unknown"]);
+  assert.ok(!deliveryUpdateFrom("failed").includes("delivered"));
+  assert.ok(deliveryUpdateFrom("delivered").includes("failed"));
+});
+
+test("isMissingTable", () => {
+  assert.equal(isMissingTable({ code: "42P01", message: "relation \"sms_messages\" does not exist" }), true);
+  assert.equal(isMissingTable({ code: "PGRST205", message: "Could not find the table 'public.sms_messages' in the schema cache" }), true);
+  assert.equal(isMissingTable({ code: "PGRST202", message: "Could not find the function public.claim_sms_messages(p_limit)" }), true);
+  assert.equal(isMissingTable({ code: "23505", message: "duplicate key" }), false);
+  assert.equal(isMissingTable(null), false);
+});
+
+// ─── The migration ───────────────────────────────────────────────────────────
+
+test("migration: RLS on every table, search_path on every function, triggers that only warn", () => {
+  const sql = readFileSync(path.join(process.cwd(), "supabase/migrations/20261128_sms_texts.sql"), "utf8");
+  for (const t of ["sms_consents", "sms_opt_events", "sms_messages", "sms_inbound"]) {
+    assert.match(sql, new RegExp(`create table if not exists ${t} \\(`), t);
+    assert.match(sql, new RegExp(`alter table ${t} enable row level security;`), t);
+  }
+  const functions = sql.match(/create or replace function[\s\S]*?\$function\$;/g) ?? [];
+  assert.equal(functions.length, 6);
+  for (const f of functions) assert.match(f, /set search_path to 'public'/, f.slice(0, 80));
+  for (const name of ["queue_order_sms", "queue_order_sms_on_consent"]) {
+    const f = functions.find((x) => x.includes(`function public.${name}()`))!;
+    assert.match(f, /exception when others then\s+raise warning/, name);
+    assert.match(f, /on conflict do nothing/, name);
+    assert.match(f, /'refunded'/, name);
+  }
+  // The orders trigger: exactly the received / completed / shipped back statuses
+  assert.match(sql, /when \(new\.status in \('received', 'completed', 'shipped_back'\) and new\.status is distinct from old\.status\)/);
+  assert.match(sql, /for update skip locked/);
+  assert.doesNotMatch(sql, /create table (?!if not exists)/);
+  assert.doesNotMatch(sql, /create (unique )?index (?!if not exists)/);
+});

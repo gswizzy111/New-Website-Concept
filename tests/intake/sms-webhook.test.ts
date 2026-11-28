@@ -4,9 +4,11 @@
  * finalized, what an inbound text means (STOP / START / HELP / a real reply)
  * and the email that forwards it to the shop. Pure: no network, no database.
  */
-import { test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   TELNYX_TIMESTAMP_TOLERANCE_SECONDS, decideInbound, keywordWord, parseTelnyxEvent, telnyxPublicKey, verifyTelnyxSignature,
 } from "@/lib/sms/webhook";
@@ -328,4 +330,142 @@ test("inbound: the forwarding email names the customer and order, escapes the te
   // A name can't break the subject line
   const sneaky = inboundForwardEmail({ from: "+13125550001", text: "hi", media: [], receivedAt: null, match: { orderId: null, orderNumber: null, name: "A\r\nBcc: x@y.z", email: null, source: "waitlist" }, site: "https://x.co" });
   assert.ok(!/[\r\n]/.test(sneaky.subject));
+});
+
+// ─── Against the in-memory Supabase stand-in (tests/intake/harness/mock-supabase.mjs) ───
+
+type Row = Record<string, unknown>;
+type Mock = { url: string; store: { table(name: string): Row[]; load(seed: { tables: Record<string, Row[]> }): void }; close(): Promise<void> };
+let mock: Mock | null = null;
+let inbound: typeof import("@/lib/sms/inbound");
+const sentEmails: Row[] = [];
+const ORDER_ID = "00000000-0000-4000-8000-0000000041a0";
+const PAT = "+13125550001";
+
+before(async () => {
+  // Loaded at run time, not bundled (as in services.test.ts). Its own port:
+  // emails are caught below, so this file can run beside services.test.ts.
+  const harness = pathToFileURL(path.resolve("tests/intake/harness/mock-supabase.mjs")).href;
+  const { startMock, SCHEMA } = (await import(harness)) as { startMock: (o: { port: number; quiet: boolean }) => Promise<Mock>; SCHEMA: Record<string, unknown> };
+  // The migration's unique telnyx_message_id (only this test's copy of the mock knows it)
+  SCHEMA.sms_inbound = { unique: [{ name: "sms_inbound_telnyx_message_id_key", cols: ["telnyx_message_id"] }] };
+  mock = await startMock({ port: 0, quiet: true });
+  process.env.NEXT_PUBLIC_SUPABASE_URL = mock.url;
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-key";
+  delete process.env.NEXT_PUBLIC_APP_URL;
+  delete process.env.TELNYX_API_KEY;
+  delete process.env.TELNYX_FROM_NUMBER;
+  mock.store.load({
+    tables: {
+      orders: [{ id: ORDER_ID, order_number: "CD-4100", customer_name: "Pat Collector", customer_email: "pat@example.com", status: "received" }],
+      sms_consents: [
+        { id: "c1", phone_e164: PAT, email: "pat@example.com", order_id: ORDER_ID, waitlist_id: null, source: "restoration_checkout", consent_text: "x", consent_version: "2026-11-28", created_at: "2026-11-20T15:00:00Z" },
+      ],
+      sms_inbound: [], sms_opt_events: [], sms_messages: [], restoration_waitlist: [],
+    },
+  });
+  const { resend } = await import("@/lib/resend");
+  resend.emails.send = (async (payload: Row) => {
+    sentEmails.push(payload);
+    return { data: { id: `email-${sentEmails.length}` }, error: null, headers: null };
+  }) as unknown as typeof resend.emails.send;
+  inbound = await import("@/lib/sms/inbound");
+});
+
+after(async () => {
+  await mock?.close();
+});
+
+const received = (text: string, extra: Record<string, unknown> = {}) => {
+  const e = parseTelnyxEvent(envelope("message.received", { ...RECEIVED, from: { phone_number: PAT }, text, id: `msg-${Math.random().toString(36).slice(2)}`, ...extra }));
+  assert.ok(e?.type === "message.received");
+  return e as Extract<NonNullable<typeof e>, { type: "message.received" }>;
+};
+const inboundRows = () => mock!.store.table("sms_inbound");
+const optEvents = () => mock!.store.table("sms_opt_events");
+
+test("flow: a customer's reply is saved once, matched to their order and emailed to the shop", async () => {
+  const e = received("When will my cards ship?");
+  const decision = decideInbound(e);
+  const stored = await inbound.storeInbound(e, decision);
+  assert.ok(stored.id, stored.error ?? "saved");
+  assert.equal(stored.duplicate, false);
+  // Telnyx retries a slow answer: the same message is a duplicate
+  const again = await inbound.storeInbound(e, decision);
+  assert.deepEqual(again, { id: null, duplicate: true, notSetUp: false, error: null });
+
+  const before = sentEmails.length;
+  await inbound.applyInboundOptEvent(e, decision, stored);
+  await inbound.finishInbound(e, decision, stored);
+  await inbound.finishInbound(e, decision, again);
+  assert.equal(sentEmails.length, before + 1, "one email, never one for the duplicate");
+  const email = sentEmails.at(-1)!;
+  const { replyToAddress } = await import("@/lib/resend");
+  assert.equal(email.to, replyToAddress);
+  assert.equal(email.replyTo, "pat@example.com");
+  assert.equal(email.subject, "Text from Pat Collector (order CD-4100)");
+  assert.ok(String(email.html).includes(`https://thecarddoc1.com/admin/orders/${ORDER_ID}`));
+
+  const row = inboundRows().find((r) => r.id === stored.id)!;
+  assert.equal(row.from_phone, PAT);
+  assert.equal(row.to_phone, "+17735550002");
+  assert.equal(row.body, "When will my cards ship?");
+  assert.equal(row.keyword, null);
+  assert.equal(row.order_id, ORDER_ID);
+  assert.ok(row.forwarded_at, "forwarding time noted");
+  assert.equal(inboundRows().filter((r) => r.telnyx_message_id === e.messageId).length, 1);
+  assert.equal(optEvents().length, 0);
+});
+
+test("flow: STOP (answered by Telnyx) is an opt-out, recorded once, never emailed or answered", async () => {
+  const e = received("STOP", { autoresponse_type: "STOP" });
+  const decision = decideInbound(e);
+  const stored = await inbound.storeInbound(e, decision);
+  await inbound.applyInboundOptEvent(e, decision, stored);
+  const before = sentEmails.length;
+  await inbound.finishInbound(e, decision, stored);
+  // A retry of the same STOP
+  const again = await inbound.storeInbound(e, decision);
+  await inbound.applyInboundOptEvent(e, decision, again);
+  assert.equal(sentEmails.length, before);
+  const events = optEvents().filter((r) => r.phone_e164 === PAT);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].event, "opt_out");
+  assert.equal(events[0].keyword, "STOP");
+  assert.equal(events[0].source, "keyword");
+  assert.equal(inboundRows().find((r) => r.id === stored.id)?.keyword, "opt_out");
+  assert.equal(mock!.store.table("sms_messages").length, 0, "no text of ours");
+
+  // START answered by Telnyx: back in
+  const start = received("Start", { autoresponse_type: "START" });
+  const d2 = decideInbound(start);
+  await inbound.applyInboundOptEvent(start, d2, await inbound.storeInbound(start, d2));
+  assert.deepEqual(optEvents().filter((r) => r.phone_e164 === PAT).map((r) => r.event), ["opt_out", "opt_in"]);
+});
+
+test("flow: an unknown number's text is emailed without a customer; HELP with texts off sends nothing", async () => {
+  const stranger = parseTelnyxEvent(envelope("message.received", { ...RECEIVED, from: { phone_number: "+13125550009" }, id: "msg-stranger", text: "Do you fix slabs?" }));
+  assert.ok(stranger?.type === "message.received");
+  if (stranger?.type !== "message.received") return;
+  const d = decideInbound(stranger);
+  const stored = await inbound.storeInbound(stranger, d);
+  const before = sentEmails.length;
+  await inbound.finishInbound(stranger, d, stored);
+  assert.equal(sentEmails.length, before + 1);
+  const email = sentEmails.at(-1)!;
+  assert.equal(email.subject, "Text from (312) 555-0009");
+  assert.equal(email.replyTo, undefined, "the shop's default reply-to applies");
+  assert.ok(String(email.html).includes("No text sign-up matches this number."));
+  assert.equal(inboundRows().find((r) => r.id === stored.id)?.order_id ?? null, null);
+
+  // HELP Telnyx didn't answer: our reply goes through sendOneOffSms, which
+  // does nothing while Telnyx isn't set up (no key here); no email either
+  const help = received("help");
+  const hd = decideInbound(help);
+  assert.equal(hd.sendHelp, true);
+  const hs = await inbound.storeInbound(help, hd);
+  const n = sentEmails.length;
+  await inbound.finishInbound(help, hd, hs);
+  assert.equal(sentEmails.length, n);
+  assert.equal(inboundRows().find((r) => r.id === hs.id)?.keyword, "help");
 });
