@@ -191,7 +191,8 @@ async function capacityCheck(
  * the slot's step (later or earlier). A one-card holder that has a card, or
  * several cards at once into one, is the 409 HolderFull (force or not); a
  * desk with a limit set that is full is the 409 CapacityConflict unless
- * `force`.
+ * `force`. A done card goes in no holder or desk (refused in its result:
+ * doneCardPlaceText); the Done place (LOC-DONE) is a Done: back in the bag.
  */
 export async function assignCards(
   admin: SupabaseClient,
@@ -297,7 +298,7 @@ export async function releaseCards(admin: SupabaseClient, input: Common & { card
  * can't be matched). The answer's message says where the bag is ("Done. Put
  * it back in REYES's bag: Open bags box, under R."). Bags whose last card
  * this was become complete. LOC-DONE stays a place for anyone scanning cards
- * to it (assign), but Done never uses it. With `fromCode` (the holder the
+ * to it, but no card ends up there: assign / move to it is this Done. With `fromCode` (the holder the
  * cards were shown in, e.g. the Scan page's holder view) only cards still in
  * it are marked done; the others are refused, each with "Not in CLAMP 07 any
  * more (now in HEAT PRESS 01)." (none left in it: 409), so a card someone
@@ -356,6 +357,12 @@ async function planAndRun(
   force?: boolean,
   only?: Only,
 ): Promise<TrackResult> {
+  // Into the Done place (kind 'done') is Done: the card goes back in its bag (no place), as POST done
+  // and every other Done (owner, Nov 28 2026); the Done place is never where a card ends up
+  if (target?.kind === "done" && (action === "assign" || action === "move")) {
+    action = "done";
+    target = null;
+  }
   let ctx: OrdersContext;
   try {
     ctx = await loadForCards(admin, cardIds);

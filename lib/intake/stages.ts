@@ -5,7 +5,7 @@ import { fetchAll } from "@/lib/fetch-all";
 import { STAGES, STAGE_INFO, currentStages, friendlyStage } from "@/lib/restoration-stages";
 import { escapeHtml, sendOrderUpdateEmail } from "@/lib/customer-email";
 import {
-  bagCompletionPatch, cardStageState, furthestStageIndex, planAdvance, stepEmailsCustomer,
+  DONE_NO_STEP_TEXT, bagCompletionPatch, cardStageState, furthestStageIndex, planAdvance, stepEmailsCustomer,
   type AdvanceCard, type AdvancePlan, type SkipReason,
 } from "@/lib/intake/stage-plan";
 import type { NextStep, StageEventRow } from "@/lib/intake/types";
@@ -20,7 +20,7 @@ import type { TrackBagPlace } from "@/lib/intake/tracking/types";
  * lib/intake/stage-plan.ts and re-exported here.
  */
 export {
-  cardStageState, furthestStageIndex, isBagComplete, nextStepAfter, planAdvance, stageGroups, stageIndex, stepEmailsCustomer,
+  cardStageState, currentStepOf, currentStepsOf, furthestStageIndex, isBagComplete, nextStepAfter, planAdvance, stageGroups, stageIndex, stepEmailsCustomer,
 } from "@/lib/intake/stage-plan";
 export type { AdvanceCard, AdvancePlan, SkipReason } from "@/lib/intake/stage-plan";
 
@@ -58,8 +58,11 @@ export type SetCardStageResult =
  * advanceCards: only a step past the furthest the card reached this round is
  * customer visible and emails the customer ("Restoration Update"); going back
  * or re-entering a step writes a staff-only event and sends nothing. A card
- * already at that step writes nothing. Done cards can still be given a step
- * (as before); the step is the card's newest stage event of its round.
+ * already at that step writes nothing. A done card is at no step (owner, Nov
+ * 28 2026: "When a card is marked as done ... remove it from any of the
+ * steps"), so it is refused (409 DONE_NO_STEP_TEXT, nothing written, no
+ * email): un-do it or start the next round first. The step is the card's
+ * newest stage event of its round.
  */
 export async function setCardStage(
   admin: SupabaseClient,
@@ -74,7 +77,7 @@ export async function setCardStage(
   ];
   try {
     read = await Promise.all([
-      admin.from("cards").select("id, card_name, current_round").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
+      admin.from("cards").select("id, card_name, current_round, completed").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
       admin.from("orders").select("customer_email, customer_name, order_number").eq("id", orderId).maybeSingle(),
       loadStageEvents(admin, orderId),
     ]);
@@ -85,6 +88,8 @@ export async function setCardStage(
   const readErr = cErr ?? oErr;
   if (readErr) return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${readErr.message})` };
   if (!card || !order) return { ok: false, status: 404, error: "Card not found on this order" };
+  // Done: at no step, so no step is written (and the customer is never told a done card "moved")
+  if (card.completed) return { ok: false, status: 409, error: DONE_NO_STEP_TEXT };
 
   const round = (card.current_round as number | null) ?? 1;
   if (currentStages(events, { [cardId]: round })[cardId] === stage) return { ok: true, changed: false, email: false, emailed: false };
