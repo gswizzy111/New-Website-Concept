@@ -21,6 +21,10 @@ import { SLIP_ATTACHED_TEXT, SLIP_BUTTON_TEXT, SLIP_EMAIL_LINE, slipEmailBlock }
 import { packingSlipPath, packingSlipToken, packingSlipUrl, verifyPackingSlipToken } from "@/lib/packing-slip/token";
 import { packingSlipPdf, sendWithSlip, withoutSlipAttachment, type SlipForEmail } from "@/lib/packing-slip/server";
 import type { LabelQr, LabelText } from "@/lib/intake/labels/types";
+import {
+  PRINT_BAGGY_TEXT, RECEIVE_AND_PRINT_TEXT, bagLabelsText, doneTitle, needsUnpaidConfirm, printRoute, printedText, receivePrintMode,
+} from "@/lib/packing-slip/receive-print";
+import { receiveActionMode } from "@/app/admin/receiving/open/[code]/_lib/view";
 
 delete process.env.NEXT_PUBLIC_APP_URL;
 process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-key";
@@ -287,4 +291,45 @@ test("send: with the slip when Resend takes it; refused, once more without the s
 
   const only = withoutSlipAttachment({ html: SLIP.html, attachments: [SLIP.attachment!] }, SLIP);
   assert.equal(only.attachments, undefined, "no attachments left: the key is gone");
+});
+
+// ── Scanning it: the one tap's rules (lib/packing-slip/receive-print.ts, the scan landing) ──
+
+test("the button: Awaiting Cards receives, an order in the shop prints, anything else has none", () => {
+  assert.equal(receivePrintMode("awaiting_cards", "paid"), "receive");
+  assert.equal(receivePrintMode("awaiting_cards", "pending"), "receive");
+  assert.equal(receivePrintMode("awaiting_cards", "refunded"), "none", "a refunded order is never received");
+  for (const s of ["received", "in_progress", "completed", "shipped_back", "delivered"]) assert.equal(receivePrintMode(s, "paid"), "print", s);
+  for (const s of ["awaiting_payment", "cancelled", null, undefined, ""]) assert.equal(receivePrintMode(s, "paid"), "none", String(s));
+  assert.equal(needsUnpaidConfirm("receive", "pending"), true);
+  assert.equal(needsUnpaidConfirm("receive", null), true);
+  assert.equal(needsUnpaidConfirm("receive", "paid"), false);
+  assert.equal(needsUnpaidConfirm("print", "pending"), false, "printing never receives");
+  assert.equal(RECEIVE_AND_PRINT_TEXT, "Cards arrived: receive and print bag label");
+  assert.equal(PRINT_BAGGY_TEXT, "Print baggy label");
+});
+
+test("the scan landing's top action: receive for any Awaiting Cards code; Print baggy label only for an order code being worked", () => {
+  assert.equal(receiveActionMode("order", "awaiting_cards", "paid"), "receive");
+  assert.equal(receiveActionMode("bag", "awaiting_cards", "paid"), "receive");
+  assert.equal(receiveActionMode("order", "received", "paid"), "print");
+  assert.equal(receiveActionMode("order", "in_progress", "paid"), "print");
+  assert.equal(receiveActionMode("bag", "received", "paid"), "none", "a bag label scanned: the page as before");
+  for (const s of ["completed", "shipped_back", "delivered", "cancelled", "awaiting_payment"]) assert.equal(receiveActionMode("order", s, "paid"), "none", s);
+});
+
+test("printing in the same tap: a new tab on a computer, QZ Tray when connected, the share sheet on a phone, the Katasymbol's own button", () => {
+  assert.equal(printRoute({ printer: "pdf", share: false, qz: false }), "tab");
+  assert.equal(printRoute({ printer: "pdf", share: false, qz: true }), "qz");
+  assert.equal(printRoute({ printer: "pdf", share: true, qz: false }), "share");
+  assert.equal(printRoute({ printer: "katasymbol", share: true, qz: true }), "tap");
+  assert.equal(bagLabelsText(1), "bag label");
+  assert.equal(bagLabelsText(2), "2 bag labels");
+  assert.equal(printedText("tab", 1), "The bag label opened in a new tab: print it from there.");
+  assert.equal(printedText("tab", 2), "The 2 bag labels opened in a new tab: print them from there.");
+  assert.equal(printedText("qz", 1), "Sent the bag label to the printer.");
+  assert.equal(printedText("tap", 2), "Tap Print to print the 2 bag labels.");
+  assert.equal(doneTitle("receive", true, 1), "Cards received");
+  assert.equal(doneTitle("receive", false, 1), "Already received");
+  assert.equal(doneTitle("print", false, 2), "Bag labels ready");
 });

@@ -12,6 +12,7 @@ import type { LocationRef, TrackActionResponse } from "@/lib/intake/tracking/typ
 import { formatCurrency } from "@/lib/utils";
 import { deskPhotoGroups } from "@/app/admin/receiving/desk/_lib/view";
 import type { PhotoGroup } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
+import { receivePrintMode, type ReceivePrintMode } from "@/lib/packing-slip/receive-print";
 
 /**
  * The card's receiving and customer photos side by side (two across on a
@@ -131,6 +132,8 @@ export type OpenView = {
   bags: OpenBagState[];
   /** orders.status: no Ready to ship step once the order is shipped back, delivered or cancelled. */
   orderStatus: string | null;
+  /** orders.payment_status (the receive button's unpaid confirm). */
+  paymentStatus: string | null;
 };
 
 /** What the server loader hands over (lib rows already turned into DeskCard views). */
@@ -139,7 +142,8 @@ export type OpenInput = {
   code: string;
   /** The scanned bag (a bag code). */
   bagId: string | null;
-  order: { id: string; orderNumber: string; customer: string | null; customerNotes: string | null; status?: string | null };
+  /** `paymentStatus`: orders.payment_status (the receive button asks to confirm an unpaid order). */
+  order: { id: string; orderNumber: string; customer: string | null; customerNotes: string | null; status?: string | null; paymentStatus?: string | null };
   /** Every bag of the order, fastest tier first, then batch; `location`: where the bag is. */
   bags: {
     id: string; code: string; tier: string; tierName: string; dueDate: string | null; complete: boolean;
@@ -437,6 +441,7 @@ export function buildOpenView(input: OpenInput, today: string): OpenView {
     groups,
     bags: (bag ? [bag] : input.bags).map((b) => ({ id: b.id, code: b.code, location: b.location, shipment: b.shipment ?? null })),
     orderStatus: order.status ?? null,
+    paymentStatus: order.paymentStatus ?? null,
   };
 }
 
@@ -583,3 +588,20 @@ export function stepLabelNote(step: Pick<BagStep, "shipment">): string | null {
 export const BIN_BUTTON = "It's in the Ready to ship bin";
 /** Once the bag is there. */
 export const IN_BIN_TEXT = "In the Ready to ship bin";
+
+// ─── Receive and print (the packing slip's QR) ─────────────────────────────
+
+/**
+ * The landing's top action (components/intake/receive-and-print.tsx; owner,
+ * Nov 28 2026: the customer's packing slip QR, the order code, opens this
+ * page "which marks it as [received] and also gives us the button to print
+ * out [the] label"): an Awaiting Cards order (any code) gets "Cards arrived:
+ * receive and print bag label"; an order code of an order being worked
+ * (Cards Received, In Progress) gets "Print baggy label". "none": the page is
+ * as before. Nothing is done on the scan: only the button's tap.
+ */
+export function receiveActionMode(kind: "bag" | "order", status: string | null | undefined, paymentStatus: string | null | undefined): ReceivePrintMode {
+  const mode = receivePrintMode(status, paymentStatus);
+  if (mode === "receive") return mode;
+  return mode === "print" && kind === "order" && (status === "received" || status === "in_progress") ? mode : "none";
+}
