@@ -213,6 +213,7 @@ test("labels and times", () => {
   assert.equal(smsKindLabel("progress", "Heat Press"), "Step: Heat press");
   assert.equal(smsKindLabel("progress", "Book"), "Step: Drying");
   assert.equal(smsKindLabel("progress", null), "Restoration step");
+  assert.equal(smsKindLabel("intro"), "Intro (texts started)");
   assert.equal(smsStatusBadge("delivered").label, "Delivered");
   assert.equal(smsStatusBadge("unknown").label, "Unknown");
   assert.match(smsStatusBadge("unknown").hint, /isn't sent again/);

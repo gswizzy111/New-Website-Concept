@@ -13,6 +13,9 @@ import { formatPhone, maskPhone, toE164 } from "@/lib/sms/phone";
 import { smsConfigured, smsSetupStatus } from "@/lib/sms/config";
 import { gsm, isGsm7, orderSmsText, progressSmsText, smsSegments, SMS_HELP_TEXT, SMS_STOP_TEXT, SMS_START_TEXT, SMS_WAITLIST_CONFIRM_TEXT, withStopLine } from "@/lib/sms/templates";
 import { STAGES, STAGE_INFO } from "@/lib/restoration-stages";
+import { orderSmsConsent } from "@/lib/sms-checkout";
+import { SMS_EXISTING_ORDER_TEXT, SMS_MANUAL_CONSENT_TEXT, SMS_ORDER_NOTICE_TEXT } from "@/lib/sms/consent-text";
+import { existingOrderConsentRows, planExistingOrders, type ExistingOrderRow } from "@/lib/sms/existing-orders";
 import { parseKeyword } from "@/lib/sms/opt-outs";
 import { insideWindow, nextSendTime, sendWindowForState } from "@/lib/sms/quiet-hours";
 import { parseTelnyxSendResponse, telnyxErrorText, type SendSmsResult } from "@/lib/sms/telnyx";
@@ -84,6 +87,8 @@ test("smsConfigured needs the key and a valid from number, and never in preview"
 // ─── Texts ───────────────────────────────────────────────────────────────────
 
 test("order texts word for word", () => {
+  assert.equal(orderSmsText("intro", { orderNumber: "CD-12345" }),
+    "The Card Doc: We now send updates by text. You'll get one as order CD-12345 moves along. Msg & data rates may apply. Reply STOP to opt out.");
   assert.equal(orderSmsText("confirmed", { orderNumber: "TCD-1042" }),
     "The Card Doc: Thanks for order TCD-1042! We'll text when your cards arrive, are done and ship. Msg & data rates may apply. Reply HELP for help, STOP to cancel.");
   assert.equal(orderSmsText("received", { orderNumber: "TCD-1042" }),
@@ -111,6 +116,7 @@ test("every text is plain GSM-7 and one segment with real values", () => {
   const usps = "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223197428490";
   assert.equal(usps.length, 75);
   const texts = [
+    orderSmsText("intro", { orderNumber: order }),
     orderSmsText("confirmed", { orderNumber: order }),
     orderSmsText("received", { orderNumber: order }),
     orderSmsText("completed", { orderNumber: order }),
@@ -416,6 +422,10 @@ class MemStore implements OutboxStore {
       && (Date.parse(r.created_at) > at || (Date.parse(r.created_at) === at && r.id > row.id)));
   }
   async stageEventExists(eventId: string) { return this.stageEvents.has(eventId); }
+  async introPending(orderId: string, exceptId: string) {
+    const r = this.rows.find((x) => x.order_id === orderId && x.kind === "intro" && x.id !== exceptId && ["queued", "sending"].includes(x.status));
+    return r ? new Date(r.send_after) : null;
+  }
   async waitlistConsent(phone: string) { return this.waitlistPhones.has(phone); }
   async sentRecently(phone: string, kind: string, exceptId: string) {
     return this.rows.some((r) => r.id !== exceptId && r.to_phone === phone && r.kind === kind && ["sent", "delivered", "unknown"].includes(r.status));
@@ -695,6 +705,96 @@ test("runOutbox: a step text whose stage event was taken back isn't sent", async
   assert.equal(t.calls.length, 0);
 });
 
+// ─── Automatic order texts and orders already in the shop ──────────────────
+
+test("orderSmsConsent: checkout orders get texts automatically; admin orders need the box", () => {
+  const base = { phone: "(201) 555-1234", email: " Pat@Example.com ", orderId: "o1" };
+  // Checkout: whatever smsOptIn says (or nothing), the notice is the record
+  for (const smsOptIn of [undefined, false, true, "true", null]) {
+    for (const source of ["restoration_checkout", "prep_checkout"] as const) {
+      assert.deepEqual(orderSmsConsent({ ...base, smsOptIn, source }), {
+        phone: "(201) 555-1234", email: "Pat@Example.com", source, consentText: SMS_ORDER_NOTICE_TEXT, orderId: "o1",
+      }, `${source} ${String(smsOptIn)}`);
+    }
+  }
+  // No phone we can text, or no order: nothing
+  for (const phone of [null, undefined, "", "555-1234", "+44 20 7946 0958"]) {
+    assert.equal(orderSmsConsent({ ...base, phone, source: "restoration_checkout" }), null, String(phone));
+  }
+  assert.equal(orderSmsConsent({ ...base, orderId: null, source: "prep_checkout" }), null);
+  // Manual and drop-off orders: only a real true, with the admin's words
+  assert.equal(orderSmsConsent({ ...base, source: "manual_order" }), null);
+  assert.equal(orderSmsConsent({ ...base, source: "manual_order", smsOptIn: "true" }), null);
+  assert.equal(orderSmsConsent({ ...base, source: "manual_order", smsOptIn: true })?.consentText, SMS_MANUAL_CONSENT_TEXT);
+  assert.equal(orderSmsConsent({ ...base, source: "show_dropoff", smsOptIn: true })?.consentText, SMS_MANUAL_CONSENT_TEXT);
+  assert.equal(orderSmsConsent({ ...base, source: "show_dropoff" }), null);
+});
+
+test("planExistingOrders: paid orders in the shop with a US phone and no consent yet", () => {
+  const o = (id: string, x: Partial<ExistingOrderRow> = {}): ExistingOrderRow => ({
+    id, order_number: `CD-${id}`, status: "in_progress", payment_status: "paid", customer_phone: "201-555-0101", customer_email: "A@B.co", ...x,
+  });
+  const orders = [
+    o("1"),
+    o("2", { status: "awaiting_cards" }),
+    o("3", { status: "received" }),
+    o("4", { status: "completed" }),
+    o("5", { status: "shipped_back" }),
+    o("6", { status: "cancelled" }),
+    o("7", { payment_status: "refunded" }),
+    o("8", { payment_status: "pending" }),
+    o("9", { customer_phone: null }),
+    o("10", { customer_phone: "+44 20 7946 0958" }),
+    o("11"), // already has a consent
+    o("1"), // listed twice
+  ];
+  const plan = planExistingOrders(orders, new Set(["11"]));
+  assert.deepEqual(plan.map((p) => p.orderId), ["1", "2", "3", "4"]);
+  assert.deepEqual(plan[0], { orderId: "1", orderNumber: "CD-1", phone: "+12015550101", phoneRaw: "201-555-0101", email: "a@b.co" });
+  // Run again after: every order it covered has a consent, so 0
+  assert.deepEqual(planExistingOrders(orders, new Set([...plan.map((p) => p.orderId), "11"])), []);
+  assert.deepEqual(existingOrderConsentRows(plan.slice(0, 1)), [{
+    phone_e164: "+12015550101", phone_raw: "201-555-0101", email: "a@b.co", order_id: "1",
+    source: "existing_order", consent_text: SMS_EXISTING_ORDER_TEXT, consent_version: "2026-11-28",
+  }]);
+});
+
+test("decideOrderText: the intro goes first; everything else waits for it", () => {
+  const intro = decide({ row: row({ kind: "intro" }), order: order({ status: "in_progress" }) });
+  assert.deepEqual(intro, { action: "send", to: "+12015551234", text: orderSmsText("intro", { orderNumber: "TCD-1042" }) });
+  for (const status of ["awaiting_cards", "received", "completed", "shipped_back"]) {
+    assert.equal(decide({ row: row({ kind: "intro" }), order: order({ status }) }).action, "send", status);
+  }
+  assert.deepEqual(decide({ row: row({ kind: "intro" }), order: order({ status: "delivered" }) }), { action: "skip", reason: "superseded" });
+  // A step text while the intro is due now: looks again in 5 minutes
+  const waiting = decide({ row: step(), order: order({ status: "in_progress" }), introPendingUntil: NOW });
+  assert.deepEqual(waiting, { action: "hold", sendAfter: new Date(NOW.getTime() + 5 * 60_000) });
+  // The intro is held for the morning: so is the rest, just after it
+  const morning = new Date("2026-11-29T14:00:00Z");
+  assert.deepEqual(decide({ row: step(), order: order({ status: "in_progress" }), introPendingUntil: morning }),
+    { action: "hold", sendAfter: new Date(morning.getTime() + 5 * 60_000) });
+  // No intro waiting: as usual
+  assert.equal(decide({ row: step(), order: order({ status: "in_progress" }), introPendingUntil: null }).action, "send");
+});
+
+test("runOutbox: an existing order's intro, then its other texts", async () => {
+  const store = new MemStore();
+  store.orders.set("o1", order({ id: "o1", status: "in_progress" }));
+  store.consents.set("o1", "+12015551234");
+  store.add({ id: "s1", order_id: "o1", kind: "progress", step: "Heat Press", round: 1, event_id: "e1", created_at: "2026-11-28T16:20:00Z" });
+  store.add({ id: "i1", order_id: "o1", kind: "intro", created_at: "2026-11-28T16:30:00Z" });
+  store.stageEvents.add("e1");
+  const t = fakeTelnyx();
+  assert.deepEqual(await runOutbox({ store, send: t.send, now: () => NOW }), { sent: 1, held: 1, skipped: 0, failed: 0, expired: 0 });
+  assert.deepEqual(t.calls.map((c) => c.text), [orderSmsText("intro", { orderNumber: "TCD-1042" })]);
+  assert.equal(store.rows[0].status, "queued");
+  // Five minutes on, the step text goes
+  const later = new Date(NOW.getTime() + 5 * 60_000);
+  store.now = later;
+  assert.equal((await runOutbox({ store, send: t.send, now: () => later })).sent, 1);
+  assert.equal(t.calls[1].text, progressSmsText("Heat Press", { orderNumber: "TCD-1042" }));
+});
+
 // ─── One-off texts ───────────────────────────────────────────────────────────
 
 class MemOneOff implements OneOffStore {
@@ -886,10 +986,11 @@ test("migration: RLS on every table, search_path on every function, triggers tha
   assert.match(sql, /\(new\.status in \('received', 'completed', 'shipped_back'\) and new\.status is distinct from old\.status\)/);
   assert.match(sql, /\(new\.payment_status = 'paid' and new\.payment_status is distinct from old\.payment_status\)/);
   // Every kind the code sends is allowed, claimed, and the order ones are one per order
-  assert.match(sql, /check \(kind in\s+\('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'\)\)/);
+  assert.match(sql, /check \(kind in\s+\('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'\)\)/);
+  assert.match(sql, /check \(source in\s+\('restoration_checkout', 'prep_checkout', 'show_dropoff', 'manual_order', 'existing_order', 'waitlist'\)\)/);
   assert.match(sql, /on sms_messages \(order_id, step, round\)\s+where order_id is not null and kind = 'progress'/);
-  assert.match(sql, /where order_id is not null and kind in \('confirmed', 'received', 'completed', 'shipped'\)/);
-  assert.match(sql, /and q\.kind in \('confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open'\)/);
+  assert.match(sql, /where order_id is not null and kind in \('intro', 'confirmed', 'received', 'completed', 'shipped'\)/);
+  assert.match(sql, /and q\.kind in \('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open'\)/);
   // The step list in the trigger is exactly STAGES
   const stepList = /v_stage not in \(([^)]*)\)/.exec(sql)?.[1] ?? "";
   assert.deepEqual([...stepList.matchAll(/'([^']+)'/g)].map((m) => m[1]), [...STAGES]);
@@ -972,4 +1073,37 @@ test("triggers: a step text the first time a card enters each step, in whatever 
   // The send job claims them
   const claimed = await db.query<{ kind: string }>("select kind from claim_sms_messages(50)");
   assert.equal(claimed.rows.filter((r) => r.kind === "progress").length, 5);
+});
+
+test("triggers: an existing order's record queues only its intro", { skip: pglite ? false : "PGlite isn't installed" }, async () => {
+  const db = new pglite!.PGlite();
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role;
+    create table orders (id uuid primary key default gen_random_uuid(), order_number text, status text not null default 'awaiting_payment', payment_status text, tracking_number text, ship_from_address jsonb);
+    create table order_events (id uuid primary key default gen_random_uuid(), order_id uuid references orders(id) on delete cascade, event_type text not null, description text, is_customer_visible boolean, metadata jsonb, created_at timestamptz default now());
+  `);
+  await db.exec(readFileSync(path.join(process.cwd(), "supabase/migrations/20261128_sms_texts.sql"), "utf8"));
+  const a = "00000000-0000-0000-0000-0000000000a1"; // received, paid: no 'received' catch-up
+  const b = "00000000-0000-0000-0000-0000000000b1"; // awaiting cards, paid: no 'confirmed' catch-up
+  const c = "00000000-0000-0000-0000-0000000000c1"; // cancelled: nothing
+  await db.exec(`insert into orders (id, order_number, status, payment_status) values
+    ('${a}', 'CD-11', 'received', 'paid'), ('${b}', 'CD-12', 'awaiting_cards', 'paid'), ('${c}', 'CD-13', 'cancelled', 'paid')`);
+  const consent = (order: string, phone: string) => db.query(
+    "insert into sms_consents (phone_e164, order_id, source, consent_text, consent_version) values ($1, $2, 'existing_order', $3, '2026-11-28')",
+    [phone, order, SMS_EXISTING_ORDER_TEXT]);
+  await consent(a, "+12015551201");
+  await consent(b, "+12015551202");
+  await consent(c, "+12015551203");
+  await consent(a, "+12015551201"); // a second run's duplicate: still one intro
+  const msgs = await db.query<{ order_id: string; kind: string; created_by: string }>("select order_id, kind, created_by from sms_messages order by order_id");
+  assert.deepEqual(msgs.rows.map((m) => [m.order_id, m.kind, m.created_by]), [[a, "intro", "existing_order"], [b, "intro", "existing_order"]]);
+  // Afterwards the usual texts follow (consent in place): cards arrive for b
+  await db.query("update orders set status = 'received' where id = $1", [b]);
+  const after = await db.query<{ kind: string }>("select kind from sms_messages where order_id = $1 order by created_at", [b]);
+  assert.deepEqual(after.rows.map((r) => r.kind), ["intro", "received"]);
+  // Claimed like the others
+  const claimed = await db.query<{ kind: string }>("select kind from claim_sms_messages(10) order by kind");
+  assert.deepEqual(claimed.rows.map((r) => r.kind), ["intro", "intro", "received"]);
+  // A source the check doesn't know is refused
+  await assert.rejects(db.query("insert into sms_consents (phone_e164, order_id, source, consent_text, consent_version) values ('+12015551209', $1, 'guess', 'x', 'v')", [a]));
 });
