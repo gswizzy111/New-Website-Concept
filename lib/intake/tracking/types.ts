@@ -264,8 +264,14 @@ export type ResolveResponse =
   | { kind: "order"; code: string; order: TrackOrderSummary }
   | { kind: "card"; code: string; card: TrackCardSummary };
 
-/** GET /api/admin/track/search?q= (2+ characters): cards by Card ID, card name, customer or order number. */
-export type SearchResponse = { query: string; cards: TrackCardSummary[]; truncated: boolean };
+/**
+ * GET /api/admin/track/search?q= (2+ characters): cards by Card ID, Bag ID,
+ * card name (any word order), set or number, customer name, order number,
+ * show drop-off number or phone. `close`: when fewer than 5 cards are found,
+ * cards spelled a little differently ("vaporeon" finds "Vaperon Gold Star");
+ * older answers have none.
+ */
+export type SearchResponse = { query: string; cards: TrackCardSummary[]; truncated: boolean; close?: TrackCardSummary[] };
 
 /** POST /api/admin/track/assign: put cards in a slot (or any place). */
 export type AssignRequest = {

@@ -528,7 +528,7 @@ no server-only import); pure: `stations.ts`, `places.ts`, `move-plan.ts`,
 | `POST done` | `{ cardIds, fromCode?, fromBag?, sessionId? }` | done, back in its bag (no place), `bagsCompleted`, `bags`, `orderCompletions` |
 | `POST bag-ready` | `{ bagId }` | `BagReadyResponse { bag, changed, message }`: the finished bag is at `LOC-SHIP`; 409 while a card is still to do |
 | `GET resolve` | `?code=` slot, bag, order, Card ID or its QR link | `ResolveResponse` (a slot with its cards and `desks`, the switched-on desks; a bag or order with each card's slot; every card with its notes: `variation`, `notes`, `knownDefects`, `customerNotes`, `staffNotes`) |
-| `GET search` | `?q=` (2+ characters) | up to 30 cards by Card ID, name, customer, order (with their notes) |
+| `GET search` | `?q=` (2+ characters) | up to 30 cards by Card ID, Bag ID, card name (every word, any order), set or number, customer name, order number, show drop-off number (`1005`, `#1005`), phone (any format) (with their notes); cards with a Card ID plus cards not checked in yet (no Card ID, not on their way, not refunded) of a received / in-progress order that is a drop-off or from since Receiving started; `close`: cards spelled a little differently when fewer than 5 are found (`lib/admin-search`, below) |
 | `GET history` | `?code=` | last 50 moves, newest first |
 | `GET ship-check` | `?code=` bag, order or Card ID | each card `ok`, `not_done`, `in_slot`, `refunded`; `ready` |
 | `GET/POST/PATCH locations` | `?all=1&station=`; `{ station, count, startAt? }` or `{ name, kind, dueDate? }`; `{ id, name?, active?, capacity?, sort? }` | list with occupancy (`cardCodes` for a one-card holder with a card); CLAMP 01..N; rename, switch off, capacity (a desk's only) |
@@ -713,7 +713,10 @@ scan on the spot along with the photo"):
   says "Photo couldn't load" in its tile.
 - **Typing.** "Type a code instead" (under the panel) opens the code box (a
   code, a slot name such as `clamp 7`, `desk`, or a search by Card ID, name,
-  customer or order), focused; Esc or its Close button shuts it. A slot
+  customer, order, drop-off number or phone), focused; Esc or its Close button
+  shuts it. A search's list shows its close matches under "Close matches"
+  (never picked on their own; a card not checked in yet says "Not checked in
+  yet. Receive it first."). A slot
   typed twice ("clamp 7") counts as the double scan.
 - **Photos under each card.** Every card the page lists (a bag's, order's,
   desk's or search's list, the picked card) shows up to 3 white-framed thumbnails under its name and details
@@ -951,3 +954,31 @@ node:test; no Next.js and no database. `services.test.ts` runs the services
 end to end against the in-memory Supabase + Resend stand-in
 (`tests/intake/harness/mock-supabase.mjs`, loaded at run time); the runner
 picks its port and sets `RESEND_BASE_URL` / `RESEND_API_KEY` for it.
+
+## Admin search (lib/admin-search)
+
+Owner, Nov 28 2026: "every show dropoff once inputted as an order should be
+searchable just like any other order". Used by the dashboard search
+(`/admin?q=`), the Scan page search (`searchCards`), and (drop-off number and
+phone only) the Receiving and Support searches.
+
+- `parse.ts` (pure): `parseAdminSearch(raw)` -> `{ text, words, orderNumber
+  ("CD-2580" from CD-2580 / cd2580 / 2580 / #2580), dropoffNumber (1005 from
+  1005 / #1005 / drop-off 1005), phoneDigits (7-15 digits, formatting
+  ignored, a US leading 1 dropped), code (Card ID or Bag ID: the dashboard
+  opens its order), cardNumber }`; `literalPattern` (`***=`), `phonePattern`
+  (digits with `[^0-9]*` between).
+- `fuzzy.ts` (pure): `closeMatchScore(query, text)` (every word, each
+  exact / prefix / inside / a typo by `osaDistance` within `allowedEdits` /
+  the same consonants by `skeleton`), `rankCloseMatches`, `looseWordPattern`.
+- `search.ts` (server): `searchOrders(admin, plan, columns, { parts?, limit? })`
+  (one plain filter per part, never `.or()`, pages with `fetchAll`; no
+  status / payment / inbound method / source filter), `codeOrderId`,
+  `dropoffNumbers`, `loadOrderRows`, `closeMatches(admin, query, exclude)`:
+  candidates from `admin_search_close_matches()` (pg_trgm word similarity,
+  `supabase/migrations/20261128_admin_search.sql`, not applied by agents),
+  before that migration from `looseWordPattern`; each candidate checked by
+  `rankCloseMatches`. The dashboard lists them under "Close matches" when the
+  exact search finds 25 orders or fewer.
+- Tests: `tests/intake/admin-search.test.ts`; the Scan search in
+  `tracking-services.test.ts` and `scan-flow.test.ts`.

@@ -23,7 +23,7 @@ import {
 } from "@/components/intake/scan/scan-flow";
 import {
   NOTE_TITLES, PENDING_SUB, PICKED_SUB, READY_SUB, SAVE_BUSY_TEXT, SWITCHED_OFF_TEXT, addAnywayText, backLabel, holderFullTitle, cardDetails, cardNoteList, doneInBagLine, dueLine,
-  emptySpotText, hasCardNotes, inItNowText, movedTitle, outLine, searchHeading, takenOutText, whereText,
+  closeMatchesText, emptySpotText, hasCardNotes, inItNowText, movedTitle, noExactMatchText, outLine, searchHeading, takenOutText, whereText,
 } from "@/components/intake/scan/flow-text";
 import { cardNotes } from "@/lib/intake/tracking/summaries";
 import { deskRefs } from "@/lib/intake/tracking/desk";
@@ -474,6 +474,24 @@ test("a typed search: its list (one hit is picked at once); a typed Card ID: tha
   assert.equal(pickedCard(afterLookup(startFlow(), { kind: "search", query: "char", cards: [card(1)], truncated: false }, T0).state)?.id, "card-1");
   assert.equal(pickedCard(afterLookup(startFlow(), { kind: "card", card: card(7) }, T0).state)?.id, "card-7");
   assert.deepEqual(bagCardList("bag", "X", null, []).cards, []);
+});
+
+test("a search with close matches: listed under the exact ones, never picked on their own", () => {
+  // One exact hit and a close one ("vaporeon" also finds "Vaperon Gold Star"): the list, not the one card
+  const one = afterLookup(startFlow(), { kind: "search", query: "vaporeon", cards: [card(1)], truncated: false, close: [card(2)] }, T0).state;
+  assert.equal(one.screen.kind, "list");
+  assert.deepEqual(one.screen.kind === "list" && one.screen.list.close?.map((c) => c.id), ["card-2"]);
+  // Only a close one: still the list
+  const onlyClose = afterLookup(startFlow(), { kind: "search", query: "vaporeon", cards: [], truncated: false, close: [card(2)] }, T0).state;
+  assert.equal(onlyClose.screen.kind, "list");
+  // Picking a close one: Back returns to the same list
+  const picked = pickCard(onlyClose, card(2));
+  assert.equal(pickedCard(picked)?.id, "card-2");
+  assert.equal(backToList(picked).screen.kind, "list");
+  // No close matches (older answers have none): one hit is picked at once, as before
+  assert.equal(pickedCard(afterLookup(startFlow(), { kind: "search", query: "char", cards: [card(1)], truncated: false, close: [] }, T0).state)?.id, "card-1");
+  assert.equal(noExactMatchText("vaporeon"), "No exact match for “vaporeon”.");
+  assert.equal(closeMatchesText("vaporeon"), "Spelled a little differently from “vaporeon”.");
 });
 
 // ─── Words ──────────────────────────────────────────────────────────────

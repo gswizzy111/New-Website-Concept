@@ -97,6 +97,8 @@ export type CardList = {
   total: number;
   /** A search cut short. */
   truncated?: boolean;
+  /** A search: cards spelled a little differently, shown under the exact ones (never picked on their own). */
+  close?: TrackCardSummary[];
   /** A desk's or holder's list: the place is switched off (a card picked from it says so). */
   off?: boolean;
 };
@@ -227,8 +229,11 @@ export function listOfPlace(place: TrackSlotSummary): CardList {
   };
 }
 
-export function listOfSearch(query: string, cards: readonly TrackCardSummary[], truncated: boolean): CardList {
-  return { source: "search", code: query, title: query, customer: null, cards: [...cards], out: [], doneInBag: 0, total: cards.length, truncated };
+export function listOfSearch(query: string, cards: readonly TrackCardSummary[], truncated: boolean, close: readonly TrackCardSummary[] = []): CardList {
+  return {
+    source: "search", code: query, title: query, customer: null, cards: [...cards], out: [], doneInBag: 0, total: cards.length, truncated,
+    ...(close.length ? { close: [...close] } : {}),
+  };
 }
 
 // ─── Scans ──────────────────────────────────────────────────────────────
@@ -263,13 +268,17 @@ export type Found =
   | { kind: "bag"; bag: TrackBagSummary }
   | { kind: "order"; order: TrackOrderSummary }
   | { kind: "card"; card: TrackCardSummary }
-  | { kind: "search"; query: string; cards: TrackCardSummary[]; truncated: boolean };
+  | { kind: "search"; query: string; cards: TrackCardSummary[]; truncated: boolean; close?: TrackCardSummary[] };
 
 const quiet = (state: FlowState): Step => ({ state, sound: null });
 
-/** A list to show: one card is picked at once (a bag's last card in it, a desk's one card, a search's one hit). */
+/**
+ * A list to show: one card is picked at once (a bag's last card in it, a
+ * desk's one card, a search's one hit), unless the search also has close
+ * matches (the card meant may be one of them).
+ */
 function showList(base: FlowState, list: CardList): FlowState {
-  return list.cards.length === 1 ? { ...base, screen: pickedScreen(list.cards[0], list, !!list.off) } : { ...base, screen: { kind: "list", list } };
+  return list.cards.length === 1 && !list.close?.length ? { ...base, screen: pickedScreen(list.cards[0], list, !!list.off) } : { ...base, screen: { kind: "list", list } };
 }
 
 /** The card screen for a picked card (`off`: picked in a switched-off holder or desk). */
@@ -295,7 +304,7 @@ export function afterLookup(state: FlowState, found: Found, now: number): Step {
   if (found.kind === "bag") return quiet(showList(base, listOfBag(found.bag)));
   if (found.kind === "order") return quiet(showList(base, listOfOrder(found.order)));
   if (found.kind === "card") return quiet({ ...base, screen: { kind: "card", card: found.card, from: null } });
-  if (found.kind === "search") return quiet(showList(base, listOfSearch(found.query, found.cards, found.truncated)));
+  if (found.kind === "search") return quiet(showList(base, listOfSearch(found.query, found.cards, found.truncated, found.close ?? [])));
 
   const spot = found.spot;
   const role = spotRole(spot);
