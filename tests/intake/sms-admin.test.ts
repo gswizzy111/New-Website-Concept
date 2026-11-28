@@ -85,6 +85,30 @@ test("waitlist plan: a consent found by row texts the number they agreed with", 
   assert.equal(plan.noOptIn, 0);
 });
 
+test("waitlist plan: someone who signed up again is texted at their current number", () => {
+  const C = "+12015550103";
+  const consents = [
+    { phone_e164: A, waitlist_id: "r1", created_at: "2026-11-01T10:00:00Z" },
+    { phone_e164: B, waitlist_id: "r1", created_at: "2026-11-20T10:00:00Z" },
+  ];
+  // The row now has B: B, whichever order the consents came in
+  for (const list of [consents, [...consents].reverse()]) {
+    const plan = planWaitlistTexts([{ id: "r1", phone: "201-555-0102" }], list, new Set(), { matchWaitlistId: true });
+    assert.deepEqual(plan.texts.map((t) => t.phone), [B]);
+  }
+  // The row is back on the older number they agreed with: that one
+  const back = planWaitlistTexts([{ id: "r1", phone: "(201) 555-0101" }], consents, new Set(), { matchWaitlistId: true });
+  assert.deepEqual(back.texts.map((t) => t.phone), [A]);
+  // The row's number has no consent: the newest consent's number
+  const other = planWaitlistTexts([{ id: "r1", phone: "201-555-0103" }], consents, new Set(), { matchWaitlistId: true });
+  assert.deepEqual(other.texts.map((t) => t.phone), [B]);
+  assert.ok(!other.texts.some((t) => t.phone === C));
+  // A STOP on the current number isn't dodged by an older consent
+  const stopped = planWaitlistTexts([{ id: "r1", phone: "201-555-0102" }], consents, new Set([B]), { matchWaitlistId: true });
+  assert.equal(stopped.texts.length, 0);
+  assert.equal(stopped.optedOut, 1);
+});
+
 test("waitlist plan: the sold-out list matches by phone only", () => {
   const people = [{ id: "r1", phone: null }, { id: "x2", phone: "2015550102" }];
   const consents = [{ phone_e164: A, waitlist_id: "r1" }, { phone_e164: B, waitlist_id: "other" }];

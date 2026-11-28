@@ -78,8 +78,11 @@ never sends and never writes.
    - no later text for the order is waiting or sent (`superseded`),
    - it's under 24 hours old (else `expired`, so adding keys late never
      sends stale texts),
-   - it's 9:00-20:00 in the customer's time zone (else it goes back in the
-     queue until the next opening: "held").
+   - it's 9:00-20:00 in the customer's time zone, from the state on the
+     order's address; a state with two zones must be inside both. No state
+     (drop-off orders, waitlist texts): 12:00-20:00 Eastern, which is
+     9:00-17:00 Pacific. Outside the window it goes back in the queue until
+     the next opening ("held").
 4. Telnyx's answer:
    - taken -> `sent` (the delivery webhook later sets `delivered` or `failed`),
    - a clear refusal (4xx) -> `failed` with Telnyx's words; "Blocked (STOP)"
@@ -101,15 +104,19 @@ never sends and never writes.
 form) queues a `waitlist_confirm` text to that phone, unless one was queued
 for it in the last 24 hours. The send job sends `SMS_WAITLIST_CONFIRM_TEXT`
 after checking the waitlist consent, the opt-out and that none went to the
-phone in the last 24 hours; with no state to go by it goes 10:00-20:00
+phone in the last 24 hours; with no state to go by it goes 12:00-20:00
 Eastern, and expires after 24 hours.
 
 **"We're open".** Admin > Store Settings > waitlist notifier. With Telnyx set up, texts go only
 to people with a waitlist consent who haven't opted out, each ending with
-"Reply STOP to opt out." (`sendOneOffSms({ kind: "waitlist_open" })`). The
-same text to the same phone within 24 hours is skipped (`already_sent`).
-Texting hours for these are 12:00-20:00 Eastern (9:00-20:00 in both Eastern
-and Pacific time). Sent outside them, the text is saved as `queued` for noon
+"Reply STOP to opt out." (`sendOneOffSms({ kind: "waitlist_open" })`). A
+phone gets at most one waitlist text per 24 hours, whatever its wording
+(the text has each person's first name, and one phone can be on several
+parts of a blast under different names): a second one is skipped
+(`already_sent`), also when the first is still waiting in the queue. A
+person who signed up again with another number is texted at the number on
+their waitlist row when a consent has it, else at the newest consent's.
+Texting hours for these are 12:00-20:00 Eastern (9:00-17:00 Pacific). Sent outside them, the text is saved as `queued` for noon
 Eastern and the answer is `{ ok: true, queued: true }`; the notifier says "N
 texts will go out at noon Eastern (texting hours)". The send job then
 re-checks the opt-out, the consent and the 24-hour duplicate rule, and
@@ -134,6 +141,15 @@ STOP / START in `sms_opt_events` (append-only; the latest event per phone is
 the current state, `sms_opted_out(phone)` in SQL) and answers HELP only when
 Telnyx didn't (its `autoresponse_type` mark), so nobody gets two replies. A
 new checkbox consent does not undo a STOP: the customer texts START.
+
+When an opt-out or opt-in can't be saved (a database blip), the webhook
+answers 500 so Telnyx sends it again (so does a carrier opt-out found on a
+delivery report). The retry is a duplicate text (never saved, emailed or
+answered twice), but its opt event is recorded then, only when it's missing:
+the phone's latest event is a different one and nothing newer than that
+text happened since, so a late retry of an old STOP never undoes a later
+START (`needsOptEventOnRetry` in `lib/sms/inbound.ts`). A START whose text
+couldn't be saved also answers 500 and is recorded on the retry.
 
 ## Environment variables (Netlify)
 

@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 import {
   TELNYX_TIMESTAMP_TOLERANCE_SECONDS, decideInbound, keywordWord, parseTelnyxEvent, telnyxPublicKey, verifyTelnyxSignature,
 } from "@/lib/sms/webhook";
-import { inboundBody, inboundForwardEmail, inboundPhone, pickConsent, type ConsentRow } from "@/lib/sms/inbound";
+import { inboundAnswer, inboundBody, inboundForwardEmail, inboundPhone, needsOptEventOnRetry, pickConsent, type ConsentRow } from "@/lib/sms/inbound";
 
 // ─── Keys and signatures ───────────────────────────────────────────────────
 
@@ -337,6 +337,8 @@ test("inbound: the forwarding email names the customer and order, escapes the te
 type Row = Record<string, unknown>;
 type Mock = { url: string; store: { table(name: string): Row[]; load(seed: { tables: Record<string, Row[]> }): void }; close(): Promise<void> };
 let mock: Mock | null = null;
+/** While true, saving an opt event fails (a database blip). */
+let optBlip = false;
 let inbound: typeof import("@/lib/sms/inbound");
 const sentEmails: Row[] = [];
 const ORDER_ID = "00000000-0000-4000-8000-0000000041a0";
@@ -349,6 +351,7 @@ before(async () => {
   const { startMock, SCHEMA } = (await import(harness)) as { startMock: (o: { port: number; quiet: boolean }) => Promise<Mock>; SCHEMA: Record<string, unknown> };
   // The migration's unique telnyx_message_id (only this test's copy of the mock knows it)
   SCHEMA.sms_inbound = { unique: [{ name: "sms_inbound_telnyx_message_id_key", cols: ["telnyx_message_id"] }] };
+  SCHEMA.sms_opt_events = { checks: { test_db_blip: () => !optBlip } };
   mock = await startMock({ port: 0, quiet: true });
   process.env.NEXT_PUBLIC_SUPABASE_URL = mock.url;
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-key";
@@ -468,4 +471,112 @@ test("flow: an unknown number's text is emailed without a customer; HELP with te
   await inbound.finishInbound(help, hd, hs);
   assert.equal(sentEmails.length, n);
   assert.equal(inboundRows().find((r) => r.id === hs.id)?.keyword, "help");
+});
+
+// ─── Opt events that didn't save: Telnyx's retry records them ───────────────
+
+test("needsOptEventOnRetry: only what's missing, never undoing a newer event", () => {
+  const at = (iso: string) => iso;
+  // Already recorded (the first try worked): nothing more
+  assert.equal(needsOptEventOnRetry({ event: "opt_out", at: at("2026-11-28T20:00:05Z") }, "opt_out", "2026-11-28T20:00:00Z"), false);
+  // The first try failed: the latest event is an older, different one
+  assert.equal(needsOptEventOnRetry({ event: "opt_in", at: at("2026-11-01T00:00:00Z") }, "opt_out", "2026-11-28T20:00:00Z"), true);
+  assert.equal(needsOptEventOnRetry({ event: "opt_out", at: at("2026-11-01T00:00:00Z") }, "opt_in", "2026-11-28T20:00:00Z"), true);
+  // Something newer happened since this text (they texted START after this STOP): leave it
+  assert.equal(needsOptEventOnRetry({ event: "opt_in", at: at("2026-11-28T20:05:00Z") }, "opt_out", "2026-11-28T20:00:00Z"), false);
+  assert.equal(needsOptEventOnRetry({ event: "opt_out", at: at("2026-11-28T20:05:00Z") }, "opt_in", "2026-11-28T20:00:00Z"), false);
+  // No events: an opt-out is recorded, an opt-in changes nothing
+  assert.equal(needsOptEventOnRetry(null, "opt_out", "2026-11-28T20:00:00Z"), true);
+  assert.equal(needsOptEventOnRetry(null, "opt_in", "2026-11-28T20:00:00Z"), false);
+  // No time on the text: only the safe direction
+  assert.equal(needsOptEventOnRetry({ event: "opt_in", at: at("2026-11-01T00:00:00Z") }, "opt_out", null), true);
+  assert.equal(needsOptEventOnRetry({ event: "opt_out", at: at("2026-11-01T00:00:00Z") }, "opt_in", null), false);
+});
+
+test("inboundAnswer: 500 when an opt event didn't save; the slow part runs once", () => {
+  const saved = { id: "row-1", duplicate: false, notSetUp: false, error: null };
+  const unsaved = { id: null, duplicate: false, notSetUp: false, error: "timeout" };
+  const dup = { id: null, duplicate: true, notSetUp: false, error: null };
+  assert.deepEqual(inboundAnswer(saved, null), { status: 200, body: { ok: true }, finishNow: true });
+  assert.deepEqual(inboundAnswer(dup, null), { status: 200, body: { ok: true, duplicate: true }, finishNow: false });
+  assert.equal(inboundAnswer(saved, "blip").status, 500);
+  assert.equal(inboundAnswer(saved, "blip").finishNow, true, "saved now: the retry is a duplicate and skips it");
+  assert.equal(inboundAnswer(unsaved, "blip").finishNow, false, "not saved: the retry saves it and runs it");
+  assert.deepEqual(inboundAnswer(dup, "blip"), { status: 500, body: { error: "The opt-out or opt-in wasn't saved. Send it again." }, finishNow: false });
+  // A normal text that couldn't be saved is still emailed (as before)
+  assert.deepEqual(inboundAnswer(unsaved, null), { status: 200, body: { ok: true }, finishNow: true });
+});
+
+const keywordFrom = (phone: string, text: string, occurredAt: string, autoresponse: string | null) => {
+  const raw = JSON.stringify({
+    data: {
+      event_type: "message.received", id: `evt-${Math.random().toString(36).slice(2)}`, occurred_at: occurredAt, record_type: "event",
+      payload: { ...RECEIVED, from: { phone_number: phone }, text, id: `msg-${Math.random().toString(36).slice(2)}`, ...(autoresponse ? { autoresponse_type: autoresponse } : {}) },
+    },
+  });
+  const e = parseTelnyxEvent(raw);
+  assert.ok(e?.type === "message.received");
+  return e as Extract<NonNullable<typeof e>, { type: "message.received" }>;
+};
+
+test("flow: a STOP that didn't save is recorded on Telnyx's retry, once, and never undoes a later START", async () => {
+  const P = "+13125550077";
+  const events = () => optEvents().filter((r) => r.phone_e164 === P).map((r) => r.event);
+  const stop = keywordFrom(P, "STOP", new Date(Date.now() - 60_000).toISOString(), "STOP");
+  const d = decideInbound(stop);
+
+  optBlip = true;
+  const stored = await inbound.storeInbound(stop, d);
+  assert.ok(stored.id);
+  const first = await inbound.applyInboundOptEvent(stop, d, stored);
+  assert.ok(first.error, "the blip is reported");
+  assert.equal(inboundAnswer(stored, first.error).status, 500);
+  assert.deepEqual(events(), []);
+  optBlip = false;
+
+  // Telnyx sends it again: a duplicate text, but the opt-out is recorded now
+  const retry = await inbound.storeInbound(stop, d);
+  assert.equal(retry.duplicate, true);
+  assert.deepEqual(await inbound.applyInboundOptEvent(stop, d, retry), { error: null });
+  assert.deepEqual(events(), ["opt_out"]);
+  // Another retry: nothing more
+  await inbound.applyInboundOptEvent(stop, d, retry);
+  assert.deepEqual(events(), ["opt_out"]);
+
+  // They text START later; a late retry of the old STOP leaves them opted in
+  const start = keywordFrom(P, "START", new Date().toISOString(), "START");
+  const ds = decideInbound(start);
+  assert.deepEqual(await inbound.applyInboundOptEvent(start, ds, await inbound.storeInbound(start, ds)), { error: null });
+  await new Promise((r) => setTimeout(r, 5));
+  await inbound.applyInboundOptEvent(stop, d, retry);
+  assert.deepEqual(events(), ["opt_out", "opt_in"]);
+});
+
+test("flow: a START that didn't save is recorded on the retry; an unsaved START waits for it", async () => {
+  const P = "+13125550078";
+  const events = () => optEvents().filter((r) => r.phone_e164 === P).map((r) => r.event);
+  const stop = keywordFrom(P, "STOP", new Date(Date.now() - 120_000).toISOString(), "STOP");
+  const dStop = decideInbound(stop);
+  await inbound.applyInboundOptEvent(stop, dStop, await inbound.storeInbound(stop, dStop));
+  assert.deepEqual(events(), ["opt_out"]);
+
+  // Texted after the STOP was recorded
+  await new Promise((r) => setTimeout(r, 5));
+  const start = keywordFrom(P, "START", new Date().toISOString(), "START");
+  const d = decideInbound(start);
+  // The text itself couldn't be saved: no opt-in yet, and an error so Telnyx retries
+  const unsaved = { id: null, duplicate: false, notSetUp: false, error: "timeout" };
+  assert.ok((await inbound.applyInboundOptEvent(start, d, unsaved)).error);
+  assert.equal(inboundAnswer(unsaved, "x").finishNow, false);
+  assert.deepEqual(events(), ["opt_out"]);
+
+  optBlip = true;
+  const stored = await inbound.storeInbound(start, d);
+  assert.ok((await inbound.applyInboundOptEvent(start, d, stored)).error);
+  optBlip = false;
+  const retry = await inbound.storeInbound(start, d);
+  assert.deepEqual(await inbound.applyInboundOptEvent(start, d, retry), { error: null });
+  assert.deepEqual(events(), ["opt_out", "opt_in"]);
+  await inbound.applyInboundOptEvent(start, d, retry);
+  assert.deepEqual(events(), ["opt_out", "opt_in"], "not twice");
 });
