@@ -416,6 +416,8 @@ export default async function OrderDetailPage({
           customerEmail={order.customer_email}
           tier={(order.restoration_tier as RestorationTierId) ?? "regular"}
           cardsOnOrder={cards?.length ?? 0}
+          order={{ id: order.id, restoration_tier: order.restoration_tier, shipping_cents: order.shipping_cents, inbound_method: order.inbound_method }}
+          cardTiers={(cards ?? []).map((c) => ({ tier: (c.tier as string | null) ?? null }))}
         />
       )}
 

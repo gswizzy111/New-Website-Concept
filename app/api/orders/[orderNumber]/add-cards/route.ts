@@ -13,6 +13,8 @@ import { siteUrl } from "@/lib/site-url";
 import { getSlotsOpenedAt } from "@/lib/store-config";
 import { tierMaxSlots, tierSlotUsage } from "@/lib/tier-slots";
 import { hasUnappliedUpgrade } from "@/lib/pending-upgrade";
+import { addCardsReturnShipping } from "@/lib/add-cards-shipping";
+import { returnShippingName } from "@/lib/return-shipping";
 
 const TAX_RATE = 0.06625;
 
@@ -105,7 +107,7 @@ export async function POST(
 
   const { data: order } = await admin
     .from("orders")
-    .select("id, order_number, customer_email, status, restoration_tier, subtotal_cents, total_cents")
+    .select("id, order_number, customer_email, status, restoration_tier, subtotal_cents, total_cents, shipping_cents, inbound_method, inbound_carrier, inbound_service_level, return_carrier, return_service_level")
     .eq("order_number", orderNumber)
     .single();
 
@@ -201,7 +203,20 @@ export async function POST(
   const subtotalCents = listSubtotalCents - bulkDiscountCents;
 
   const taxCents = Math.round(subtotalCents * TAX_RATE);
-  const totalCents = subtotalCents + taxCents;
+
+  // Cards on a tier the order has no cards on yet come back in their own
+  // package: one more trip back, at the price the order paid per trip
+  // (lib/add-cards-shipping.ts). Never taxed, never bulk-discounted.
+  const returnShipping = await addCardsReturnShipping(admin, order, tier.id);
+  if ("error" in returnShipping) {
+    console.error(`Add-cards return shipping for ${orderNumber} unavailable: ${returnShipping.error}`);
+    return Response.json({ error: "Something went wrong. Please try again." }, { status: 503 });
+  }
+  const returnShippingCents = returnShipping.cents;
+  const shippingService = [order.inbound_carrier ?? order.return_carrier, order.inbound_service_level ?? order.return_service_level].filter(Boolean).join(" ");
+  const returnLineName = `${returnShippingName(1, `${tier.name} bag`)}${shippingService ? `, ${shippingService}` : ""}`;
+
+  const totalCents = subtotalCents + taxCents + returnShippingCents;
 
   // The checkout's metadata, built and checked against Stripe's limits before
   // anything is signed, so a signature is never recorded for a checkout Stripe
@@ -216,6 +231,8 @@ export async function POST(
     pending_event_id: pendingEventId,
     subtotal_cents: String(subtotalCents),
     ...(bulkPercent > 0 ? { bulk_discount_percent: String(bulkPercent), bulk_discount_cents: String(bulkDiscountCents) } : {}),
+    // One more package back (a new tier bag): not in subtotal_cents, never taxed
+    ...(returnShippingCents > 0 ? { return_shipping_cents: String(returnShippingCents), return_shipments: "1" } : {}),
     ...Object.fromEntries(cards.flatMap((c, i) => Object.entries(cardMetadata(c, i)))),
   };
   // Photo keys are only a fallback: dropped (last first) if there are too many keys
@@ -245,6 +262,7 @@ export async function POST(
     })),
     order_lines: [
       ...(bulkDiscountCents > 0 ? [{ name: `Bulk discount (${bulkPercent}%)`, cents: -bulkDiscountCents }] : []),
+      ...(returnShippingCents > 0 ? [{ name: returnLineName, cents: returnShippingCents }] : []),
       { name: "Sales tax", cents: taxCents },
     ],
     total_cents: totalCents,
@@ -264,8 +282,13 @@ export async function POST(
     event_type: "add_cards_pending",
     description: `Terms of Service v${terms.version} signed by ${parsed.data.terms!.signer_name.trim()} to add ${cards.length} card${cards.length !== 1 ? "s" : ""} (awaiting payment)`,
     is_customer_visible: false,
-    // prices: what each card is charged (the admin's tier price), for the webhook
-    metadata: { cards, terms_version_id: terms.id, prices: cardPrices },
+    // prices: what each card is charged (the admin's tier price), for the webhook.
+    // return_shipping_cents and total_cents: the package back this payment
+    // includes, so the reports can keep it out of the taxed sales
+    metadata: {
+      cards, terms_version_id: terms.id, prices: cardPrices,
+      ...(returnShippingCents > 0 ? { return_shipping_cents: returnShippingCents, total_cents: totalCents } : {}),
+    },
   }).select("id").single();
   // pending_event_id stays even if the save looked like it failed (its reply
   // can be lost after it committed): a webhook that can't find the row falls
@@ -297,6 +320,18 @@ export async function POST(
                   currency: "usd",
                   product_data: { name: "Sales Tax (6.625%)" },
                   unit_amount: taxCents,
+                },
+                quantity: 1,
+              },
+            ]
+          : []),
+        ...(returnShippingCents > 0
+          ? [
+              {
+                price_data: {
+                  currency: "usd",
+                  product_data: { name: `Return Shipping (${tier.name} bag)${shippingService ? `, ${shippingService}` : ""}` },
+                  unit_amount: returnShippingCents,
                 },
                 quantity: 1,
               },

@@ -219,6 +219,10 @@ export const REPAY_COPIED_KEYS = [
   "service_type", "shipping_rate_object_id", "is_international", "gift_card_id", "gift_card_discount_cents",
   "insurance_declared_value_cents", "insurance_type", "add_signature_confirmation", "slab_crack_count",
   "pregrade_count", "instagram_feature", "loyalty_discount_percent", "bulk_discount_percent",
+  // One package back per tier (app/api/checkout/route.ts): the confirmation
+  // email's packages sentence (fulfilPaidOrder). The amount is the order's
+  // total, which already holds them; nothing here charges for them.
+  "return_shipments", "return_bags",
 ] as const;
 
 /**

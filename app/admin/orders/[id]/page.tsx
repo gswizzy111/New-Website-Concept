@@ -937,6 +937,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   {order.inbound_method === "self_ship"
                     ? `Return shipping paid: ${formatCurrency(order.shipping_cents)}${order.return_carrier ? ` (${order.return_carrier} ${order.return_service_level ?? ""})` : ""}`
                     : `Label cost: ${formatCurrency(order.shipping_cents)}${order.inbound_carrier ? ` (${order.inbound_carrier} ${order.inbound_service_level ?? ""}, to us and back)` : ""}`}
+                  {/* One package back per tier (supabase/migrations/20261128_return_shipments.sql) */}
+                  {(order.return_shipments_charged ?? 1) > 1 && ` · ${order.return_shipments_charged} packages back paid for (one per tier)`}
                 </p>
               )}
 

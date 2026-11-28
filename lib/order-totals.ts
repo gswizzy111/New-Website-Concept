@@ -1,6 +1,7 @@
 import { getTierById, getCardPriceCents } from "@/lib/restoration-tiers";
 import { SIGNATURE_FEE_CENTS } from "@/lib/site-config";
 import { bulkDiscountPercent, isBulkEligible } from "@/lib/bulk-pricing";
+import { returnGroups, returnShipmentCount, shippingCharge, type ShippingCharge } from "@/lib/return-shipping";
 import type { CardEntry, ShippingRate } from "@/lib/types";
 import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers";
 
@@ -81,8 +82,16 @@ export function computeOrderTotals(input: OrderTotalsInput) {
   const discountKind: "bulk" | "code" | null = discountCents === 0 ? null : bulkWins ? "bulk" : "code";
   const discountPercentApplied = bulkWins ? bulkPercent : input.discountPercent;
   const taxCents = Math.round((subtotal - discountCents) * TAX_RATE);
-  // The prepaid label (to us and back), or the trip back for self-ship
-  const shippingCents = input.shippingMethod && input.selectedRate ? input.selectedRate.amount_cents : 0;
+  // The prepaid label (to us and back), or the trip back for self-ship. Cards
+  // on more than one tier come back in one package per tier, each at the same
+  // rate (lib/return-shipping.ts, as the checkout route charges it). A rate
+  // saved before trip_cents existed keeps its own amount.
+  const returnTierGroups = returnGroups(cards.map((c) => c.tier ?? selectedTier));
+  const returnShipments = returnShipmentCount(cards.map((c) => c.tier ?? selectedTier));
+  const shipping: ShippingCharge | null = input.shippingMethod && input.selectedRate && input.selectedRate.trip_cents != null
+    ? shippingCharge(input.shippingMethod, input.selectedRate.trip_cents, returnShipments)
+    : null;
+  const shippingCents = input.shippingMethod && input.selectedRate ? (shipping ? shipping.totalCents : input.selectedRate.amount_cents) : 0;
   const signatureCents = input.addSignatureConfirmation && input.shippingMethod === "buy_label" ? SIGNATURE_FEE_CENTS : 0;
   const slabCrackCount = cards.filter((c) => c.needs_slab_crack).length;
   const slabCrackCents = slabCrackCount * SLAB_CRACK_CENTS;
@@ -107,6 +116,11 @@ export function computeOrderTotals(input: OrderTotalsInput) {
     bulkPercent,
     taxCents,
     shippingCents,
+    /** The trip to us and each package back, once a rate is picked (null before, or for a rate saved without trip_cents) */
+    shipping,
+    /** The tiers that each come back in their own package, in bag order */
+    returnTierGroups,
+    returnShipments,
     signatureCents,
     insuranceCents: input.insuranceCents,
     slabCrackCount,

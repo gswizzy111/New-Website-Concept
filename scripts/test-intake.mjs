@@ -39,6 +39,9 @@ const aliases = {
     });
     // Next.js's server-only marker is not a package here: an empty module in tests
     b.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "intake-empty" }));
+    // next/headers and next/server are CommonJS files with no exports map, so
+    // Node's ESM loader needs their ".js" (route tests: return-shipping-routes.test.ts)
+    b.onResolve({ filter: /^next\/(headers|server)$/ }, (args) => ({ path: `${args.path}.js`, external: true }));
     // The Shippo SDK is imported by directory (lib/kit-shipping.ts, through the
     // Stripe webhook), which Next.js's bundler resolves and Node's ESM loader
     // doesn't: point it at the directory's index.js (still external)

@@ -27,6 +27,9 @@ import {
 import { withRefusalTracking } from "@/lib/checkout-funnel-server";
 import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
+import {
+  isMissingColumnError, returnBagsLabel, returnGroups, returnShipmentCount, returnShippingName, shippingCharge,
+} from "@/lib/return-shipping";
 
 const AddressSchema = z.object({
   street1: z.string().min(1),
@@ -162,6 +165,10 @@ async function createRestorationCheckout(request: Request) {
   const tierOf = (i: number) => cardTiers[i] as RestorationTierId;
   const uniqueTiers = [...new Set(cardTiers)] as RestorationTierId[];
   const isMixed = uniqueTiers.length > 1;
+  // Each tier ships back in its own bag, so one package back per tier
+  // (lib/return-shipping.ts). One tier: one package, priced as always.
+  const returnTierGroups = returnGroups(cardTiers);
+  const returnShipments = returnShipmentCount(cardTiers);
 
   // The admin's tier settings: open or closed, slots, and the prices charged
   // (restoration_settings over the defaults). Never priced without them.
@@ -297,7 +304,9 @@ async function createRestorationCheckout(request: Request) {
   // Shipping is priced from the Shippo rate for this customer's ZIP (never the
   // browser's price). The prepaid label's rate (to us) covers the trip in and
   // the trip back, twice; a customer who sends the cards in their own way still
-  // pays for the trip back, once, at the rate quoted from us to them.
+  // pays for the trip back, once, at the rate quoted from us to them. Cards on
+  // more than one tier come back in one package per tier, and each package
+  // back is charged at that same rate (lib/return-shipping.ts).
   const isBuyLabel = data.shipping_method === "buy_label";
   const rate = data.shipping_rate
     ? await shippingRate(data.shipping_rate.object_id, data.customer.address.zip ?? "", isBuyLabel ? "in" : "back")
@@ -308,7 +317,10 @@ async function createRestorationCheckout(request: Request) {
       { status: 400 }
     );
   }
-  const shippingCents = rate.amountCents * (isBuyLabel ? 2 : 1);
+  const shipping = shippingCharge(data.shipping_method, rate.amountCents, returnShipments);
+  const shippingCents = shipping.totalCents;
+  // "Gold bag, Silver bag" (the tiers as the admin names them)
+  const returnBags = returnBagsLabel(returnTierGroups, (t) => liveTier(t as RestorationTierId).name);
   data.shipping_rate = { ...data.shipping_rate!, amount_cents: shippingCents, carrier: rate.carrier, service_level: rate.serviceLevel };
   const isDomesticBuyLabel = data.shipping_method === "buy_label" && !isInternational;
   const signatureFeeCents = isDomesticBuyLabel && data.add_signature_confirmation ? SIGNATURE_FEE_CENTS : 0;
@@ -426,14 +438,21 @@ async function createRestorationCheckout(request: Request) {
       gift_card_discount_cents: giftCardDiscountCents,
     } : {}),
     ...(loyaltyDiscountPercent > 0 ? { loyalty_discount_percent: loyaltyDiscountPercent } : {}),
+    // The packages back the customer paid for, for the per-bag return labels
+    // (only set past one: an order without it paid for one, as every order before)
+    ...(returnShipments > 1 ? { return_shipments_charged: returnShipments } : {}),
   };
 
   // Create order in DB
-  const { data: order, error: orderErr } = await admin
-    .from("orders")
-    .insert(orderPayload)
-    .select("id, order_number")
-    .single();
+  const insertOrder = () => admin.from("orders").insert(orderPayload).select("id, order_number").single();
+  let inserted = await insertOrder();
+  if (inserted.error && "return_shipments_charged" in orderPayload && isMissingColumnError(inserted.error, "return_shipments_charged")) {
+    // Before supabase/migrations/20261128_return_shipments.sql: the count stays
+    // in the order's history, the Stripe metadata and the signed text
+    delete orderPayload.return_shipments_charged;
+    inserted = await insertOrder();
+  }
+  const { data: order, error: orderErr } = inserted;
   if (orderErr || !order) {
     console.error("Failed to create order — Supabase error:", JSON.stringify(orderErr));
     console.error("Payload keys attempted:", Object.keys(orderPayload).join(", "));
@@ -560,6 +579,12 @@ async function createRestorationCheckout(request: Request) {
       ? `Checkout session created — tier: ${restorationTier}`
       : "Checkout session created",
     is_customer_visible: false,
+    // One package back per tier: what checkout charged for them, readable
+    // before the return_shipments_charged column exists (add-cards prices an
+    // extra package from it)
+    ...(returnShipments > 1
+      ? { metadata: { return_shipments: returnShipments, return_trip_cents: shipping.tripCents, return_tiers: returnTierGroups } }
+      : {}),
   });
 
   // Exactly what the customer is authorizing, recorded with the master signature
@@ -579,11 +604,20 @@ async function createRestorationCheckout(request: Request) {
       ...(!perCardPregrade && pregradeCount > 0 ? [{ name: `Pregrade x ${pregradeCount}`, cents: pregradeCents }] : []),
       ...(discountCents > 0 ? [{ name: "Discount", cents: -discountCents }] : []),
       ...(instagramFeeCents > 0 ? [{ name: "Instagram Feature (card in a video)", cents: instagramFeeCents }] : []),
+      // One tier: one package back, as always. More: one package back per
+      // tier, each at the same rate ("Return shipping × 2 (Gold bag, Silver bag)")
       ...(data.shipping_method === "buy_label"
-        ? [{ name: "Prepaid shipping label, to us and back", cents: shippingCents }]
+        ? returnShipments > 1
+          ? [
+              { name: "Prepaid shipping label, to us", cents: shipping.inboundCents },
+              { name: `${returnShippingName(returnShipments, returnBags)}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}, ${usd(shipping.tripCents)} each`, cents: shipping.returnCents },
+            ]
+          : [{ name: "Prepaid shipping label, to us and back", cents: shippingCents }]
         : [
             { name: "Shipping to us: you send the cards yourself" },
-            { name: `Return shipping to you, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`, cents: shippingCents },
+            returnShipments > 1
+              ? { name: `${returnShippingName(returnShipments, returnBags)}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}, ${usd(shipping.tripCents)} each`, cents: shipping.returnCents }
+              : { name: `Return shipping to you, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`, cents: shippingCents },
           ]),
       ...(signatureFeeCents > 0 ? [{ name: "Signature confirmation", cents: signatureFeeCents }] : []),
       election === "purchased"
@@ -595,6 +629,7 @@ async function createRestorationCheckout(request: Request) {
     ],
     total_cents: totalCents,
     choices: signingChoices(data),
+    ...(returnShipments > 1 ? { return_shipping: { packages: returnShipments, trip_cents: shipping.tripCents, tiers: returnTierGroups } } : {}),
   };
 
   // The signatures and consents must be on file before payment
@@ -662,7 +697,21 @@ async function createRestorationCheckout(request: Request) {
     quantity: 1,
   });
 
-  if (shippingCents > 0) {
+  if (shippingCents > 0 && returnShipments > 1) {
+    // One package back per tier: the trip to us (prepaid label) once, and the
+    // same rate for each package back, so the lines add up to shippingCents
+    const service = `${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`;
+    if (shipping.inboundCents > 0) {
+      lineItems.push({
+        price_data: { currency: "usd", product_data: { name: `Shipping to Us, ${service}` }, unit_amount: shipping.inboundCents },
+        quantity: 1,
+      });
+    }
+    lineItems.push({
+      price_data: { currency: "usd", product_data: { name: `Return Shipping, ${service} (${returnBags})` }, unit_amount: shipping.tripCents },
+      quantity: returnShipments,
+    });
+  } else if (shippingCents > 0) {
     const shippingLabel = data.shipping_method === "self_ship"
       ? `Return Shipping — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`
       : `Shipping — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`;
@@ -784,6 +833,8 @@ async function createRestorationCheckout(request: Request) {
         instagram_feature: data.instagram_feature ? "true" : "",
         loyalty_discount_percent: loyaltyDiscountPercent > 0 ? String(loyaltyDiscountPercent) : "",
         bulk_discount_percent: bulkDiscountCents > 0 && discountCents === bulkDiscountCents ? String(bulkPercent) : "",
+        // Packages back paid for (one per tier), when more than one
+        ...(returnShipments > 1 ? { return_shipments: String(returnShipments), return_bags: returnBags.slice(0, 500) } : {}),
       },
     });
   } catch (err) {
