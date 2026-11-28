@@ -442,7 +442,8 @@ export function supabaseOutboxStore(db: Db = createAdminClient()): OutboxStore {
         .eq("to_phone", phone)
         .eq("kind", kind)
         .neq("id", exceptId)
-        .in("status", ["sent", "delivered", "unknown", "sending"])
+        // Not 'sending': two claimed in one run would skip each other (the first sends, the next sees it sent)
+        .in("status", ["sent", "delivered", "unknown"])
         .gte("created_at", new Date(Date.now() - 24 * 3_600_000).toISOString())
         .limit(1);
       check(error, "recent texts");

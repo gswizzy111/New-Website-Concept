@@ -153,8 +153,9 @@ test("state -> send window", () => {
   assert.deepEqual(sendWindowForState(" california "), { zones: ["America/Los_Angeles"], openHour: 9, closeHour: 20, known: true });
   assert.deepEqual(sendWindowForState("tx").zones, ["America/Chicago", "America/Denver"]);
   assert.deepEqual(sendWindowForState("Puerto Rico").zones, ["America/Puerto_Rico"]);
-  assert.deepEqual(sendWindowForState(null), { zones: ["America/New_York"], openHour: 10, closeHour: 20, known: false });
-  assert.deepEqual(sendWindowForState("Narnia"), { zones: ["America/New_York"], openHour: 10, closeHour: 20, known: false });
+  // No state: 12:00-20:00 Eastern, 9:00-17:00 Pacific
+  assert.deepEqual(sendWindowForState(null), { zones: ["America/New_York"], openHour: 12, closeHour: 20, known: false });
+  assert.deepEqual(sendWindowForState("Narnia"), { zones: ["America/New_York"], openHour: 12, closeHour: 20, known: false });
 });
 
 test("insideWindow and nextSendTime", () => {
@@ -170,8 +171,12 @@ test("insideWindow and nextSendTime", () => {
   // 6:03 PT -> 9:00 PT
   assert.equal(nextSendTime(new Date("2026-11-28T14:03:00Z"), ca)?.toISOString(), "2026-11-28T17:00:00.000Z");
   assert.equal(nextSendTime(new Date("2026-11-28T18:00:00Z"), ca), null);
-  // Unknown state: 10:00 ET
-  assert.equal(nextSendTime(new Date("2026-11-28T14:30:00Z"), sendWindowForState(""))?.toISOString(), "2026-11-28T15:00:00.000Z");
+  // Unknown state: noon ET (9:00 PT), never 7:00 on the Pacific coast
+  const unknown = sendWindowForState("");
+  assert.equal(nextSendTime(new Date("2026-11-28T15:00:00Z"), unknown)?.toISOString(), "2026-11-28T17:00:00.000Z"); // 10:00 ET -> 12:00
+  assert.equal(insideWindow(new Date("2026-11-28T17:00:00Z"), unknown), true);
+  assert.equal(insideWindow(new Date("2026-11-29T00:59:00Z"), unknown), true); // 19:59 ET, 16:59 PT
+  assert.equal(insideWindow(new Date("2026-11-29T01:00:00Z"), unknown), false);
   // Two zones (Texas): open once it's 9:00 in Mountain time, closed at 20:00 Central
   const tx = sendWindowForState("TX");
   assert.equal(nextSendTime(new Date("2026-11-28T15:00:00Z"), tx)?.toISOString(), "2026-11-28T16:00:00.000Z");
@@ -316,9 +321,10 @@ test("decideOrderText: older than 24 hours expires; quiet hours hold", () => {
   // 9:00 ET is too early for California: wait for 9:00 PT
   const early = decide({ now: new Date("2026-11-28T14:00:00Z"), row: row({ created_at: "2026-11-28T13:00:00Z" }), order: order({ ship_from_address: { state: "CA" } }) });
   assert.deepEqual(early, { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
-  // No state (drop-off orders): 10:00 ET
-  const noState = decide({ now: new Date("2026-11-28T14:30:00Z"), row: row({ created_at: "2026-11-28T14:00:00Z" }), order: order({ ship_from_address: {} }) });
-  assert.deepEqual(noState, { action: "hold", sendAfter: new Date("2026-11-28T15:00:00Z") });
+  // No state (drop-off orders): noon ET
+  const noState = decide({ now: new Date("2026-11-28T15:30:00Z"), row: row({ created_at: "2026-11-28T14:00:00Z" }), order: order({ ship_from_address: {} }) });
+  assert.deepEqual(noState, { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
+  assert.equal(decide({ order: order({ ship_from_address: null }) }).action, "send"); // NOW is 12:00 ET
 });
 
 test("the shipped text carries the return tracking link the order pages show", () => {
@@ -346,13 +352,14 @@ test("decideWaitlistText", () => {
   // 11:00 ET: waits for noon ET
   assert.deepEqual(w({ now: new Date("2026-11-28T16:00:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
 
-  // The signup confirmation: its own text, 10:00-20:00 Eastern
+  // The signup confirmation: its own text, 12:00-20:00 Eastern like every text without a state
   const c = (o: Partial<Parameters<typeof decideWaitlistText>[0]> = {}) => decideWaitlistText({
     row: row({ kind: "waitlist_confirm", order_id: null, body: null, created_at: "2026-11-28T03:00:00Z" }),
-    optedOut: false, hasConsent: true, duplicate: false, now: new Date("2026-11-28T15:00:00Z"), ...o,
+    optedOut: false, hasConsent: true, duplicate: false, now: NOW, ...o,
   });
   assert.deepEqual(c(), { action: "send", to: "+12015551234", text: SMS_WAITLIST_CONFIRM_TEXT });
-  assert.deepEqual(c({ now: new Date("2026-11-28T03:05:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T15:00:00Z") });
+  assert.deepEqual(c({ now: new Date("2026-11-28T03:05:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") });
+  assert.deepEqual(c({ now: new Date("2026-11-28T15:00:00Z") }), { action: "hold", sendAfter: new Date("2026-11-28T17:00:00Z") }); // 10:00 ET
   assert.deepEqual(c({ optedOut: true }), { action: "skip", reason: "opted_out" });
   assert.deepEqual(c({ duplicate: true }), { action: "skip", reason: "already_sent" });
   assert.deepEqual(c({ hasConsent: false }), { action: "skip", reason: "no_consent" });
@@ -397,8 +404,8 @@ class MemStore implements OutboxStore {
     return this.rows.filter((r) => r.order_id === orderId && r.id !== exceptId && ["queued", "sending", "sent", "delivered"].includes(r.status)).map((r) => r.kind);
   }
   async waitlistConsent(phone: string) { return this.waitlistPhones.has(phone); }
-  async sentRecently(phone: string, kind: string, body: string, exceptId: string) {
-    return this.rows.some((r) => r.id !== exceptId && r.to_phone === phone && r.kind === kind && r.body === body && ["sent", "delivered", "unknown", "sending"].includes(r.status));
+  async sentRecently(phone: string, kind: string, exceptId: string) {
+    return this.rows.some((r) => r.id !== exceptId && r.to_phone === phone && r.kind === kind && ["sent", "delivered", "unknown"].includes(r.status));
   }
   async update(id: string, patch: Record<string, unknown>) {
     const r = this.rows.find((x) => x.id === id)!;
@@ -560,6 +567,18 @@ test("runOutbox: queued waitlist texts go at noon ET after the checks", async ()
   assert.deepEqual(store.rows.map((r) => r.skip_reason ?? r.status), ["sent", "no_consent", "opted_out"]);
 });
 
+test("runOutbox: a queued waitlist text is skipped when another went to the phone, whatever its wording", async () => {
+  const store = new MemStore();
+  store.waitlistPhones.add("+12015551234");
+  store.add({ id: "sent-mike", kind: "waitlist_open", to_phone: "+12015551234", body: "Hi Mike! We're open.", status: "sent" });
+  store.add({ id: "q-sara", kind: "waitlist_open", to_phone: "+12015551234", body: "Hi Sara! We're open.", created_at: "2026-11-28T03:00:00Z" });
+  const t = fakeTelnyx();
+  const res = await runOutbox({ store, send: t.send, now: () => NOW });
+  assert.deepEqual(res, { sent: 0, held: 0, skipped: 1, failed: 0, expired: 0 });
+  assert.equal(store.rows[1].skip_reason, "already_sent");
+  assert.equal(t.calls.length, 0);
+});
+
 test("runOutbox: the waitlist signup confirmation, once per phone", async () => {
   const store = new MemStore();
   store.waitlistPhones.add("+12015551234");
@@ -597,8 +616,8 @@ class MemOneOff implements OneOffStore {
   optOuts: string[] = [];
   async optedOut(phone: string) { return this.opted.has(phone); }
   async hasConsent(phone: string) { return this.consent.has(phone); }
-  async sentRecently(phone: string, kind: string, body: string) {
-    return this.rows.some((r) => r.to_phone === phone && r.kind === kind && r.body === body && ["queued", "sending", "sent", "delivered", "unknown"].includes(String(r.status)));
+  async sentRecently(phone: string, kind: string) {
+    return this.rows.some((r) => r.to_phone === phone && r.kind === kind && ["queued", "sending", "sent", "delivered", "unknown"].includes(String(r.status)));
   }
   async insert(row: Record<string, unknown>) {
     if (this.notSetUp) return { error: "relation \"sms_messages\" does not exist", notSetUp: true };
@@ -667,6 +686,37 @@ test("runOneOff: waitlist texts outside texting hours wait for noon ET; duplicat
   store.consent.add("+12015551235");
   assert.deepEqual(await runOneOff({ to: "+12015551235", text: "We're open!", kind: "waitlist_open" }, { store, send: t.send, now: () => NOW }), { ok: true, error: null });
   assert.equal(t.calls.length, 1);
+});
+
+test("runOneOff: one waitlist text per phone per 24 hours, whatever the first name in it", async () => {
+  const store = new MemOneOff();
+  store.consent.add("+12015551234");
+  const t = fakeTelnyx();
+  // The same phone on two parts of one blast, under two names
+  assert.deepEqual(await runOneOff({ to: "+12015551234", text: "Hi Mike! We're open. Reply STOP to opt out.", kind: "waitlist_open" }, { store, send: t.send, now: () => NOW }), { ok: true, error: null });
+  const second = await runOneOff({ to: "(201) 555-1234", text: "Hi Sara! We're open. Reply STOP to opt out.", kind: "waitlist_open" }, { store, send: t.send, now: () => NOW });
+  assert.equal(second.ok, false);
+  assert.equal(store.rows[1].skip_reason, "already_sent");
+  assert.equal(t.calls.length, 1);
+  // Queued at night under one name, the other name is skipped too
+  const night = new Date("2026-11-28T03:00:00Z");
+  const q = new MemOneOff();
+  q.consent.add("+12015551235");
+  assert.equal((await runOneOff({ to: "+12015551235", text: "Hi Mike! Open.", kind: "waitlist_open" }, { store: q, send: t.send, now: () => night })).queued, true);
+  assert.equal((await runOneOff({ to: "+12015551235", text: "Hi Sara! Open.", kind: "waitlist_open" }, { store: q, send: t.send, now: () => night })).ok, false);
+  assert.equal(q.rows[1].skip_reason, "already_sent");
+  // Replies are never held back by this
+  q.rows.push({ id: "x", kind: "reply", to_phone: "+12015551235", status: "sent" });
+  assert.deepEqual(await runOneOff({ to: "+12015551235", text: "Thanks!", kind: "reply" }, { store: q, send: t.send, now: () => NOW }), { ok: true, error: null });
+});
+
+test("runOneOff: a duplicate check that fails sends nothing", async () => {
+  const store = new MemOneOff();
+  store.consent.add("+12015551234");
+  store.sentRecently = async () => { throw new Error("recent texts: timeout"); };
+  const t = fakeTelnyx();
+  await assert.rejects(runOneOff({ to: "+12015551234", text: "Open!", kind: "waitlist_open" }, { store, send: t.send, now: () => NOW }), /timeout/);
+  assert.equal(t.calls.length, 0);
 });
 
 test("runOneOff: busy once is tried again; Telnyx STOP refusal records the opt-out; unknown isn't ok", async () => {
