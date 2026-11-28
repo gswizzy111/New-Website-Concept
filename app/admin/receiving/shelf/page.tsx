@@ -9,6 +9,7 @@ import { MIGRATION_NOTICE } from "../_components/schema";
 import { DoneBar, dueInfo, DUE_TEXT, endOfWeek, shortDay, StepSummary, TierBadge, type DueInfo } from "../bags/_components/bag-bits";
 import { ShelfSignButton } from "./_components/print-buttons";
 import { scanHref, shelfSlotCode, shelfSlotName } from "./_lib/places";
+import { cardOutPhrase, isBackInBag } from "@/lib/intake/tracking/bag-home";
 import { loadShelf, type PlaceRef, type ShelfBag, type ShelfCard } from "./load-shelf";
 
 /**
@@ -93,6 +94,9 @@ function placeChip(c: ShelfCard, slot: PlaceRef | null, tracking: boolean, bagOn
       ? { text: "On shelf", cls: "bg-green-50 text-green-800 border-green-200" }
       : { text: `On shelf ${p.name}`, cls: "bg-amber-50 text-amber-900 border-amber-300" };
   }
+  // Done but recorded out of its bag (ticked done where the holder isn't cleared, e.g. the old site):
+  // Done first, never just "CLAMP 07"; Done on it (Scan page, scan landing) puts it back
+  if (c.done && !isBackInBag(p)) return { text: `Done · ${cardOutPhrase(p)}`, cls: "bg-amber-50 text-amber-900 border-amber-300" };
   if (p.kind === "station") return { text: p.name, cls: "bg-purple-50 text-purple-900 border-purple-200" };
   if (p.kind === "done") return { text: p.name, cls: "bg-green-50 text-green-800 border-green-200" };
   return { text: p.name, cls: "bg-sky-50 text-sky-900 border-sky-200" };

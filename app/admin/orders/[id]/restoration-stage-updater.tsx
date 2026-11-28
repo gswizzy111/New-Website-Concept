@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { CardCompletionToggle } from "./card-completion-toggle";
 
 import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
+import { DONE_NO_STEP_TEXT } from "@/lib/intake/stage-plan";
 
 export { STAGES };
 
@@ -15,6 +16,14 @@ interface Card {
   round: number;
 }
 
+/**
+ * The order page's Restoration Stages: each card's 8 steps as buttons, its
+ * Done toggle and "Start Round N". `stageByCard` is currentStepsOf()
+ * (lib/intake/stage-plan.ts): a done card is at no step, so it shows as
+ * Done with no step highlighted and no step buttons (owner, Nov 28 2026:
+ * "When a card is marked as done, mark it as done and remove it from any of
+ * the steps"); un-marking Done brings its last step back.
+ */
 export function RestorationStageUpdater({
   orderId,
   cards,
@@ -42,6 +51,8 @@ export function RestorationStageUpdater({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error ?? "Couldn't save the stage. Try again.");
+        // Done meanwhile (409): show it as done
+        if (res.status === 409) router.refresh();
         return;
       }
       router.refresh();
@@ -75,9 +86,11 @@ export function RestorationStageUpdater({
 
       <div className="flex flex-col divide-y divide-border">
         {cards.map((card) => {
-          const currentStage = stageByCard[card.id] ?? null;
+          // Done: at no step (stageByCard has none for it either)
+          const done = card.completed;
+          const currentStage = done ? null : stageByCard[card.id] ?? null;
           const currentIdx = (STAGES as readonly string[]).indexOf(currentStage ?? "");
-          const canStartNextRound = card.completed || currentStage === STAGES[STAGES.length - 1];
+          const canStartNextRound = done || currentStage === STAGES[STAGES.length - 1];
 
           return (
             <div key={card.id} className="py-4 first:pt-0 last:pb-0">
@@ -87,7 +100,9 @@ export function RestorationStageUpdater({
                   {card.round > 1 && (
                     <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-600 text-white">Round {card.round}</span>
                   )}
-                  {currentStage ? (
+                  {done ? (
+                    <span className="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Done</span>
+                  ) : currentStage ? (
                     <span className="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">
                       {currentStage}
                     </span>
@@ -109,37 +124,41 @@ export function RestorationStageUpdater({
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                {STAGES.map((stage, i) => {
-                  const isDone = currentIdx > i;
-                  const isCurrent = stage === currentStage;
-                  const key = `${card.id}:${stage}`;
+              {done ? (
+                <p className="text-xs text-muted-foreground">{DONE_NO_STEP_TEXT}</p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {STAGES.map((stage, i) => {
+                    const isDone = currentIdx > i;
+                    const isCurrent = stage === currentStage;
+                    const key = `${card.id}:${stage}`;
 
-                  return (
-                    <button
-                      key={stage}
-                      onClick={() => setStage(card.id, stage)}
-                      disabled={loading !== null}
-                      title={adminStageLabel(stage)}
-                      aria-pressed={isCurrent}
-                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors disabled:opacity-60 ${
-                        isCurrent
-                          ? "bg-purple-600 text-white border-purple-600"
-                          : isDone
-                          ? "bg-purple-50 text-purple-400 border-purple-100 line-through"
-                          : "border-border text-muted-foreground hover:border-purple-400 hover:text-purple-700"
-                      }`}
-                    >
-                      <span className={`w-4 h-4 rounded-full flex-shrink-0 flex items-center justify-center text-[10px] font-bold ${
-                        isCurrent ? "bg-white text-purple-600" : isDone ? "bg-purple-300 text-white" : "bg-muted text-muted-foreground"
-                      }`}>
-                        {isDone ? "✓" : i + 1}
-                      </span>
-                      {loading === key ? "…" : adminStageLabel(stage)}
-                    </button>
-                  );
-                })}
-              </div>
+                    return (
+                      <button
+                        key={stage}
+                        onClick={() => setStage(card.id, stage)}
+                        disabled={loading !== null}
+                        title={adminStageLabel(stage)}
+                        aria-pressed={isCurrent}
+                        className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors disabled:opacity-60 ${
+                          isCurrent
+                            ? "bg-purple-600 text-white border-purple-600"
+                            : isDone
+                            ? "bg-purple-50 text-purple-400 border-purple-100 line-through"
+                            : "border-border text-muted-foreground hover:border-purple-400 hover:text-purple-700"
+                        }`}
+                      >
+                        <span className={`w-4 h-4 rounded-full flex-shrink-0 flex items-center justify-center text-[10px] font-bold ${
+                          isCurrent ? "bg-white text-purple-600" : isDone ? "bg-purple-300 text-white" : "bg-muted text-muted-foreground"
+                        }`}>
+                          {isDone ? "✓" : i + 1}
+                        </span>
+                        {loading === key ? "…" : adminStageLabel(stage)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}

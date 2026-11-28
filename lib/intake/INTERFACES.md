@@ -171,9 +171,28 @@ shows progress). A new round starts from nothing. Done never sends a step
 email; but the order's last card done completes the order, and that sends
 the customer's usual completed email (`order-autocomplete.ts`, below).
 
+- **Done is at no step** (owner, Nov 28 2026: "when I mark a card as done it
+  ends up sitting in the in clamps but its done. When a card is marked as
+  done, mark it as done and remove it from any of the steps"):
+  `currentStepOf(card, events)` (card = { id, completed, current_round? };
+  events newest first) is a card's step as EVERY view shows it: null for a
+  done card whatever its newest stage event says, else its newest stage event
+  of its round (`currentStages()`). `currentStepsOf(cards, events)`: card id
+  -> step, done cards left out (the order page's Restoration Stages and the
+  support order page read it; before, the order page read `currentStages()`
+  and showed a done card's last step, e.g. Clamp Work, highlighted).
+  `cardStageState` uses it (so the card, bag, photos, receiving, scan landing,
+  Scan page, Desk, Bags board and Shelf views all agree). Stage events are
+  never deleted: un-doing a card shows its last step again. A done card gets
+  no step (`setCardStage` 409 `DONE_NO_STEP_TEXT`, `planAdvance` skips it as
+  `done`) and goes in no holder or desk (`planCards`, `doneCardPlaceText`);
+  only "Start Round N" (`POST /api/admin/cards/[id]/round`) or un-marking
+  Done puts it back to work. Tests: `tests/intake/done-clears-step.test.ts`;
+  e2e `done-clears-step`.
 - `NOT_STARTED_LABEL`, `DONE_LABEL`, `stageIndex(stage)`, `nextStepAfter(stage | null): NextStep`.
+- `currentStepOf`, `currentStepsOf`, `DONE_NO_STEP_TEXT` ("This card is done, so it isn't at any step. Un-mark Done (or start the next round) to put it at a step again."), `doneCardPlaceText(label)` ("CD-2549-03 is done: it goes back in its bag, not in a holder or on a desk. To work on it again, un-mark Done on its order page or start the next round.").
 - `furthestStageIndex(cardId, round, events): number` (-1 none), `stepEmailsCustomer(target, furthest): boolean`.
-- `cardStageState(card, events): CardStageState`: `card` = { id, completed, completed_at?, current_round?, received_at?, received_by? }; `events` = the order's order_events NEWEST FIRST (stage_update and round_started rows are used). Current stage uses the existing `currentStages()`.
+- `cardStageState(card, events): CardStageState`: `card` = { id, completed, completed_at?, current_round?, received_at?, received_by? }; `events` = the order's order_events NEWEST FIRST (stage_update and round_started rows are used). Current stage is `currentStepOf()` (null when done).
 - `planAdvance({ cards: AdvanceCard[], cardIds, fromStage?, fromStages?, toStage? }): { ok, plan: AdvancePlan } | refusal`; `AdvanceCard` = { id, current, completed, refunded, awaiting, round, furthest? }; `AdvancePlan.moves` = { cardId, stage, round, email }[]; `SkipReason` = `different_stage | already_there | done | refunded | awaiting_arrival | not_on_order`. Guard: a card moves only while its step is still `fromStages[id]` (else `fromStage`; one of them is required); a card at the target already is `already_there` (checked first, so a repeat is a no-op).
 - `isBagComplete(cards)`, `bagCompletionPatch(bag, cards, now, orderStatus?)`, `stageGroups(cards)`.
 - `keepsHistoricalCompletion(bag, orderStatus)`: a `migration` bag of a finished order (completed / shipped_back / delivered) stays complete even though its old cards were never ticked done (finished historical orders are never reopened). `refreshBagCompletion`, the loaders' healing and `bagView().complete` all follow it.
@@ -183,7 +202,7 @@ the customer's usual completed email (`order-autocomplete.ts`, below).
   - ok: `{ target, moved: { cardId, stage, round, email }[], completed: cardId[], skipped: { cardId, reason, current }[], emailed, bagsCompleted: bagId[], orderCompletion?, bagPlaces? }` (done cards go back in their bag, out of any holder: `returnCardsToBags`; `bagPlaces` says where each bag is). One customer email per call listing the moved cards with `email` (none for going back, re-entering or "done"). Show `skipped` to staff.
   - Reads the order's cards and stage events in pages (`fetchAll`, events newest first by `created_at`, then `id`), so a big order's furthest step and the `fromStages` guard see every event.
 - `POST /api/admin/intake/stages` `{ orderId, cardIds, toStage?: <stage> | "done", fromStage?, fromStages?: { [cardId]: stage | null } }` -> `{ moved, completed, newStep (cardIds in the email), skipped, target, emailed, bagsCompleted, orderCompletion?, bagPlaces? }`; the old `{ orderId, cardIds, fromStage }` still advances one step.
-- `setCardStage(admin, { orderId, cardId, stage, by }): { ok: true, changed, email, emailed } | refusal`: one card to one of the 8 steps (the order page's Restoration Stages buttons, `POST /api/admin/orders/[id]/stage`), same email rule: customer visible and emailed only past the furthest step this round; going back or re-entering is staff only; a card already at that step writes nothing (`changed: false`). Done cards can still be given a step, as before. 400 unknown stage, 404 card not on the order.
+- `setCardStage(admin, { orderId, cardId, stage, by }): { ok: true, changed, email, emailed } | refusal`: one card to one of the 8 steps (the order page's Restoration Stages buttons, `POST /api/admin/orders/[id]/stage`), same email rule: customer visible and emailed only past the furthest step this round; going back or re-entering is staff only; a card already at that step writes nothing (`changed: false`). A done card gets no step: 409 `DONE_NO_STEP_TEXT`, nothing written, no email (the order page shows a done card's row as Done with that line instead of the 8 buttons; "Start Round N" stays). 400 unknown stage, 404 card not on the order.
 
 ## step-picker.ts (pure)
 
@@ -263,7 +282,7 @@ and the order page's Done toggle (`toggleCardCompletion` in
 | route | body | response |
 |---|---|---|
 | `POST /api/admin/orders/[id]/status` | `{ status, tracking_number? }` | `{ ok: true, emailFailed?, notesEmailed? }`; 400 `Invalid status`, 404, 500 |
-| `POST /api/admin/orders/[id]/stage` | `{ stage, card_id }` | `{ ok, emailed }` (`setCardStage`: emails only a step past the furthest this round; for bulk use `advanceCards`) |
+| `POST /api/admin/orders/[id]/stage` | `{ stage, card_id }` | `{ ok, emailed }` (`setCardStage`: emails only a step past the furthest this round; for bulk use `advanceCards`); 409 `{ error: DONE_NO_STEP_TEXT }` for a done card |
 | `POST /api/admin/cards/[id]/complete` | none | `{ completed, orderCompletion?, bagPlaces?, unbinned? }` (toggles; refreshes the bag; a card marked done goes back in its bag like every Done (`bagPlaces`, "Put it back in REYES's bag: …"); the last card done completes the order, above; un-doing a card of a bag in the Ready to ship bin files the bag back in the Open bags box (`unbinned`); 500 "Marked done, but not put back in the bag: …" when the move or its history row can't be saved) |
 | `POST /api/admin/cards/[id]/round` | none | `{ ok, round }` (now also reopens the bag) |
 | `PATCH /api/admin/cards/[id]/tier` | `{ tier, confirmMove? }` | set a card's tier (use for `needsTier`); a card in a bag of another tier answers 409 `{ moveNeeded: true, plan, error }` until `confirmMove: true` moves it into the order's bag for the new tier (below, "Changing a tier after receiving") |
@@ -379,8 +398,8 @@ in that slot and at its step (the plain flow, below). Bags wait
 on due-date shelf slots until a card comes out, then in the Open bags box
 (`LOC-OPEN-BAGS`); a finished bag goes in the Ready to ship bin (`LOC-SHIP`).
 A done card goes back in its bag (no place). `LOC-DONE` stays a place for
-anyone still scanning cards to it, but Done never uses it (see "Finished
-cards and bags" below).
+anyone still scanning cards to it, but no card ends up there: assign / move
+to it is a Done (see "Finished cards and bags" below).
 
 **Codes** (`codes.ts`: `codeKind()` → `"location"`, checked first;
 `isLocationCode`, `scanPathForLocation`): `LOC-` + an upper-case slug, at most
@@ -491,7 +510,11 @@ page (its list has "Open desk page").
 **Rules** (`tracking/move-plan.ts`, pure): a card is in one place at a time
 (putting it somewhere else frees the old slot); in a slot its step becomes the
 slot's stage, **later or earlier** (steps in any order: a Clamp Work card put in
-a heat press is at Heat Press; a done card stays done); at most one customer
+a heat press is at Heat Press); **a done card goes in no holder, desk or other
+card place** (owner, Nov 28 2026: assign / move answer 200 with that card's
+result `ok: false`, `doneCardPlaceText`, nothing written for it; before, it went
+in and stayed done, "It's done, so the step wasn't changed."; its bag's places,
+a shelf, the Open bags box or Shipping, still take it); at most one customer
 email per order per request (`tracking/stage-email.ts`, same email as
 `advanceCards`), listing only the cards at a step past the furthest they
 reached this round (`stepEmailsCustomer`, `PlannedMove.email`; the other step
@@ -499,8 +522,11 @@ events are staff only); refunded and not-received cards are refused; repeating a
 request changes nothing. Done marks the card done (as the Done toggle), frees
 its slot, puts it back in its bag (location null) and refreshes bag
 completion; no step email (the order's last card done completes the order,
-with its completed email: `orderCompletions`). A card that comes out of its
-bag files the bag in the Open bags box (below).
+with its completed email: `orderCompletions`). Assign / move to the Done place
+(kind 'done', `LOC-DONE`) is that same Done (`planAndRun` and `planCards` turn
+it into `done`: no place, a 'done' move row; before, the card stayed on the
+Done shelf). A card that comes out of its bag files the bag in the Open bags
+box (below).
 
 **Schema** (`supabase/migrations/20261124_card_tracking.sql`, additive and
 rerunnable; apply before deploying the code):
@@ -629,8 +655,10 @@ scan on the spot along with the photo"):
     CD-2549-05 · Charizard", "CD-2549-03 didn't move.", no "Add anyway", the
     card stays picked. A card picked in a switched-off holder or desk says
     "This holder is switched off: use Take out or Done, or switch it on in
-    Places.". Refunded and not-arrived cards and switched-off spots (as
-    where it goes) are refused before asking (the server's words).
+    Places.". Refunded, not-arrived and done cards (`doneRefusal`, the
+    server's `doneCardPlaceText`) and switched-off spots (as where it goes)
+    are refused before asking (the server's words); DONE twice still puts a
+    done card that is out back in its bag.
   - **DONE twice** (the `LOC-DONE` sign): "Scan DONE again to mark CD-2549-03
     done", then `POST done` with `fromCode` when the card is in a holder or
     on a desk, `fromBag` when it is in its bag (a card someone moved
@@ -780,7 +808,12 @@ with A-Z dividers by the customer's last name.
   place or at a bag's place (a due-date shelf, the Open bags box, the Ready to
   ship bin). One in a holder, on a desk or on the old Done shelf (LOC-DONE, a
   loose pile) is still out: its bag isn't `finished`, the scan landing shows
-  it "Done · in CLAMP 07" with a Done that puts it back, and no bin step.
+  it "Done · in CLAMP 07" with a Done that puts it back, the Shelf page
+  "Done · in CLAMP 07" (amber), and no bin step. Every Done in this app
+  clears the place, and a done card can't be put in a holder (Nov 28), so
+  this is only a card ticked done where the place isn't cleared: the old
+  site's toggle, or the database's ship trigger (`complete_cards_on_ship`,
+  status Shipped Back / Delivered; the ship check flags such a card first).
 - **Open bags box** (`LOC-OPEN-BAGS` "OPEN BAGS", kind 'other', made on first
   use by `ensureOpenBags`, switched back on if off): every assign / move
   (`settleBags` after `writePlan`) files in it the bag of any card that comes

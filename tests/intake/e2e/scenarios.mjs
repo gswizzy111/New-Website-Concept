@@ -462,6 +462,10 @@ export const UI = {
   readySection: (page) => page.getByRole("region", { name: /^ready to ship\b/i }),
   readyRow: (page, bagCode) => UI.readySection(page).locator("li").filter({ has: page.getByRole("link", { name: `Open bag ${bagCode}`, exact: true }) }),
   notInBin: /\bnot in the bin yet\b/i,
+  // A done card is at no step and in no holder (owner, Nov 28 2026; lib/intake/stage-plan.ts DONE_NO_STEP_TEXT,
+  // doneCardPlaceText): the order page's line / the stage route's 409, and the assign / move refusal
+  doneNoStep: /this card is done, so it isn['’]t at any step/i,
+  doneNoHolder: (code) => new RegExp(`^${esc(code)} is done: it goes back in its bag, not in a holder or on a desk\\.`, "i"),
 };
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -5720,11 +5724,15 @@ const DONE_SCENARIOS = {
   async "done-card-out"({ page, ctx, s, mockUrl }) {
     const OUT = "CD-2549-08";
     let t = null;
-    await s.step(`setup: as bag-open-qr; CLAMP 01..07; ${BO_PLAT.join(", ")} all done (POST done); then ${OUT} (done) put in CLAMP 07 again`, async () => {
+    await s.step(`setup: as bag-open-qr; CLAMP 01..07; ${BO_PLAT.join(", ")} all done (POST done); then ${OUT} (done) recorded in CLAMP 07 again`, async () => {
       t = await bagOpenSetup(ctx, mockUrl);
       await bulkSlots(ctx, "clamp", 7);
       await trackOk(ctx, ROUTES.trackDone, { cardIds: BO_PLAT.map((c) => cardIdOf(t, c)) });
-      await assignOk(ctx, "LOC-CLAMP-07", [cardIdOf(t, OUT)]);
+      // A done card goes in no holder (owner, Nov 28 2026: the assign is refused); one ticked done where its
+      // holder isn't cleared (the old site) is recorded there all the same: written straight in the mock
+      const refused = await assignOk(ctx, "LOC-CLAMP-07", [cardIdOf(t, OUT)]);
+      eq([refused.changed, resultOf(refused, cardIdOf(t, OUT))?.ok], [0, false], `${OUT} (done) into CLAMP 07 refused`);
+      await mockUpdate(mockUrl, "cards", { location_id: placeOf(await tables(), "LOC-CLAMP-07").id, located_at: new Date().toISOString() }, "id", cardIdOf(t, OUT));
       t = await tables();
       eq([cardByCode(t, OUT).completed, cardsIn(t, "LOC-CLAMP-07")], [true, [OUT]], `${OUT} done, in CLAMP 07`);
     }, { critical: true, shot: false });
@@ -6324,6 +6332,84 @@ const DONE_SCENARIOS = {
       assert(/\bcompleted\b/i.test(await page.locator("main").first().innerText()), 'the order page doesn\'t say "Completed"');
       return out;
     }, { shot: false });
+  },
+
+  // Owner, Nov 28 2026: "when I mark a card as done it ends up sitting in the in clamps but its done. When a card is
+  // marked as done, mark it as done and remove it from any of the steps". A card in CLAMP 07 at Clamp Work marked
+  // done on the order page: out of the clamp, shown Done in Restoration Stages (no step highlighted, no step
+  // buttons, Start Round 2 kept); no step and no holder for it (409 / refused); un-done, Clamp Work shows again.
+  async "done-clears-step"({ page, ctx, s, mockUrl }) {
+    const CODE = DONE_CODES[0];
+    const NAME = DONE_CARD_NAMES[0];
+    let t = null, id = null;
+    const section = () => page.locator("div").filter({ has: page.getByRole("heading", { name: /^restoration stages$/i }) }).last();
+    // One card's row (RestorationStageUpdater: its name, badge, toggle and the step buttons under them)
+    const row = () => section().locator("div.py-4").filter({ has: page.getByText(NAME, { exact: true }) }).first();
+    const pressed = async () => (await row().locator('button[aria-pressed="true"]').allInnerTexts()).map(flat);
+    const stepButtons = () => row().getByRole("button", { name: /^([\d✓]\s*)?(ready for slab crack|humidor|humidity press|drying|heat press|clamp work|book with weights|final dry)$/i });
+    await s.step(`setup: ${DN} received, in progress; CLAMP 01..07; ${CODE} put in CLAMP 07 (step: Clamp Work)`, async () => {
+      t = await doneOrderSetup(ctx, mockUrl, { status: "in_progress" });
+      id = cardIdOf(t, CODE);
+      await bulkSlots(ctx, "clamp", 7);
+      await assignOk(ctx, "LOC-CLAMP-07", [id]);
+      t = await tables();
+      eq(cardsIn(t, "LOC-CLAMP-07"), [CODE], "cards in CLAMP 07");
+    }, { critical: true, shot: false });
+    await s.step(`the order page's Restoration Stages: "${NAME}" at Clamp Work (pressed)`, async () => {
+      await goto(page, ROUTES.order(DONE_ORDER));
+      await row().waitFor({ timeout: 60_000 });
+      const on = await pressed();
+      assert(on.length === 1 && /clamp work/i.test(on[0]), `pressed: ${JSON.stringify(on)}`);
+      return on[0];
+    });
+    await s.step(`its "Mark Done" (POST cards/<id>/complete): done, out of CLAMP 07 (one 'done' row); the row says Done, no step pressed, no step buttons, "Start Round 2" kept`, async () => {
+      const before = await dump();
+      const res = await clickForApi(page, row().getByRole("button", { name: /^mark done$/i }).first(), `/api/admin/cards/${id}/complete`);
+      assert(res.status() < 300, `complete answered ${res.status()}: ${await res.text()}`);
+      eq((await res.json().catch(() => null))?.completed, true, "completed");
+      const problems = doneInBagProblems(before, await dump(), CODE, "LOC-CLAMP-07");
+      const shown = await until(async () => (await row().getByText(UI.doneNoStep).count()) > 0, 30_000, 300);
+      if (!shown) problems.push(`no "${UI.doneNoStep.source}" line (the row: "${flat(await row().innerText().catch(() => "")).slice(0, 200)}")`);
+      const on = await pressed();
+      if (on.length) problems.push(`still pressed: ${JSON.stringify(on)}`);
+      const steps = await stepButtons().count();
+      if (steps) problems.push(`${steps} step buttons for a done card`);
+      if (!(await row().locator("span", { hasText: /^Done$/ }).count())) problems.push('no "Done" badge');
+      if (!(await row().getByRole("button", { name: /^start round 2$/i }).count())) problems.push('no "Start Round 2"');
+      assert(!problems.length, problems.join(" | "));
+      return flat(await row().innerText()).slice(0, 200);
+    });
+    await s.step(`no step for a done card: POST orders/<id>/stage answers 409 "This card is done, …", no stage event, no email`, async () => {
+      const before = await dump();
+      const r = await api(ctx, "POST", ROUTES.oldStageApi(DONE_ORDER), { stage: "Final Dry", card_id: id });
+      eq(r.status, 409, `HTTP (${JSON.stringify(r.body).slice(0, 160)})`);
+      assert(UI.doneNoStep.test(r.body?.error ?? ""), `error: ${r.body?.error}`);
+      const after = await dump();
+      eq(newRows(before, after, "order_events").filter((e) => e.event_type === "stage_update").length, 0, "new stage events");
+      eq(mailsTo(after.emails.slice(before.emails.length), DONE_CUSTOMER.email).length, 0, "customer emails");
+      return r.body.error;
+    }, { shot: false });
+    await s.step(`no holder for a done card: assign to CLAMP 07 is refused ("${CODE} is done: it goes back in its bag, …"); CLAMP 07 stays empty`, async () => {
+      const r = await trackOk(ctx, ROUTES.trackAssign, { locationCode: "LOC-CLAMP-07", cardIds: [id] });
+      const mine = resultOf(r, id);
+      eq([r.changed, mine?.ok], [0, false], "changed, result ok");
+      assert(UI.doneNoHolder(CODE).test(mine?.message ?? ""), `message: ${mine?.message}`);
+      const t1 = await tables();
+      eq([cardByCode(t1, CODE).location_id ?? null, cardsIn(t1, "LOC-CLAMP-07")], [null, []], "place, CLAMP 07");
+      const slot = await api(ctx, "GET", ROUTES.trackResolve("LOC-CLAMP-07"));
+      eq([slot.status, (slot.body?.location?.cards ?? []).length], [200, 0], "CLAMP 07's cards (resolve)");
+      return mine.message;
+    }, { shot: false });
+    await s.step(`un-done (the toggle again): Clamp Work is pressed again, the step buttons are back; the card stays in its bag`, async () => {
+      await goto(page, ROUTES.order(DONE_ORDER));
+      const res = await clickForApi(page, row().getByRole("button", { name: /^done$/i }).first(), `/api/admin/cards/${id}/complete`);
+      eq((await res.json().catch(() => null))?.completed, false, "completed");
+      const back = await until(async () => { const on = await pressed(); return on.length === 1 && /clamp work/i.test(on[0]) ? on[0] : null; }, 30_000, 300);
+      assert(back, `pressed after un-doing: ${JSON.stringify(await pressed())}`);
+      eq(await stepButtons().count(), 8, "step buttons");
+      eq(cardByCode(await tables(), CODE).location_id ?? null, null, "place");
+      return back;
+    });
   },
 
   // Two Done requests at once: still ONE Completed email (the conditional status change)

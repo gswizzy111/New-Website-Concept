@@ -1,5 +1,6 @@
 import { isDay, nyToday } from "@/lib/intake/business-days";
 import { filingLetter } from "@/lib/intake/filing-letter";
+import { doneCardPlaceText } from "@/lib/intake/stage-plan";
 import { bagPlaceText, isBackInBag, putBackSentence } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import type { CapacityConflict, LocationRef, TrackActionResponse, TrackCardSummary } from "@/lib/intake/tracking/types";
@@ -150,6 +151,10 @@ export function refundedRefusal(card: Card): string {
 }
 export function notReceivedRefusal(card: Card): string {
   return `${cardLabel(card)} hasn't been received yet. Receive it first.`;
+}
+/** A done card can't go in a holder or on a desk: it goes back in its bag (the server's own words). */
+export function doneRefusal(card: Card): string {
+  return doneCardPlaceText(cardLabel(card));
 }
 /** A switched-off spot (the server's own words). */
 export function switchedOffText(spotName: string): string {
