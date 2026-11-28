@@ -1,0 +1,200 @@
+# Text messages (Telnyx)
+
+The site texts customers through Telnyx's Messaging API on a 10DLC number:
+
+1. **Order updates**, for customers who ticked the text box at checkout (or
+   told the shop yes at a manual order): cards received, cards finished,
+   shipped back (with the tracking link). About 3 texts per order.
+2. **The restoration waitlist "we're open" text**, only to people who ticked
+   the text box when they joined the waitlist.
+3. **STOP / START / HELP**, delivery status, and customer replies (saved,
+   emailed to the shop, shown on Admin > Texts).
+
+Everything is off until Telnyx is set up and the migration is applied. Until
+then checkout, waitlist signup and the order pages work exactly as before;
+the waitlist notifier keeps using Textbelt (`TEXTBELT_API_KEY`). Preview mode
+never sends and never writes.
+
+## Code
+
+| Where | What |
+|---|---|
+| `lib/sms/consent-text.ts` | The opt-in wording (`SMS_ORDER_CONSENT_TEXT`, `SMS_WAITLIST_CONSENT_TEXT`, `SMS_MANUAL_CONSENT_TEXT`) and `SMS_CONSENT_VERSION`. Carriers vet this wording: changing it is a new version (and maybe a campaign update in Telnyx). |
+| `lib/sms/phone.ts` | `toE164()` (US and Canada only), `formatPhone()`, `maskPhone()` for logs. |
+| `lib/sms/config.ts` | `smsConfigured()` (key + from number, not preview), `smsSetupStatus()` (which settings are present, never their values). |
+| `lib/sms/templates.ts` | The exact texts (`orderSmsText()`, `SMS_HELP_TEXT`, `SMS_STOP_TEXT`), `withStopLine()`, `gsm()`, `smsSegments()`. GSM-7 characters only. |
+| `lib/sms/telnyx.ts` | `sendSms()`: one POST to `https://api.telnyx.com/v2/messages`. Never throws, never logs the key. |
+| `lib/sms/quiet-hours.ts` | State -> time zone(s) and the 9:00-20:00 window. |
+| `lib/sms/consents.ts` | `recordSmsConsent()`: called after the order / waitlist row exists; never throws or blocks. |
+| `lib/sms/opt-outs.ts` | `isOptedOut()`, `recordOptEvent()`, `parseKeyword()`. |
+| `lib/sms/outbox.ts` | `processSmsOutbox()` (the send job) and `sendOneOffSms()` (replies, waitlist, the admin test text). Pure decision functions (`decideOrderText`, `decideWaitlistText`, `outcomeForSend`) with the database behind small store interfaces. |
+| `lib/sms/messages.ts` | `markDelivery()` (webhook), `smsForOrder()` (order page panel), `recentSms()` (Admin > Texts). `setUp` there means the migration is applied. |
+| `lib/sms/webhook.ts`, `lib/sms/inbound.ts`, `app/api/webhooks/telnyx/route.ts` | The Telnyx webhook: signature check, inbound texts, keywords, delivery status. |
+| `app/api/cron/sms-send/route.ts`, `netlify/functions/cron-sms-send.mjs` | The send job, every 5 minutes, with `CRON_SECRET`. |
+| `supabase/migrations/20261128_sms_texts.sql` | Tables, triggers, functions. |
+| Tests | `node scripts/test-intake.mjs sms` (`tests/intake/sms-*.test.ts`). |
+
+## How a text goes out
+
+### Order texts
+
+1. At checkout the customer ticks the (unchecked) box. After the order row
+   exists, the checkout route calls `recordSmsConsent()`: one `sms_consents`
+   row with the phone (E.164), the exact wording shown and its version.
+2. When the order's status changes (`orders` trigger `orders_queue_sms`, any
+   path: status buttons, receiving, return labels, the old site):
+   - into `received` -> a `received` text,
+   - into `completed` -> a `completed` text,
+   - into `shipped_back` -> a `shipped` text (queued 2 minutes later, so a
+     tracking number saved just after the status is in it),
+
+   is queued in `sms_messages` with the latest consent's phone, but only
+   when the order has a consent and isn't refunded. There is at most one of
+   each per order, ever (unique index), so a status that goes back and forth
+   never texts twice. Admin manual / drop-off orders are created already at
+   `received`, with the consent saved just after: the `sms_consents` insert
+   trigger (`sms_consents_queue_received`) queues their `received` text when
+   the order is exactly `received` at that moment. The triggers only warn on
+   any error: an order update or a consent insert never fails because of
+   texts.
+3. Every 5 minutes the send job claims due texts (`claim_sms_messages`, FOR
+   UPDATE SKIP LOCKED, so two runs never take the same one) and, for each,
+   checks at that moment:
+   - the order still exists, isn't cancelled or refunded, and its status
+     still fits the text (a `received` text goes while the order is received
+     or in progress; once it's further along the text is out of date:
+     `superseded`; if it went back: `status_changed`),
+   - the order has a consent, the phone is a US/Canada number and hasn't
+     opted out,
+   - no later text for the order is waiting or sent (`superseded`),
+   - it's under 24 hours old (else `expired`, so adding keys late never
+     sends stale texts),
+   - it's 9:00-20:00 in the customer's time zone (else it goes back in the
+     queue until the next opening: "held").
+4. Telnyx's answer:
+   - taken -> `sent` (the delivery webhook later sets `delivered` or `failed`),
+   - a clear refusal (4xx) -> `failed` with Telnyx's words; "Blocked (STOP)"
+     (40300) also records an opt-out (source `carrier`),
+   - busy (429, 40318 queue full) -> back in the queue for 2 minutes,
+   - an account problem (bad key, spend limit, number not on the profile,
+     messaging disabled ...) -> back in the queue for 30 minutes, so the
+     texts go once it's fixed (or expire after 24 hours),
+   - no answer, a 5xx or a timeout -> `unknown`, **never retried** (it may
+     have gone out). A text cut off mid-send (`sending` for over 10 minutes)
+     becomes `unknown` too.
+
+   The `sms_messages` id is sent as Telnyx's `Idempotency-Key`.
+
+### Waitlist texts
+
+Admin > Store Settings > waitlist notifier. With Telnyx set up, texts go only
+to people with a waitlist consent who haven't opted out, each ending with
+"Reply STOP to opt out." (`sendOneOffSms({ kind: "waitlist_open" })`). The
+same text to the same phone within 24 hours is skipped (`already_sent`).
+Texting hours for these are 12:00-20:00 Eastern (9:00-20:00 in both Eastern
+and Pacific time). Sent outside them, the text is saved as `queued` for noon
+Eastern and the answer is `{ ok: true, queued: true }`; the notifier says "N
+texts will go out at noon Eastern (texting hours)". The send job then
+re-checks the opt-out, the consent and the 24-hour duplicate rule, and
+expires it after 24 hours. Without Telnyx: Textbelt, as before.
+
+### Replies and the admin test text
+
+`sendOneOffSms({ kind: "reply" })` sends at once and logs the text. It needs
+a text from that number in the last 60 days or any consent for it.
+`allowWithoutConsent: true` (only the Setup box's "Send a test text",
+`app/api/admin/texts/test/route.ts`) skips that consent check, nothing else:
+opted-out numbers are still refused, the text is still logged, and `error`
+carries Telnyx's exact words (campaign not approved, number not assigned ...).
+A busy answer is tried once more after 1.5 seconds; one-offs are never
+queued for later (except waitlist texts outside texting hours).
+
+### STOP, START, HELP
+
+Telnyx's messaging profile answers STOP / START / HELP itself and blocks
+texts to a number that texted STOP (error 40300). The webhook records each
+STOP / START in `sms_opt_events` (append-only; the latest event per phone is
+the current state, `sms_opted_out(phone)` in SQL) and answers HELP only when
+Telnyx didn't (its `autoresponse_type` mark), so nobody gets two replies. A
+new checkbox consent does not undo a STOP: the customer texts START.
+
+## Environment variables (Netlify)
+
+| Name | Secret | What |
+|---|---|---|
+| `TELNYX_API_KEY` | yes | Telnyx API v2 key (Mission Control > Account Settings > Keys & Credentials > API Keys). Never logged. |
+| `TELNYX_FROM_NUMBER` | no | The 10DLC number, `+1XXXXXXXXXX`. Anything else counts as not set. |
+| `TELNYX_MESSAGING_PROFILE_ID` | no | The messaging profile the number is on (optional; sent with each text). |
+| `TELNYX_PUBLIC_KEY` | no | Keys & Credentials > Public Key (base64 Ed25519) for webhook signatures. |
+| `CRON_SECRET` | yes | Already set: the send job uses it like the other cron jobs. |
+| `CONTACT_EMAIL` | no | Optional: the address in the HELP text (else thecarddoc1@gmail.com). |
+
+Texts send only when `TELNYX_API_KEY` and a valid `TELNYX_FROM_NUMBER` are
+set and preview mode is off. Admin > Texts > Setup shows which are present.
+
+## Tables
+
+All server-side only: RLS on, no policies. Rerunnable migration.
+
+- **`sms_consents`** (append-only: UPDATE and DELETE are refused, except the
+  foreign key nulling `order_id` when an order is deleted): `phone_e164`,
+  `phone_raw`, `email`, `order_id`, `waitlist_id` (the `restoration_waitlist`
+  row, no foreign key), `source` (`restoration_checkout`, `prep_checkout`,
+  `show_dropoff`, `manual_order`, `waitlist`), `consent_text`,
+  `consent_version`, `created_at`.
+- **`sms_opt_events`** (append-only): `phone_e164`, `event` (`opt_out` /
+  `opt_in`), `keyword`, `source` (`keyword`, `carrier`, `admin`), `created_at`.
+- **`sms_messages`** (outbox and log): `order_id`, `kind` (`received`,
+  `completed`, `shipped`, `waitlist_open`, `reply`), `to_phone`, `body` (the
+  exact text), `status`, `skip_reason`, `send_after`, `claimed_at`,
+  `sent_at`, `delivered_at`, `attempts`, `telnyx_message_id` (unique),
+  `error`, `created_by` (`status_change`, `consent`, or the admin's name).
+- **`sms_inbound`**: texts customers send us: `from_phone`, `to_phone`,
+  `body`, `telnyx_message_id` (unique), `keyword`, `order_id` (best match),
+  `forwarded_at`, `handled_at`.
+
+Functions: `sms_opted_out(text)`, `claim_sms_messages(int)` (service role
+only), the trigger functions `queue_order_sms()`,
+`queue_order_sms_on_consent()`, `sms_append_only()`, `sms_messages_touch()`.
+
+### Statuses (`sms_messages.status`)
+
+| Status | Admin label | Meaning |
+|---|---|---|
+| `queued` | Waiting | Due at `send_after` (held for quiet hours, Telnyx busy, account problem). |
+| `sending` | Sending | Claimed by a run right now. |
+| `sent` | Sent | Telnyx took it. |
+| `delivered` | Delivered | The carrier confirmed delivery. |
+| `failed` | Failed | Telnyx refused it or the carrier couldn't deliver it (`error` says why). |
+| `unknown` | Unconfirmed | No clear answer from Telnyx: may have gone out; never retried. |
+| `skipped` | Not sent | `skip_reason`: `no_consent`, `opted_out`, `not_us_number`, `order_missing`, `order_cancelled`, `order_refunded`, `status_changed`, `superseded`, `already_sent`, `no_text`. |
+| `expired` | Expired | Over 24 hours old when it would have gone out (`older_than_24h`). |
+
+## Owner setup
+
+1. **Supabase**: run `supabase/migrations/20261128_sms_texts.sql` on
+   production (SQL editor). The site works with or without it.
+2. **Telnyx** (Mission Control):
+   - Buy a local number with SMS, create a **Messaging Profile**, put the
+     number on it.
+   - Profile > Inbound: webhook URL `https://<this site's domain>/api/webhooks/telnyx`
+     (the site that runs this code and its send job), API version 2.
+   - Profile: leave the standard opt-out (STOP) / help handling on; set the
+     auto-reply texts to the ones in `lib/sms/templates.ts`
+     (`SMS_STOP_TEXT`, `SMS_HELP_TEXT`).
+   - **10DLC**: register the brand, then a campaign (order updates plus the
+     waitlist alert: a mixed / low-volume mixed use case). Opt-in
+     description: the unchecked checkbox at checkout and on the waitlist
+     form, with the wording in `lib/sms/consent-text.ts`, linking
+     `/sms-terms` and `/privacy`. Sample messages: the texts in
+     `lib/sms/templates.ts`. HELP and STOP replies: `SMS_HELP_TEXT`,
+     `SMS_STOP_TEXT`. Assign the number to the campaign once approved.
+     Texts to US numbers fail (`failed`, Telnyx's words in `error`) until the
+     campaign is approved and the number assigned.
+   - Optional: a spend limit on the profile. Hitting it holds texts for 30
+     minutes at a time (they expire after 24 hours).
+3. **Netlify** (this site): set the variables above, then redeploy (the
+   scheduled function ships with the deploy). Check Admin > Texts > Setup
+   and send a test text to your own phone.
+4. Waitlist texts switch from Textbelt to Telnyx automatically once Telnyx is
+   set up; `TEXTBELT_API_KEY` can be removed after.

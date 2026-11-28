@@ -128,12 +128,13 @@ export default function SmsTermsPage() {
             <ul className="list-disc space-y-2.5 pl-6">
               <li>
                 <strong>Order updates:</strong> if you sign up when you place a restoration, PSA
-                prep or card-show drop-off order, we text you when we receive your cards, when they
-                are finished, and when they ship back to you, with a tracking link.
+                prep or card-show drop-off order, we text you to confirm your order, when we receive
+                your cards, when they are finished, and when they ship back to you, with a tracking
+                link.
               </li>
               <li>
                 <strong>Restoration spots alert:</strong> if you sign up on the restoration
-                waitlist, we text you when restoration spots open.
+                waitlist, we text you once to confirm, then when restoration spots open.
               </li>
             </ul>
             <p>
@@ -170,12 +171,12 @@ export default function SmsTermsPage() {
             <p>Message frequency varies:</p>
             <ul className="list-disc space-y-2.5 pl-6">
               <li>
-                <strong>Order updates:</strong> about 3 texts per order (cards received, finished
-                and shipped back).
+                <strong>Order updates:</strong> about 4 texts per order (order confirmed, cards
+                received, finished and shipped back).
               </li>
               <li>
-                <strong>Restoration spots alert:</strong> one text each time restoration spots
-                open.
+                <strong>Restoration spots alert:</strong> one text to confirm you signed up, then
+                one text each time restoration spots open.
               </li>
             </ul>
           </section>

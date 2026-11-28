@@ -338,11 +338,13 @@ class MemStore implements OutboxStore {
   optOutsRecorded: string[] = [];
   now = NOW;
   failOrderRead = false;
+  notSetUp = false;
 
   async sweepStale(before: Date) {
     for (const r of this.rows) if (r.status === "sending" && Date.parse(String(r.claimed_at)) < before.getTime()) r.status = "unknown";
   }
-  async claim(limit: number) {
+  async claim(limit: number): Promise<OutboxRow[] | "not_set_up"> {
+    if (this.notSetUp) return "not_set_up";
     const due = this.rows
       .filter((r) => r.status === "queued" && Date.parse(r.send_after) <= this.now.getTime() && r.kind !== "reply")
       .slice(0, limit);
@@ -503,7 +505,7 @@ test("runOutbox: superseded texts in the same batch, and limits", async () => {
 
 test("runOutbox: the migration not applied -> notSetUp", async () => {
   const store = new MemStore();
-  store.claim = async () => "not_set_up" as const;
+  store.notSetUp = true;
   assert.deepEqual(await runOutbox({ store, send: fakeTelnyx().send, now: () => NOW }), { sent: 0, held: 0, skipped: 0, failed: 0, expired: 0, notSetUp: true });
 });
 
