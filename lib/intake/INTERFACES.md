@@ -244,6 +244,8 @@ The former body of `POST /api/admin/orders/[id]/status`, unchanged: order row,
 `Status updated to: <label>` event (customer visible), customer email, admin
 "Cards Arrived" email, completion notes email. `onlyIfCurrent` changes the
 status only while it still has that value (`skipped: true` otherwise).
+`customerEmail: false` skips only the customer status email (a bag's "Mark
+shipped" has just sent the shipped email with the tracking).
 
 ## order-autocomplete.ts (server): the last card done completes the order
 
@@ -337,9 +339,19 @@ found", the /q wording).
   order's line when the order completed. A bag whose every card is done
   shows ONE big step "Bag finished: put it in the Ready to ship bin" with
   "It's in the Ready to ship bin" (`POST /api/admin/track/bag-ready`), then
-  "In the Ready to ship bin". `_lib/view.ts`: `canFinish`, `doneAllIds`,
-  `doneAllLabel`, `doneAllQuestion`, `doneOutcome`, `openBagsLine`,
-  `bagSteps`, `bagStepTitle`.
+  "In the Ready to ship bin"; under either, a secondary "Pack and ship this
+  bag" (`packCodePath(code)`, the packing page; with "Label bought, not
+  shipped" / "Label being bought" beside the count while a bag label is
+  live). Once the bag's return label went out (`bag_shipments` shipped or
+  delivered) the step reads "Shipped · <tracking>" ("Bag CD-2549-P shipped ·
+  …" with several bags; "Track package", "Packing page", " · Delivered"),
+  whatever the order's status, and the header's "Bag:" says "Shipped" /
+  "Delivered" (the bag's place stays LOC-SHIP). Labels are read by
+  `loadBagShipStates` (`lib/intake/shipping/bag-states.ts`; none before the
+  bag_shipments migration: the page is as before). `_lib/view.ts`:
+  `canFinish`, `doneAllIds`, `doneAllLabel`, `doneAllQuestion`,
+  `doneOutcome`, `openBagsLine`, `bagSteps`, `bagStepTitle`,
+  `stepWaitsForBin`, `stepLabelNote`, `PACK_LINK_TEXT`.
 - **Moves**: `POST /api/admin/track/assign { locationCode: <desk code>, cardIds }`
   (no new route): the place only, never the step, no email. N = cards received,
   not done, not refunded and not on that desk; then "N cards are on your desk" +
@@ -803,7 +815,10 @@ with A-Z dividers by the customer's last name.
   says where the bag is:
   `message` "Done. Put it back in REYES's bag: Open bags box, under R."
   (TrackActionResponse `bags: TrackBagPlace[]`; the stages route
-  `bagPlaces`). The bag's last card adds "Bag finished: put it in the Ready
+  `bagPlaces`). When the card's order has 2+ bags (one customer's Platinum
+  and Gold bags: `TrackBagPlace.orderBagCount`), the one bag is named by tier
+  and Bag ID: "Put it back in REYES's Platinum bag CD-2549-P: Open bags box,
+  under R."; a one-bag order keeps "REYES's bag". The bag's last card adds "Bag finished: put it in the Ready
   to ship bin." The order page's Done toggle does the same
   (`toggleCardCompletion`). Bags of one customer (a mixed-tier order) in one
   answer are named apart, with the cards for each: "Put each back in its
@@ -820,6 +835,12 @@ with A-Z dividers by the customer's last name.
   this is only a card ticked done where the place isn't cleared: the old
   site's toggle, or the database's ship trigger (`complete_cards_on_ship`,
   status Shipped Back / Delivered; the ship check flags such a card first).
+  The ship checks use the same rule (`shipCheckStatus` in
+  `lib/intake/tracking/summaries.ts` and `components/intake/ship/rules.ts`):
+  such a card is `in_slot` ("Still in CLAMP 07", "Still on DESK", "Still on
+  the Done shelf"), so no bag label is bought for its bag ("1 card is still
+  out of the bag (on DESK)."); the ship check page's button for one outside
+  a holder is "Back in its bag" (release: no place).
 - **Open bags box** (`LOC-OPEN-BAGS` "OPEN BAGS", kind 'other', made on first
   use by `ensureOpenBags`, switched back on if off): every assign / move
   (`settleBags` after `writePlan`) files in it the bag of any card that comes
@@ -855,7 +876,11 @@ with A-Z dividers by the customer's last name.
   (the order's line under a card's Mark done), the Bags board (the bag's
   place, "3 of 4 done"; below the open bags a "Ready to ship" section: the
   finished bags not shipped yet, a Completed order's included, the ones not
-  in the bin first, each with "Open bag" to its scan landing), the step
+  in the bin first, each with "Pack and ship" (its packing page) and "Open
+  bag" (its scan landing); a bag whose return label went out (bag_shipments
+  shipped / delivered) is left out, one with a label bought and not shipped
+  says "Label bought, not shipped" ("Label being bought" while claimed);
+  before the bag_shipments migration the list is as before), the step
   picker (its Done line), the order page's Done toggle (the bag line and the
   order's line).
 - `TrackCardSummary.bagLocation` (optional): where the card's bag is.
@@ -979,6 +1004,20 @@ true, `reason` starts with `REFUNDED_LABELS_NOTE`):
   Work orders panel shows its bags as "Refunded", every card counted, no due
   date or overdue. The receiving workspace shows the Print labels box and
   label previews for them too.
+- Return labels (`lib/intake/shipping`, bag by bag): its cards still go
+  back to the customer, so its bags may get their own return label.
+  `BagContext.refundedOrder`; `bagLabelStatusBlock(status, { refundedOrder,
+  replacing })` lets a refunded order's 'cancelled' and 'awaiting_cards'
+  through (`REFUNDED_LABEL_STATUSES`; every other status as for any order); `shipCheckBlock(check, { refundedOrder })` asks
+  only that every card in the bag, refunded ones too, is back in it (done
+  or not); `returningBags` lists every bag with cards, so the order page's
+  rows (`OrderBagLabel.refundedOrder`, "Refunded order" on the row, no
+  "N of M done" before its label), the packing page (`PackingResponse.
+  refundedOrder`: "Refunded order", every card under "Match the cards in
+  the bag", `refundedCheckSummary`), the package list, customs, the
+  insurance share and the shipped email count them. Mark shipped never ships
+  a cancelled order back (`SHIP_BACK_FROM`). A bag whose every card was
+  refunded on an order that isn't refunded still has nothing to ship.
 - An order cancelled without a refund (still paid, or never paid) and one
   awaiting payment get no labels, as before.
 
@@ -1047,6 +1086,240 @@ the tiers above, Card IDs, bags and card links (`applyOrderSetup`), the
 dates for dateless bags (`fillMissingDueDates`, logged). The Awaiting Cards
 path writes what the Receive button writes, nothing more. Idempotent: a repeat
 bags nothing new, sends nothing, and answers the same bags.
+
+## Packing (per-bag return labels)
+
+The owner's decision of Nov 25 2026: "Ship each bag when done". A mixed-tier
+order ships back bag by bag, each with its own Shippo return label. Code:
+`lib/intake/shipping/` (`types.ts` pure: shapes and rules, client components
+may import it; `bag-label.ts` the Shippo purchase moved unchanged out of the
+order page's return-label route, which now uses it too; `shipped-email.ts`
+the customer's "Your cards have been shipped!" email, also moved unchanged;
+`bag-shipments.ts` the services; `order-label.ts` the order page's
+whole-order purchase (moved out of its route, now claiming the order first);
+`ship-queue.ts` the bags waiting to ship; `return-packages.ts` the customer
+pages).
+
+**Schema** (`supabase/migrations/20261125_bag_shipments.sql`, additive,
+rerunnable, RLS on, service role only; NOT applied to production yet: apply
+it before deploying this code): `bag_shipments` (bag_id, order_id, status
+`claimed | purchased | shipped | delivered | failed | voided | replaced`,
+carrier, service, tracking_number, tracking_url, label_url, shippo
+transaction / rate ids, cost_cents, insurance_cents, order_label,
+claimed_at, purchased_at, shipped_at, delivered_at, email_sent_at,
+created_by, shipped_by, error, replaced_at, replaced_by, replaced_reason
+`came_back | lost | other`, replaced_note, replaces_id). One live row
+(claimed..delivered) per bag (partial unique index); one live `order_label`
+row per order (a replaced row keeps its flag as history); a trigger checks
+the bag belongs to the order. A row with `bag_id` null is the order page's
+whole-order label: its claim (one `claimed` per order), which becomes that
+label's record once saved on the order (`shipped`, with `created_by`; one
+current record per order), or a `replaced` / `failed` one. Readers of
+packages leave those rows out (`.not("bag_id", "is", null)`);
+`readOrderClaim` reads only `claimed` ones. `error` only grows (`appendNote`).
+
+**Rules**:
+
+- Claim before buying (as the Stripe webhook claims a session): the
+  `claimed` row is inserted before Shippo is called, so two taps buy one
+  label. Shippo refusing marks it `failed` (retry works); no clear answer
+  after the purchase was sent keeps the claim: 409 `inProgress` for 2
+  minutes; then Shippo's history is read (`findLabelByMetadata`, the
+  purchase's "Bag <code>" metadata, made after the claim): a label there is
+  saved (200 `existing: true`, nothing bought), one still being made is 409
+  `inProgress`, otherwise 409 `staleClaim` ("Shippo has no label for it, so
+  buying again is safe" when the history says so) until a POST with
+  `retryStaleClaim: true`. A label bought but not saved stays on its claim
+  (label fields and a "Bought but not saved: <url>" note): any next POST
+  saves it instead of buying (`PackingResponse.unsavedLabel`).
+- The order page's whole-order label claims the ORDER the same way
+  (`order-label.ts`); the bag route checks for that claim after writing its
+  own (and re-reads `orders.return_label_url`), the order route checks for
+  live bag labels after writing its own, so the two are never both bought;
+  either side lets its claim go and answers 409 when it sees the other.
+- Refused when the bag's ship check fails (a card not done, still in a
+  holder, every card refunded), when the order has a whole-order label from
+  the order page or the old site (`orderLabel`: it covers every bag), or in
+  any order status but received, in progress, completed (not shipped back:
+  the order only gets there when every bag has gone, or by hand).
+- Rate: the one chosen (`rateObjectId`), else the service the customer paid
+  for, else the cheapest (the order page's one tap). International: customs
+  (one bag and no live card outside a bag: every card of the order, as the
+  order page; otherwise the bag's cards), the fresh shipment's matching rate else its cheapest, no
+  insurance, exactly as before. Insurance: the customer's paid return
+  insurance is the floor, split across the bags by their cards' declared
+  values (rounded up; the whole value per bag when a card has none).
+- The order's FIRST label is written to `orders.return_label_url` and
+  `outbound_*` when bought (conditional on return_label_url being empty), so
+  neither site sells a second whole-order label; `orders.tracking_number` and
+  the status change only when the order ships back, because both sites'
+  admin order pages auto-ship an order that has a label and a tracking number.
+  The order page's route refuses (409) while a bag label is live.
+- Mark shipped: `purchased -> shipped` (conditional: one email per bag): the
+  usual shipped email with this bag's tracking (a split order's email adds
+  one line naming the cards in the package), a `bag_shipped` event (customer
+  visible on a split order, staff only otherwise). When every bag with live
+  cards has shipped and no live card is outside a bag: `setOrderStatus`
+  shipped_back (`onlyIfCurrent`, tracking = the LAST package's, because both
+  sites' order pages and the old site's Sync delivered mark an order
+  delivered from `orders.tracking_number` alone), from received / in
+  progress / completed only; `customerEmail: false` only when this bag's
+  shipped email went out (else the status email carries the tracking). A
+  status changed meanwhile is read again; a failure is in `message`, and the
+  step runs again on the packing page's GET (`notice`) and on a repeated Mark
+  shipped, a minute after the last bag shipped. A single-bag order ends
+  exactly as the order page's label leaves it.
+- Delivered (`syncBagDeliveries`, from `/api/cron/sync-delivered` and the
+  admin Sync delivered button): each shipped package whose Shippo tracking is
+  DELIVERED becomes delivered; an order counts as shipped bag by bag
+  (`bagOrderIds`, left out of the old `orders.tracking_number` check) only
+  when every bag with live cards has a shipped or delivered shipment (one
+  shipped partly by hand goes by its tracking number), and becomes Delivered
+  (same event as before, only from shipped_back) when every one is
+  delivered. A read error is `failed: true`: both callers skip their
+  tracking-number pass that run. The admin order page doesn't auto-deliver
+  from the tracking number while a bag package is out
+  (`bagShipmentsHoldDelivery`). `sync-return-tracking` fills a bag label's
+  missing tracking number by its label URL, and a bag order's
+  `orders.tracking_number` from its last package (`latestShippedBags`), never
+  from `return_label_url` (the first).
+- Customer pages (`/orders/<number>`, `/account/orders/<id>`): one "Return
+  Tracking: Package 1 of 2" panel per shipped package when the order ships
+  in several (`returnPackagesToShow`); single-bag orders keep the one panel.
+- **Another label** (the owner, Nov 28 2026: "make it so i can purchase
+  multiple labels for the same customer"; a package that came back to the
+  shop, e.g. CD-2098's, or was lost). A bag: POST ship-label with
+  `replace: { shipmentId, reason: came_back | lost | other, note? }` (note
+  required for other, at most 200 characters; `parseReplace`). Checked
+  first (order status in `REPLACE_ORDER_STATUSES`: the label statuses plus
+  shipped_back / delivered; no whole-order label; the ship check; an
+  address): a refusal sets nothing aside. Then the bag's current label
+  (`shipmentId`, bought / shipped / delivered) becomes `replaced` (when,
+  who, why; conditional, so two taps set it aside once and the second gets
+  what is there now: the new label, or 409 "being bought"), and
+  `reopenAfterReplace` updates the order without any customer email or
+  customer-visible event: return_label_url / outbound_* leave the replaced
+  label (moved to the newest other live bag label, which gets order_label,
+  else cleared), tracking_number is cleared when it is that label's, and a
+  Shipped Back / Delivered order is back to Completed (cards in the shop).
+  A staff-only `return_label_replaced` line says so. The new label is then
+  bought exactly as a first one (claim, paid service, insurance share,
+  customs; `replaces_id`), mirrored to the order if its label fields are
+  empty, and Mark shipped ships the order back with the new tracking and
+  the usual email. A replacement whose purchase failed leaves the bag
+  `buy` (any later tap buys it; the order is put back again if needed).
+  The syncs never use a replaced row: only `shipped` rows are delivered,
+  `everyBagShipped` / `everyBagDelivered` / `latestSentShipment` count
+  shipped / delivered only, and the order's tracking number no longer
+  carries the replaced one (so the daily tracking-number pass can't
+  deliver the order from it). The whole order (the order page; a label
+  bought on the old site too): POST return-label with `replace: {
+  labelUrl, reason, note? }` (GET `?another=1` gives rates although the
+  order has a label). `labelUrl` is the label the page showed: when it is
+  no longer the order's, another tap bought the new one (200 { labelUrl,
+  existing: true }, nothing bought); without `replace` the route answers the
+  label it has, as always. After the order's claim: the record (or, for a
+  label with no record, a `replaced` history row written from the order's
+  return_* fields) is set aside, `reopenAfterReplace`, then the purchase
+  and save as always (Shipped Back, the shipped email with the new
+  tracking). A label that is one bag's (the mirror) is refused there (409:
+  "buy another one from that bag's row").
+- Preview mode: the services refuse writes (503) before any claim or Shippo
+  call (and middleware answers every `/api/*` 503 anyway). Before the
+  migration: only the bag flow says so (no bag label is bought: 500
+  `shipmentsReady: false`, GET says why); everything else treats the missing
+  table as "no bag shipments" and works exactly as before: the order page's
+  label buys without its claim (with a console warning), the syncs go by
+  `orders.tracking_number` / `return_label_url`, the order page auto-delivers,
+  the ship queue lists whole orders.
+
+**API** (full admins only, the `adminName()` guard; 401 otherwise; bag id in
+the existing `bags/[id]` folder):
+
+| route | body / query | response |
+|---|---|---|
+| `GET /api/admin/intake/bags/<id>/ship-label` | `?rates=1` adds Shippo rates | `PackingResponse`: bag, order, `check` (`ShipCheckResponse`, scope bag), `shipment`, `lastFailure`, `orderLabel`, `packages`, `shipmentsReady`, `canBuy`, `canReplace`, `history` (the bag's labels, newest first), `blocked`, `next` (`buy`, `print_and_ship`, `shipped`, `delivered`, `blocked`, `wait`), `rates?`, `ratesError?`, `unsavedLabel?`, `notice?`; 404, 500 |
+| `POST /api/admin/intake/bags/<id>/ship-label` | `{ rateObjectId?, insuranceDeclaredValueCents?, retryStaleClaim?, replace? }` (`{}` = one tap; `replace`: "Buy another return label", above; 400 a bad reason) | 200 `{ shipment, existing, orderLabel, message }`; 409 `{ error, check }` / `{ error, orderLabel }` / `{ error, inProgress }` / `{ error, staleClaim, claimedAt }` / `{ error }` (order status); 400 no address or bad body; 422 no rates; 500 `Label purchase failed: …` (retry works), `{ error, uncertain }`, `{ error, labelUrl, unsaved }`, `{ error, shipmentsReady: false }`; 503 preview |
+| `POST /api/admin/intake/bags/<id>/shipped` | none | 200 `MarkShippedResponse` { shipment, alreadyShipped, emailed, emailFailed?, orderShipped, orderStatus, notesEmailed?, packages, message }; 409 no label yet / still being bought; 404, 500, 503 |
+| `POST /api/admin/orders/<id>/return-label` (order page, any admin) | `{ rateObjectId, insuranceDeclaredValueCents?, retryStaleClaim?, replace? }` (`replace: { labelUrl, reason, note? }`: another whole-order label, above) | as before: 200 `{ labelUrl, trackingNumber, notesEmailed? }` / `{ labelUrl }`, 400, 404, 500 `{ error }`; plus 409 `{ error, inProgress }` (another tap, or Shippo still making it), 409 `{ error }` (a bag label is live), 409 `{ error, staleClaim, claimedAt }` (unfinished and Shippo unreadable: retry after checking) |
+
+## Packing page (one bag)
+
+`/admin/receiving/pack/<Bag ID>` (any case; `packCodePath(code)` in
+`codes.ts`), full admins only; any other code is `notFound()` ("Bag not
+found"). Phone first, one step at a time from the packing API's `next`:
+
+- **Top**: the customer's name big, order number, tier, Bag ID, "N cards",
+  "Ships to" (city, state, country of the return address), "Customer paid
+  for" (`paidServiceOf`, e.g. "USPS Priority Mail"); on a split order
+  "Package 1 of 2 of this order · 1 of 2 packages shipped".
+- **The check** ("Match the cards in the bag"): each card with a small photo
+  (receiving photo, else the customer's, else the catalog picture), name,
+  Card ID and a big mark: ✓ "Done", ✗ "Not done", ⚠ "Still in CLAMP 07"
+  (any done card not back in its bag, `isBackInBag`: "Still on DESK", "Still
+  on the Done shelf"; not done / out of the bag also get "Open card →");
+  refunded cards listed apart ("Refunded: not in this package").
+- **The step**: `buy` "Ready to ship" + "Buy return label" (POST `{}`; under
+  it "Buys USPS Priority Mail, what the customer paid for.") and "Choose
+  another rate" (GET `?rates=1`, radios with "Customer paid", "Buy this
+  label" posts `rateObjectId`); `print_and_ship` "Label bought" (service ·
+  price, tracking, insured value), 1 "Print label" (QZ Tray to the D520, else
+  the share sheet for Labelife, else the PDF opens: `useLabelPrint` in
+  `components/admin/labelife-print-button.tsx`, the order page's path), 2
+  "Mark shipped" with the question "Mark this bag shipped? The customer will
+  be emailed the tracking number (<email>)." and "Yes, mark shipped";
+  `shipped` / `delivered` the tracking and its link, nothing to press;
+  `blocked` the API's sentence and where to fix it (ship check, the bag,
+  the order, the order's label); `wait` the API's sentence and "Try again"
+  (GET again; once the claim is over 2 minutes old, or a POST answered
+  `staleClaim`, a warning about a second label first, then POST
+  `{ retryStaleClaim: true }`); with `unsavedLabel` (bought, not kept) "Label
+  bought, not saved yet", its link and "Save this label" (POST `{}`, buys
+  nothing). The GET's `notice` shows above the step. Every API error is shown
+  as worded; a label bought but not saved (`unsaved`) shows its link. One request at a time: a
+  tap while one runs does nothing (the buttons wait).
+- **Code**: `app/admin/receiving/pack/[code]/` (`page.tsx`, `_lib/load.ts`
+  server: `loadPacking` plus photos, ship-to, paid service;
+  `_components/pack-board.tsx`), words in `lib/intake/packing-view.ts`
+  (pure; tests `tests/intake/packing-view.test.ts`, e2e `pack-*`).
+- **Elsewhere**: the ship queue's restoration tab lists each bag that is
+  finished (or has a label bought and not shipped, or whose order is
+  Completed) with "Pack and ship this bag →" (`loadShipQueueBags` in
+  `lib/intake/shipping/ship-queue.ts`; orders without bags as before); the
+  admin order page's Shipping card (Return to Customer,
+  `loadOrderReturnShipping` -> `OrderReturnShipping`, read only): for an
+  order with 2+ bags, or once a bag label was ever bought, "Bags (N, one
+  label each)" with how many packages back the customer paid for beside it
+  (`packagesPaidFor` / `packagesPaidText` in `lib/intake/packing-view.ts`:
+  `orders.return_shipments_charged`, one per tier bag, NULL = one, or "No
+  return shipping paid" when `shipping_cents` is 0; amber when the order
+  has more bags than that) and one row per bag with live cards (a refunded
+  order: every bag with cards, "Refunded order"), fastest tier first
+  (a prep bag R last): tier name, Bag ID, card count, its state ("Ready to
+  pack", "2 of 3 done", "Label bought, not shipped", "Shipped",
+  "Delivered"), service, price, tracking and the one thing to do now, by
+  the same API as its packing page: "Buy return label for this bag" (asks
+  "Yes, buy label": the paid service; "Choose another rate" is the packing
+  page), Print label, Mark shipped (the packing page's question), "Buy
+  another return label" (asks why: Came back to us / Lost / Other and a
+  note), the blocked or wait sentence, and "Packing page →"
+  (`components/intake/order-bag-labels.tsx`). The whole-order "Create
+  Return Label" stays as before for orders with 0-1 bag and no bag label
+  (with "Buy another return label" once it has a label); for 2+ bags with
+  no bag label it is folded under "Or one label for the whole order"; a
+  whole-order label shows above the rows (which then say it covers them).
+  Under it "Print baggy label", then "Return labels (N)": every label of
+  the order newest first (date, bag or "Whole order", carrier and service,
+  price, tracking, state, who bought it; a replaced one when, who and why;
+  a label from before these records listed from the order's return_*
+  fields) (`components/intake/label-history.tsx`). Nothing changes before
+  the migration. The packing page offers "Buy another return label" too
+  (label bought or shipped). The Scan page's bag view offers
+  "Pack and ship" for a finished bag; the scan landing's finished-bag step
+  has "Pack and ship this bag" (and "Shipped · <tracking>" once it went);
+  the Bags board's Ready to ship section links "Pack and ship" per bag and
+  leaves out shipped bags (`loadBagShipStates` in
+  `lib/intake/shipping/bag-states.ts`, both).
 
 ## Changing a tier after receiving (lib/intake/retier.ts, retier-plan.ts)
 
@@ -1151,11 +1424,26 @@ stay; no customer email, no order status change, no tier slot counting.
 - **Old labels**: a removed bag's QR (`/q/CD-2549-P`) opens its order's
   scan landing with "Bag CD-2549-P no longer exists: its cards moved."
   (above, QR links; the page reads `?gone=`).
+- **Return labels** ("ship each bag when done", `bag_shipments`): a bag
+  with a live label (claimed, purchased, shipped, delivered) keeps its
+  cards and takes none. Moving a card out of it is refused, 409, nothing
+  written (`labelLockText`: "Bag CD-2549-P already has its return label,
+  so its cards can't move to another tier's bag." / "... return label is
+  being bought right now, ..." / "Bag CD-2549-P has shipped already,
+  ..."); it is never the target either: the cards go in another bag of
+  the tier, else a new one, and the plan says why (`to.passedOver`;
+  "Bag CD-2549-G has its return label already, so no card goes in it.",
+  also in the dialog's confirm). `executeMove` reads the labels again
+  before writing: one bought meanwhile stops the move (nothing written).
+  A failed or replaced label doesn't hold a bag; removing an empty bag
+  takes its failed / replaced rows with it (cascade). Before the
+  migration there are no labels; a failed read is a 500 (never planned
+  blind).
 - **Tests**: `tests/intake/retier.test.ts` (the planner, the words, the
   `/q` helpers, the service against the mock: ask first, move, double tap,
   new bag, removed bag, Open bags box, refusals, an order, two at once, a
-  card left in the wrong bag); e2e `retier-card`, `retier-new-bag`,
-  `retier-order`.
+  card left in the wrong bag, return labels); e2e `retier-card`,
+  `retier-new-bag`, `retier-order`.
 
 ## Tests
 

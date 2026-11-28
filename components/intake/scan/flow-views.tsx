@@ -12,7 +12,7 @@ import { CardPhotos, cardPhotoLabel } from "./card-photos";
 import { placeSubtitle } from "./format";
 import {
   ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CLOSE_MATCHES_TITLE, DONE_LABEL, DONE_QUESTION, DONE_YES_LABEL, HAS_NOTES_LABEL,
-  HIDE_MESSAGE_LABEL, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL,
+  HIDE_MESSAGE_LABEL, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, PACK_AND_SHIP_LABEL, REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL,
   TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine, cardDetails, cardNoteList, customerTierLine, doneInBagLine, dueLine,
   closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listKicker, noExactMatchText, orderLine, outLine,
   searchHeading, whereText, type CardNote,
@@ -471,6 +471,12 @@ export function CardListView({ list, now, onPick }: { list: CardList; now: numbe
           <AdminLink href={deskPagePath(list.code)} className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-4 text-sm font-bold hover:border-primary/40 ${focusRing}`}>
             <LayoutGrid className="size-4" strokeWidth={1.75} aria-hidden="true" />
             {OPEN_DESK_LABEL}
+          </AdminLink>
+        )}
+        {list.packHref && (
+          <AdminLink href={list.packHref} className={`mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-full bg-primary px-4 text-sm font-bold text-primary-foreground hover:bg-primary/90 ${focusRing}`}>
+            <PackageCheck className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            {PACK_AND_SHIP_LABEL}
           </AdminLink>
         )}
       </div>

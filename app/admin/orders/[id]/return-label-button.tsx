@@ -4,6 +4,8 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { connectQZ, findPrinter, printLabel, isQZActive, listPrinters } from "@/lib/qz-print";
 import { LabelifePrintButton } from "@/components/admin/labelife-print-button";
+import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
+import { replaceReasonText, type ReplaceReason } from "@/lib/intake/shipping/types";
 
 type Rate = {
   objectId: string;
@@ -16,11 +18,13 @@ type Rate = {
   paid?: boolean;
 };
 
-export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, insuranceDeclaredValueCents }: {
+export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, insuranceDeclaredValueCents, allowAnother = false }: {
   orderId: string;
   existingLabelUrl?: string | null;
   insuranceType?: string | null;
   insuranceDeclaredValueCents?: number | null;
+  /** The label is the whole order's: offer "Buy another return label" (the package came back, was lost). */
+  allowAnother?: boolean;
 }) {
   const [state, setState] = useState<"idle" | "fetching" | "confirm" | "purchasing" | "printing" | "error">("idle");
   const [rates, setRates] = useState<Rate[]>([]);
@@ -36,8 +40,13 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
   const [printerName, setPrinterName] = useState<string>(() =>
     typeof window !== "undefined" ? (localStorage.getItem("qz_printer") ?? "D520") : "D520"
   );
+  // A purchase that never finished (409 staleClaim): the same purchase again, sent only after the warning
+  const [staleRetry, setStaleRetry] = useState<{ rate: Rate; insuranceCents: number } | null>(null);
   const [addInsurance, setAddInsurance] = useState(false);
   const [insuranceValue, setInsuranceValue] = useState("");
+  // "Buy another return label": why (asked first), and the label it replaces (the one shown)
+  const [anotherAsk, setAnotherAsk] = useState(false);
+  const [another, setAnother] = useState<{ reason: ReplaceReason; note: string; labelUrl: string } | null>(null);
   const router = useRouter();
 
   useEffect(() => {
@@ -77,7 +86,7 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
     }
   }
 
-  async function fetchRates() {
+  async function fetchRates(forAnother: boolean = false) {
     setState("fetching");
     setErrorMsg("");
     setNeedsRepurchase(false);
@@ -87,10 +96,10 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
       setInsuranceValue((insuranceDeclaredValueCents / 100).toFixed(0));
     }
     try {
-      const res = await fetch(`/api/admin/orders/${orderId}/return-label`);
+      const res = await fetch(`/api/admin/orders/${orderId}/return-label${forAnother ? "?another=1" : ""}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed to get rates");
-      if (data.labelUrl) {
+      if (data.labelUrl && !forAnother) {
         setLabelUrl(data.labelUrl);
         setState("idle");
         return;
@@ -132,12 +141,13 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
     }
   }
 
-  async function purchaseLabel(rate: Rate | null = selectedRate) {
+  async function purchaseLabel(rate: Rate | null = selectedRate, retry?: { insuranceCents: number }) {
     const selectedRate = rate;
     if (!selectedRate) return;
     setState("purchasing");
+    setStaleRetry(null);
     // When customer paid for round-trip insurance, always apply their declared value — not overridable
-    const insuranceCents = hasRoundTripInsurance && insuranceDeclaredValueCents
+    const insuranceCents = retry ? retry.insuranceCents : hasRoundTripInsurance && insuranceDeclaredValueCents
       ? insuranceDeclaredValueCents
       : addInsurance && insuranceValue
         ? Math.round(parseFloat(insuranceValue) * 100)
@@ -149,10 +159,16 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
         body: JSON.stringify({
           rateObjectId: selectedRate.objectId,
           ...(insuranceCents > 0 ? { insuranceDeclaredValueCents: insuranceCents } : {}),
+          ...(retry ? { retryStaleClaim: true } : {}),
+          ...(another ? { replace: { labelUrl: another.labelUrl, reason: another.reason, ...(another.note ? { note: another.note } : {}) } } : {}),
         }),
       });
       const data = await res.json();
+      // A purchase that started earlier never finished: offer the same purchase again, after the warning below
+      if (!res.ok && data.staleClaim) setStaleRetry({ rate: selectedRate, insuranceCents });
       if (!res.ok) throw new Error(data.error ?? "Purchase failed");
+      if (another) setNotice(data.existing ? "Another tap already bought the new label: this is it." : "Another label bought. The earlier one is kept in the history below.");
+      setAnother(null);
       setLabelUrl(data.labelUrl);
       if (data.notesEmailed === "failed") setNotice("The notes email to the customer failed. Click Save Notes on the order page to send it again.");
       setState("idle");
@@ -231,12 +247,37 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
         </div>
       )}
 
+      {/* Another label for the whole order (the package came back, was lost): why first, then rates as usual */}
+      {labelUrl && allowAnother && state === "idle" && !anotherAsk && !another && (
+        <button
+          onClick={() => setAnotherAsk(true)}
+          className="w-fit text-xs font-bold px-3 py-1.5 border border-border rounded-lg text-foreground hover:border-primary/40"
+        >
+          Buy another return label
+        </button>
+      )}
+      {labelUrl && anotherAsk && state === "idle" && (
+        <ReplaceReasonForm
+          idPrefix={`order-${orderId}-another`}
+          busy={false}
+          submitLabel="Get rates"
+          onCancel={() => setAnotherAsk(false)}
+          onSubmit={(reason, note) => {
+            setAnother({ reason, note, labelUrl });
+            setAnotherAsk(false);
+            fetchRates(true);
+          }}
+        />
+      )}
+
       {notice && <p role="status" className="text-xs font-medium text-amber-700">{notice}</p>}
 
       {/* Rate confirmation */}
       {state === "confirm" && selectedRate && (
         <div className="flex flex-col gap-2 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-          <p className="text-xs font-bold text-blue-900">Choose Rate</p>
+          <p className="text-xs font-bold text-blue-900">
+            {another ? `Another label (${replaceReasonText(another.reason, another.note)}): choose rate` : "Choose Rate"}
+          </p>
           <div className="flex flex-col gap-1">
             {rates.map((r) => (
               <label key={r.objectId} className="flex items-center gap-2 text-xs cursor-pointer">
@@ -307,7 +348,7 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
             >
               🖨 Purchase & Print (${parseFloat(selectedRate.amount).toFixed(2)}{hasRoundTripInsurance ? ` + ins. 🛡` : addInsurance && insuranceValue && parseFloat(insuranceValue) > 0 ? ` + ~$${(parseFloat(insuranceValue) * 0.015).toFixed(2)} ins.` : ""})
             </button>
-            <button onClick={() => setState("idle")} className="text-sm px-3 py-2 text-muted-foreground hover:text-foreground">
+            <button onClick={() => { setState("idle"); setAnother(null); }} className="text-sm px-3 py-2 text-muted-foreground hover:text-foreground">
               Cancel
             </button>
           </div>
@@ -324,7 +365,7 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
           )}
           <div className="flex gap-2 flex-wrap">
             <button
-              onClick={fetchRates}
+              onClick={() => fetchRates()}
               className="text-sm font-bold px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition-opacity w-fit"
             >
               Create Return Label
@@ -345,7 +386,20 @@ export function ReturnLabelButton({ orderId, existingLabelUrl, insuranceType, in
       {state === "error" && (
         <div className="flex items-center gap-2">
           <p className="text-xs text-red-600">{errorMsg}</p>
-          <button onClick={() => setState("idle")} className="text-xs text-muted-foreground hover:text-foreground">Dismiss</button>
+          <button onClick={() => { setState("idle"); setStaleRetry(null); setAnother(null); }} className="text-xs text-muted-foreground hover:text-foreground">Dismiss</button>
+        </div>
+      )}
+      {state === "error" && staleRetry && (
+        <div role="alert" className="flex flex-col gap-2 p-3 bg-amber-50 border border-amber-300 rounded-lg">
+          <p className="text-xs font-semibold text-amber-900">
+            Only buy again if Shippo&apos;s label history has no label for this order. If the first purchase did go through, buying again buys a second label and you pay for both.
+          </p>
+          <button
+            onClick={() => purchaseLabel(staleRetry.rate, { insuranceCents: staleRetry.insuranceCents })}
+            className="w-fit text-xs font-bold px-3 py-1.5 bg-red-700 text-white rounded-lg hover:bg-red-800"
+          >
+            Buy again
+          </button>
         </div>
       )}
     </div>

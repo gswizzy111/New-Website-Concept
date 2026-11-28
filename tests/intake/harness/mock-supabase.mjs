@@ -14,6 +14,7 @@
 //   POST /__rows/<table>    insert raw rows (no defaults/constraints), for test setup
 //   GET  /__emails          emails captured from the app
 //   GET  /__requests        the last 500 requests (method, path, status)
+//   *    /__shippo/...      a fake Shippo (mock-shippo.mjs; off until POST /__shippo/__config {"enabled":true})
 //
 // PostgREST coverage: select with columns, aliases, casts, json paths and
 // embedded relations (many-to-one / one-to-many, !inner, !hint), filters
@@ -29,12 +30,16 @@
 // (409 23505, 400 23502, 400 23514, 409 23503), ON DELETE cascade / set null /
 // no action (checked at the end of the statement, as in PostgreSQL),
 // and the triggers the app relies on (order numbers, updated_at, card
-// completed_at, cards done when an order ships, immutable due-change log).
+// completed_at, cards done when an order ships, immutable due-change log,
+// a bag shipment's bag belongs to its order). Partial unique indexes: a
+// unique set with `where`. store.missingTables (a Set) answers those tables
+// as PostgREST does before their migration (404 PGRST205).
 import http from "node:http";
 import https from "node:https";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { pathToFileURL } from "node:url";
+import { handleShippo, shippoDump } from "./mock-shippo.mjs";
 
 // ─── Schema: only what the constraints, defaults and relations need ─────────
 const now = () => new Date().toISOString();
@@ -149,6 +154,32 @@ export const SCHEMA = {
       to_location_id: { table: "locations", onDelete: "no action" },
     },
     immutable: true,
+  },
+  // Return labels (20261125_bag_shipments.sql): claimed before Shippo is called,
+  // one live row per bag (partial unique index), one live order label per order; a row
+  // with no bag is the order page's whole-order label (one claim, one current record
+  // per order); a replaced label (another one was bought) is out of those indexes
+  bag_shipments: {
+    pk: ["id"],
+    unique: [
+      { name: "bag_shipments_one_live_per_bag", cols: ["bag_id"], where: (r) => r.bag_id != null && ["claimed", "purchased", "shipped", "delivered"].includes(r.status) },
+      { name: "bag_shipments_one_order_claim", cols: ["order_id"], where: (r) => r.bag_id == null && r.status === "claimed" },
+      { name: "bag_shipments_one_order_label_row", cols: ["order_id"], where: (r) => r.bag_id == null && ["purchased", "shipped", "delivered"].includes(r.status) },
+      { name: "bag_shipments_one_order_label", cols: ["order_id"], where: (r) => r.order_label === true && ["claimed", "purchased", "shipped", "delivered"].includes(r.status) },
+    ],
+    notNull: ["order_id", "status", "order_label", "claimed_at"],
+    checks: {
+      bag_shipments_status_check: (r) => ["claimed", "purchased", "shipped", "delivered", "failed", "voided", "replaced"].includes(r.status),
+      bag_shipments_label_shape: (r) => ["claimed", "failed", "voided"].includes(r.status) || r.label_url != null,
+      bag_shipments_replaced_shape: (r) => r.status !== "replaced" || (r.replaced_at != null && ["came_back", "lost", "other"].includes(r.replaced_reason)),
+      bag_shipments_order_row_shape: (r) => r.bag_id != null || (["claimed", "failed", "shipped", "delivered", "replaced"].includes(r.status) && !r.order_label),
+      bag_shipments_cost_cents_check: (r) => r.cost_cents == null || r.cost_cents >= 0,
+    },
+    fks: {
+      bag_id: { table: "tier_bags", onDelete: "cascade" },
+      order_id: { table: "orders", onDelete: "cascade" },
+    },
+    defaults: () => ({ status: "claimed", order_label: false, claimed_at: now(), updated_at: now() }),
   },
   tier_bag_due_changes: {
     pk: ["id"],
@@ -501,6 +532,8 @@ export class MockStore {
     this.unknown = { tables: new Set(), rpcs: new Set() };
     this.rpcCalls = [];
     this.requests = [];
+    /** Tables answered as missing (PGRST205), e.g. new Set(["bag_shipments"]). */
+    this.missingTables = new Set();
     this.orderSeq = 2600;
     this.rpcHandlers = defaultRpcs(this);
   }
@@ -514,6 +547,7 @@ export class MockStore {
     this.tables = {};
     this.storage = new Map();
     this.emails = [];
+    this.shippo = null; // the fake Shippo (mock-shippo.mjs): off again, no calls
     this.rpcCalls = [];
     this.unknown = { tables: new Set(), rpcs: new Set() };
     for (const [t, rows] of Object.entries(seed?.tables ?? {})) this.tables[t] = clone(rows);
@@ -768,10 +802,23 @@ function beforeInsert(store, table, row) {
   if (table === "cards" && row.completed && row.completed_at == null) row.completed_at = now();
   if (table === "show_dropoffs") { row.created_at = now(); row.updated_at = now(); row.signed_at = now(); }
   if (table === "store_config") row.updated_at = now();
+  if (table === "bag_shipments") bagShipmentGuard(store, row);
+}
+
+function bagShipmentGuard(store, row) {
+  // bag_shipments_guard(): the bag (when there is one) must belong to the order
+  if (row.bag_id == null) return;
+  if (!store.table("tier_bags").some((b) => b.id === row.bag_id && b.order_id === row.order_id)) {
+    throw pgError(400, "23514", `bag ${row.bag_id} is not a bag of order ${row.order_id}`);
+  }
 }
 
 function beforeUpdate(store, table, oldRow, row) {
   if (table === "orders") row.updated_at = now();
+  if (table === "bag_shipments") {
+    if (row.bag_id !== oldRow.bag_id || row.order_id !== oldRow.order_id) bagShipmentGuard(store, row);
+    row.updated_at = now();
+  }
   if (table === "cards" && row.completed !== oldRow.completed) row.completed_at = row.completed ? now() : null;
   if (table === "tier_bag_due_changes") throw pgError(400, "P0001", "tier_bag_due_changes rows cannot be changed");
 }
@@ -809,7 +856,7 @@ function checkRow(store, table, row, allRows, selfIndex) {
   const uniques = [{ name: `${table}_pkey`, cols: store.pkOf(table) }, ...(sch.unique ?? [])];
   for (const u of uniques) {
     if (u.cols.some((c) => row[c] == null)) continue;
-    // A partial unique index (`where`): only rows it covers clash
+    // A partial unique index (create unique index ... where <predicate>) covers only matching rows
     if (u.where && !u.where(row)) continue;
     const clash = allRows.findIndex((r, i) => i !== selfIndex && (!u.where || u.where(r)) && u.cols.every((c) => r[c] != null && r[c] === row[c]));
     if (clash >= 0) {
@@ -1147,6 +1194,10 @@ function handleRest(store, req, res, url, body) {
     return send(200, out === undefined ? null : out);
   }
   const table = decodeURIComponent(path);
+  // Tests can take a table away (a migration not applied yet): PostgREST's answer
+  if (store.missingTables?.has(table)) {
+    return send(404, { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache`, details: null, hint: null });
+  }
   if (!SCHEMA[table] && !store.tables[table]) {
     store.unknown.tables.add(table);
   }
@@ -1245,6 +1296,7 @@ export async function startMock({ port = 0, tls = null, seedFn = null, quiet = f
             storage: [...store.storage.entries()].map(([k, v]) => ({ key: k, contentType: v.contentType, size: v.bytes.length })),
             unknown: { tables: [...store.unknown.tables], rpcs: [...store.unknown.rpcs] },
             rpcCalls: store.rpcCalls,
+            shippo: shippoDump(store),
           };
           res.writeHead(200, { "content-type": "application/json" });
           return res.end(JSON.stringify(payload));
@@ -1268,6 +1320,7 @@ export async function startMock({ port = 0, tls = null, seedFn = null, quiet = f
         if (p.startsWith("/storage/v1")) return handleStorage(store, req, res, url, body);
         if (p.startsWith("/auth/v1")) return handleAuth(req, res, url, body);
         if (p.startsWith("/__resend")) return handleResend(store, req, res, url, body);
+        if (p.startsWith("/__shippo")) return void handleShippo(store, req, res, url, body, baseUrl).catch((e) => { console.error("[mock-shippo] error", e); if (!res.headersSent) res.writeHead(500); res.end(); });
         if (p.startsWith("/realtime") || p.startsWith("/functions/v1")) { res.writeHead(404); return res.end(); }
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ message: `mock: no route ${req.method} ${p}` }));

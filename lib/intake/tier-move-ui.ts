@@ -24,8 +24,11 @@ import { followingTiers, normalizeTier } from "@/lib/intake/codes";
 export type TierMovePlan = {
   cards: { id: string; name: string; cardCode: string | null }[];
   from: { bagId: string; bagCode: string; tier: string; willBeRemoved: boolean }[];
-  /** `dueDate`: yyyy-mm-dd, or null when the tier has no turnaround set. */
-  to: { bagCode: string; tier: string; tierName: string; isNew: boolean; dueDate: string | null };
+  /**
+   * `dueDate`: yyyy-mm-dd, or null when the tier has no turnaround set.
+   * `passedOver`: bags of the tier that have their return label (no card goes in them).
+   */
+  to: { bagCode: string; tier: string; tierName: string; isNew: boolean; dueDate: string | null; passedOver?: string[] };
 };
 
 /**
@@ -82,6 +85,7 @@ function readPlan(v: unknown): TierMovePlan | null {
       tierName: isStr(to.tierName) && to.tierName.trim() ? to.tierName : to.tier,
       isNew: to.isNew === true,
       dueDate: dayOrNull(to.dueDate),
+      ...(Array.isArray(to.passedOver) && to.passedOver.some(isStr) ? { passedOver: to.passedOver.filter(isStr) } : {}),
     },
   };
 }
@@ -237,6 +241,12 @@ export function moveQuestion(plan: TierMovePlan, scope: TierMoveScope, today: st
   } else {
     const moving = one ? "Its bagged card moves" : n ? `Its ${n} bagged cards move` : "Its bagged cards move";
     lines.push(`${moving}: ${n ? who : "they"} ${from}.`);
+  }
+  const passed = plan.to.passedOver ?? [];
+  if (passed.length) {
+    lines.push(passed.length === 1
+      ? `Bag ${passed[0]} has its return label already, so no card goes in it.`
+      : `${bagWords(passed).replace(/^bags/, "Bags")} have their return labels already, so no card goes in them.`);
   }
   if (removed.length) {
     lines.push(

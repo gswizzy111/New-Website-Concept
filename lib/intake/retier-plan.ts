@@ -26,8 +26,13 @@ export type MovePlan = {
   cards: { id: string; name: string; cardCode: string | null }[];
   /** One per bag the cards leave; `willBeRemoved`: it is left empty and goes away. */
   from: { bagId: string; bagCode: string; tier: string; willBeRemoved: boolean }[];
-  /** The bag they go into (`dueDate` yyyy-mm-dd: the new bag's, or the existing bag's). */
-  to: { bagCode: string; tier: string; tierName: string; isNew: boolean; dueDate: string | null };
+  /**
+   * The bag they go into (`dueDate` yyyy-mm-dd: the new bag's, or the
+   * existing bag's). `passedOver`: the order's bags of that tier that have a
+   * return label (bought or being bought, or shipped): no card goes in a
+   * labeled package, so the cards go in another bag (a new one when none).
+   */
+  to: { bagCode: string; tier: string; tierName: string; isNew: boolean; dueDate: string | null; passedOver?: string[] };
 };
 
 /** One move done (200 { ok: true, moves: MoveResult[] }). */
@@ -68,6 +73,18 @@ export type RetierBag = {
 };
 /** A place as the bag rules read it. */
 export type RetierPlace = { code: string; kind: LocationKind };
+/** A bag's live return label (bag_shipments claimed / purchased / shipped / delivered), by bag id. */
+export type RetierLabels = ReadonlyMap<string, string>;
+
+/**
+ * Why cards can't leave a bag that has its return label (plain words): the
+ * label lists what is in the package, so no card moves out of it.
+ */
+export function labelLockText(bagCode: string, status: string): string {
+  if (status === "claimed") return `Bag ${bagCode}'s return label is being bought right now, so its cards can't move to another tier's bag.`;
+  if (status === "shipped" || status === "delivered") return `Bag ${bagCode} has shipped already, so its cards can't move to another tier's bag.`;
+  return `Bag ${bagCode} already has its return label, so its cards can't move to another tier's bag.`;
+}
 
 export type RetierKind = "card" | "order";
 
@@ -166,13 +183,15 @@ export function planRetier(input: {
   bags: readonly RetierBag[];
   /** The places the bags and cards are at, by id. */
   places?: ReadonlyMap<string, RetierPlace>;
+  /** The bags with a live return label (a labeled bag gives no card and takes none). */
+  labels?: RetierLabels;
   scope: readonly string[];
   tier: string;
   tierNames?: Readonly<Record<string, string>>;
   turnarounds?: Readonly<Record<string, number | null>>;
   holidays?: ReadonlySet<string>;
 }): RetierPlanResult {
-  const { kind, order, cards, bags, places = new Map(), tierNames } = input;
+  const { kind, order, cards, bags, places = new Map(), labels = new Map(), tierNames } = input;
   const tier = normalizeTier(input.tier);
   if (!tier) return { ok: false, status: 400, error: "Invalid tier" };
   const bagById = new Map(bags.map((b) => [b.id, b]));
@@ -182,6 +201,9 @@ export function planRetier(input: {
 
   const closed = orderClosedText(order);
   if (closed) return { ok: false, status: 409, error: closed };
+  // A bag with its return label keeps its cards: the label (customs, insurance) is for what is in it
+  const locked = [...new Set(wrongBag.filter((c) => !isRefunded(c)).map((c) => c.bag_id!))].find((id) => labels.has(id));
+  if (locked) return { ok: false, status: 409, error: labelLockText(bagById.get(locked)!.bag_code, labels.get(locked)!) };
 
   const live = wrongBag.filter((c) => !isRefunded(c));
   if (kind === "card") {
@@ -227,8 +249,11 @@ export function planRetier(input: {
   // The bag they go into: one of the order's bags of the new tier that can take cards, else a new one
   const cardsIn = (bagId: string) => cards.filter((c) => c.bag_id === bagId);
   const finished = (b: RetierBag) => !!b.completed_at || isBagComplete(cardsIn(b.id));
+  const passedOver = bags.filter((b) => normalizeTier(b.tier) === tier && labels.has(b.id)).map((b) => b.bag_code);
   const canTake = (b: RetierBag) => {
     if (normalizeTier(b.tier) !== tier) return false;
+    // No card goes in a package that has its return label
+    if (labels.has(b.id)) return false;
     if (isReadyToShipPlace(placeOf(b.location_id))) return false;
     return !(b.completed_at && keepsHistoricalCompletion(b, order.status));
   };
@@ -280,7 +305,7 @@ export function planRetier(input: {
       view: {
         cards: shown.map((c) => ({ id: c.id, name: cardLabel(c), cardCode: c.card_code })),
         from,
-        to: { bagCode: target.code, tier, tierName, isNew: !target.existingId, dueDate: target.dueDate },
+        to: { bagCode: target.code, tier, tierName, isNew: !target.existingId, dueDate: target.dueDate, ...(passedOver.length ? { passedOver } : {}) },
       },
     },
   };
@@ -320,7 +345,12 @@ export function moveNeededText(kind: RetierKind, plan: MovePlan, today: string):
   const one = plan.cards.length === 1;
   const who = one ? plan.cards[0].name : cardWord(plan.cards.length);
   const change = kind === "card" ? `changing ${one ? "its" : "their"} tier` : "changing the order";
-  return `${who} ${one ? "is" : "are"} in ${bagsWord(codes)}: ${change} to ${plan.to.tierName} moves ${one ? "it" : "them"} to bag ${toWords(plan.to, today)}.`;
+  const passed = plan.to.passedOver?.length
+    ? plan.to.passedOver.length === 1
+      ? ` Bag ${plan.to.passedOver[0]} has its return label already, so no card goes in it.`
+      : ` Bags ${plan.to.passedOver.join(", ")} have their return labels already, so no card goes in them.`
+    : "";
+  return `${who} ${one ? "is" : "are"} in ${bagsWord(codes)}: ${change} to ${plan.to.tierName} moves ${one ? "it" : "them"} to bag ${toWords(plan.to, today)}.${passed}`;
 }
 
 /** The move part of the staff-only tier_changed line. */

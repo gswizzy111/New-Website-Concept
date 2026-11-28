@@ -413,6 +413,8 @@ export function emptySpotText(name: string): string {
 export const BAGS_HERE_LABEL = "Bags here:";
 export const NO_BAGS_TEXT = "No bags here.";
 export const OPEN_DESK_LABEL = "Open desk page";
+/** A finished bag's list: its packing page (buy the return label, print, Mark shipped). */
+export const PACK_AND_SHIP_LABEL = "Pack and ship";
 
 /** The list of what this tab saved and what went wrong (collapsed). */
 export function recentScansLabel(n: number): string {

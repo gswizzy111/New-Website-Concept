@@ -1,6 +1,7 @@
 import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
+import { packCodePath } from "@/lib/intake/codes";
 import type {
   AssignRequest, CapacityConflict, DoneRequest, HolderFull, LocationKind, LocationRef, MoveRequest, ReleaseRequest, TrackActionResponse,
   TrackBagSummary, TrackCardSummary, TrackOrderSummary, TrackSlotSummary,
@@ -101,6 +102,8 @@ export type CardList = {
   close?: TrackCardSummary[];
   /** A desk's or holder's list: the place is switched off (a card picked from it says so). */
   off?: boolean;
+  /** A finished bag (every card that goes back is done): its packing page (the return label, print, Mark shipped). */
+  packHref?: string;
 };
 
 /** What the page shows under the top panel. */
@@ -206,7 +209,9 @@ export function bagCardList(source: "bag" | "order", code: string, customer: str
 }
 
 export function listOfBag(bag: TrackBagSummary): CardList {
-  return bagCardList("bag", bag.code, bag.customer, bag.cards);
+  const list = bagCardList("bag", bag.code, bag.customer, bag.cards);
+  // A finished bag ships on its own ("ship each bag when done"): "Pack and ship" opens its packing page
+  return bag.complete && bag.cardCount > 0 ? { ...list, packHref: packCodePath(bag.code) } : list;
 }
 
 /** An order's cards in its bags (cards not received yet are in no bag: left out). */

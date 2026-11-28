@@ -42,6 +42,9 @@ import { labelHref } from "@/lib/label-link";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
+import { OrderBagLabels } from "@/components/intake/order-bag-labels";
+import { packagesPaidFor } from "@/lib/intake/packing-view";
+import { LabelHistory } from "@/components/intake/label-history";
 import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
 import { InboundLabelsPanel, type PanelEntry } from "./inbound-labels-panel";
@@ -186,8 +189,11 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   ]);
 
   if (order.status === "shipped_back" && order.tracking_number) {
-    // Auto-advance to delivered if Shippo confirms delivery
-    if (returnTrack?.trackingStatus?.status === "DELIVERED") {
+    // Auto-advance to delivered if Shippo confirms delivery. Not while an order
+    // shipped bag by bag has a package still out: its tracking number is only
+    // the last package's (lib/intake/shipping/bag-shipments.ts)
+    const { bagShipmentsHoldDelivery } = await import("@/lib/intake/shipping/bag-shipments");
+    if (returnTrack?.trackingStatus?.status === "DELIVERED" && !(await bagShipmentsHoldDelivery(admin, id))) {
       await Promise.all([
         admin.from("orders").update({ status: "delivered" }).eq("id", id),
         admin.from("order_events").insert({
@@ -205,6 +211,28 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   // Refunded (payment, or every card): its bag label still prints, marked REFUNDED (lib/intake/refunded-order.ts)
   const refundedForLabels = isRefundedOrder(order, cards ?? []);
   const orderDueDate = (order as Record<string, unknown>).due_date as string | null ?? null;
+
+  // Return to Customer: each tier bag's own label (a prep bag too), the whole
+  // order's label, and every label so far (lib/intake/shipping/bag-shipments.ts).
+  // Bag rows show when the order has 2+ bags or a bag label was ever bought;
+  // otherwise the whole-order label below is the only one, as before. Nothing
+  // changes before the bag_shipments migration or on a failed read.
+  const returnShipping = await (async () => {
+    try {
+      const { loadOrderReturnShipping } = await import("@/lib/intake/shipping/bag-shipments");
+      return await loadOrderReturnShipping(admin, id);
+    } catch (e) {
+      console.error("[order page] return labels not read:", e instanceof Error ? e.message : e);
+      return null;
+    }
+  })();
+  const { paidServiceOf } = await import("@/lib/intake/shipping/bag-label");
+  const returnPaid = paidServiceOf(order);
+  const returnPaidService = returnPaid ? [returnPaid.carrier, returnPaid.service].filter(Boolean).join(" ") : null;
+  const bagRows = returnShipping?.ready ? returnShipping.bags : [];
+  const byBag = bagRows.length >= 2 || bagRows.some((b) => b.hadLabel);
+  // The whole order's label (order page or old site), when it isn't one bag's
+  const wholeOrderLabelUrl = byBag ? returnShipping?.orderLabel?.labelUrl ?? null : (order.return_label_url as string | null);
 
   // Every label to send cards in: the order's first, then each extra (lib/inbound-labels/rules.ts)
   const extraTrack = await extraTrackPromise;
@@ -965,12 +993,30 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               )}
 
               <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-2">Return to Customer</p>
-              <ReturnLabelButton
-                orderId={order.id}
-                existingLabelUrl={order.return_label_url}
-                insuranceType={order.insurance_type}
-                insuranceDeclaredValueCents={order.insurance_declared_value_cents}
-              />
+              {(!byBag || wholeOrderLabelUrl) && (
+                <ReturnLabelButton
+                  orderId={order.id}
+                  existingLabelUrl={wholeOrderLabelUrl}
+                  insuranceType={order.insurance_type}
+                  insuranceDeclaredValueCents={order.insurance_declared_value_cents}
+                  allowAnother={!!wholeOrderLabelUrl && !!returnShipping?.ready}
+                />
+              )}
+              {/* Each tier bag ships with its own label ("ship each bag when done"; owner, Nov 28: "labels for the seperate tiers") */}
+              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} />}
+              {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Or one label for the whole order (every bag in one package)</summary>
+                  <div className="mt-2">
+                    <ReturnLabelButton
+                      orderId={order.id}
+                      existingLabelUrl={null}
+                      insuranceType={order.insurance_type}
+                      insuranceDeclaredValueCents={order.insurance_declared_value_cents}
+                    />
+                  </div>
+                </details>
+              )}
 
               {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels;
                   a refunded order's too (owner, Nov 28 2026), its label marked REFUNDED */}
@@ -979,6 +1025,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   Print baggy label
                 </PrintOrderLabels>
               </div>
+
+              {/* Every return label so far (another one replaces a package that came back or was lost) */}
+              {returnShipping?.ready && <LabelHistory entries={returnShipping.history} />}
 
               {/* Live return tracking — shown once the return label is purchased */}
               {order.tracking_number && (

@@ -14,7 +14,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { addBusinessDays } from "@/lib/intake/business-days";
 import { bagOrderCode, removedBagNote, removedBagPath } from "@/lib/intake/codes";
 import {
-  dueWords, followingTiers, moveNeededText, orderClosedText, orderScope, planRetier, retierEventText,
+  dueWords, followingTiers, labelLockText, moveNeededText, orderClosedText, orderScope, planRetier, retierEventText,
   type RetierBag, type RetierCard, type RetierOrder, type RetierPlace,
 } from "@/lib/intake/retier-plan";
 import { changeCardTier, changeOrderTier, movedAwayBagCodes, tierChangeResponse, type TierChangeResult } from "@/lib/intake/retier";
@@ -118,6 +118,37 @@ test("the target bag: an unfinished bag of the tier first, then a finished one (
   r = plan({ order: { ...ORD, status: "completed" }, cards: [moving, done], bags: [P, hist], scope: ["c1"] });
   assert.ok(r.ok && r.plan);
   assert.equal(r.plan.target.existingId, null);
+});
+
+test("return labels (ship each bag when done): a labeled bag keeps its cards and takes none; the words", () => {
+  const P = b("bP", "ultra_premium", "CD-2549-P");
+  const G = b("bG", "premium", "CD-2549-G");
+  const cards = [c("c1", { bag_id: "bP" }), c("c2", { bag_id: "bP" }), c("c3", { bag_id: "bG", tier: "premium", completed: true })];
+  // Out of a bag with its label: refused, whatever the label's state
+  for (const [status, words] of [
+    ["purchased", "Bag CD-2549-P already has its return label, so its cards can't move to another tier's bag."],
+    ["claimed", "Bag CD-2549-P's return label is being bought right now, so its cards can't move to another tier's bag."],
+    ["shipped", "Bag CD-2549-P has shipped already, so its cards can't move to another tier's bag."],
+    ["delivered", "Bag CD-2549-P has shipped already, so its cards can't move to another tier's bag."],
+  ] as const) {
+    assert.deepEqual(plan({ cards, bags: [P, G], scope: ["c1"], labels: new Map([["bP", status]]) }), { ok: false, status: 409, error: words }, status);
+    assert.equal(labelLockText("CD-2549-P", status), words);
+  }
+  // An order's tier change is refused the same way (no card leaves the labeled bag)
+  assert.deepEqual(plan({ kind: "order", cards, bags: [P, G], scope: ["c1", "c2"], labels: new Map([["bP", "purchased"]]) }),
+    { ok: false, status: 409, error: "Bag CD-2549-P already has its return label, so its cards can't move to another tier's bag." });
+  // Into a tier whose bag has its label: never that bag, a new one, and the 409 sentence says why
+  const r = plan({ cards, bags: [P, G], scope: ["c1"], labels: new Map([["bG", "shipped"]]), tierNames: { premium: "Gold" } });
+  assert.ok(r.ok && r.plan);
+  assert.deepEqual([r.plan.target.existingId, r.plan.target.code, r.plan.view.to.isNew, r.plan.view.to.passedOver], [null, "CD-2549-G2", true, ["CD-2549-G"]]);
+  assert.match(moveNeededText("card", r.plan.view, "2026-11-28"), /moves it to bag CD-2549-G2 \(new bag, due .+\)\. Bag CD-2549-G has its return label already, so no card goes in it\.$/);
+  // Without labels: the Gold bag takes it, as before (no passedOver)
+  const plain = plan({ cards, bags: [P, G], scope: ["c1"] });
+  assert.ok(plain.ok && plain.plan);
+  assert.deepEqual([plain.plan.target.existingId, plain.plan.view.to.passedOver], ["bG", undefined]);
+  // A labeled bag of another tier doesn't matter
+  const other = plan({ cards, bags: [P, G], scope: ["c1"], labels: new Map([["bX", "purchased"]]) });
+  assert.ok(other.ok && other.plan?.target.existingId === "bG");
 });
 
 test("new Bag IDs count per letter and skip a code in use", () => {
@@ -301,6 +332,7 @@ function seed(): Record<string, Row[]> {
     })),
     store_config: [],
     business_holidays: [...HOLIDAYS].map((day) => ({ day, name: "Holiday" })),
+    bag_shipments: [],
     locations: [
       { id: PLACE.clamp, code: "LOC-CLAMP-07", name: "CLAMP 07", kind: "station", station: "clamp", serial: 7, stage: "Clamp Work", capacity: 1, sort: 7, active: true, created_at: "2026-11-01T00:00:00Z" },
       { id: id("10c00000", 2), code: "LOC-SHIP", name: "Shipping", kind: "shipping", station: null, serial: null, stage: null, sort: 1000, active: true, created_at: "2026-11-01T00:00:00Z" },
@@ -425,6 +457,72 @@ test("service: refusals change nothing", async () => {
     { ok: false, status: 409, error: "This order was shipped back already, so its cards can't move to another tier's bag." });
   assert.deepEqual(await changeCardTier(admin, { cardId: CARD.d, tier: "regular", by }), { ok: true }, "an unbagged card still changes");
   assert.equal(cardRow(CARD.d).tier, "regular");
+});
+
+test("service: return labels: a bag with its label keeps its cards and takes none; one bought meanwhile stops the move", async () => {
+  const live = (bagId: string, status: string) => ({
+    id: id("0d000000", table("bag_shipments").length + 1), bag_id: bagId, order_id: O1, status, label_url: status === "claimed" ? null : "https://shippo.test/l.pdf",
+    order_label: false, claimed_at: "2026-11-27T15:00:00+00:00",
+  });
+  // Out of the labeled Platinum bag: refused, nothing written
+  table("bag_shipments").push(live(BAG.p, "purchased"));
+  let before = snapshot();
+  assert.deepEqual(await changeCardTier(admin, { cardId: CARD.a, tier: "premium", confirmMove: true, by }),
+    { ok: false, status: 409, error: "Bag CD-9100-P already has its return label, so its cards can't move to another tier's bag." });
+  assert.equal(snapshot(), before, "nothing written");
+  // A failed or replaced label doesn't hold the bag
+  table("bag_shipments")[0].status = "replaced";
+  Object.assign(table("bag_shipments")[0], { replaced_at: "2026-11-28T15:00:00+00:00", replaced_reason: "came_back" });
+  // Into the Gold bag that shipped: a new Gold bag instead
+  table("bag_shipments").push(live(BAG.g, "shipped"));
+  const asked = await changeCardTier(admin, { cardId: CARD.a, tier: "premium", by });
+  assert.ok(!asked.ok && asked.moveNeeded);
+  if (asked.ok || !asked.moveNeeded) return;
+  assert.deepEqual([asked.plan.to.bagCode, asked.plan.to.isNew, asked.plan.to.passedOver], ["CD-9100-G2", true, ["CD-9100-G"]]);
+  assert.match(asked.error, /Bag CD-9100-G has its return label already, so no card goes in it\.$/);
+  const moved = ok(await changeCardTier(admin, { cardId: CARD.a, tier: "premium", confirmMove: true, by }));
+  assert.equal(moved.moves?.[0].to.bagCode, "CD-9100-G2");
+  assert.equal(cardRow(CARD.a).bag_id, bagByCode("CD-9100-G2")!.id);
+  assert.deepEqual(table("cards").filter((x) => x.bag_id === BAG.g).map((x) => x.id), [CARD.cg], "the shipped bag kept its card and took none");
+
+  // A label bought between the plan and the move: the move stops, nothing written
+  mock.store.load({ tables: seed() });
+  const racing = createClient(mock.url, "service-role-test-key", {
+    auth: { persistSession: false },
+    global: {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        // The second read of the labels (executeMove's) sees the label bought meanwhile
+        if (url.includes("/rest/v1/bag_shipments") && (init?.method ?? "GET") === "GET") {
+          racingReads++;
+          if (racingReads === 2) table("bag_shipments").push(live(BAG.p, "claimed"));
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+    },
+  });
+  let racingReads = 0;
+  before = snapshot();
+  assert.deepEqual(await changeCardTier(racing, { cardId: CARD.a, tier: "premium", confirmMove: true, by }),
+    { ok: false, status: 409, error: "Bag CD-9100-P's return label is being bought right now, so its cards can't move to another tier's bag." });
+  assert.equal(snapshot(), before, "nothing moved");
+  // Into: the Gold bag got its label meanwhile
+  mock.store.load({ tables: seed() });
+  racingReads = 0;
+  const intoRace = createClient(mock.url, "service-role-test-key", {
+    auth: { persistSession: false },
+    global: {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/rest/v1/bag_shipments") && (init?.method ?? "GET") === "GET" && ++racingReads === 2) table("bag_shipments").push(live(BAG.g, "purchased"));
+        return fetch(input, init);
+      }) as typeof fetch,
+    },
+  });
+  before = snapshot();
+  assert.deepEqual(await changeCardTier(intoRace, { cardId: CARD.a, tier: "premium", confirmMove: true, by }),
+    { ok: false, status: 409, error: "Bag CD-9100-G got its return label meanwhile, so no card can go in it. Change the tier again: the card then goes in another bag." });
+  assert.equal(snapshot(), before, "nothing moved");
 });
 
 test("service: an order's tier moves its following bagged cards into one bag; others keep theirs", async () => {

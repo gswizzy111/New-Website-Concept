@@ -7,9 +7,10 @@ import { loadTierNames } from "@/lib/intake/data";
 import { BAG_COLUMNS, loadHolidays, loadTurnarounds } from "@/lib/intake/due-dates";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import {
-  cardLabel, followingTiers, moveNeededText, orderScope, planRetier, retierEventText,
+  cardLabel, followingTiers, labelLockText, moveNeededText, orderScope, planRetier, retierEventText,
   type MovedWords, type MovePlan, type MoveResult, type RetierBag, type RetierCard, type RetierOrder, type RetierPlan,
 } from "@/lib/intake/retier-plan";
+import { isMissingShipmentsTable, LIVE_SHIPMENT_STATUSES } from "@/lib/intake/shipping/types";
 import { refreshBagCompletion } from "@/lib/intake/stages";
 import { missingIntakeSchema } from "@/lib/intake/tier-lock";
 import { bagPlacePhrase } from "@/lib/intake/tracking/bag-home";
@@ -79,6 +80,8 @@ type Context = {
   cards: RetierCard[];
   bags: RetierBag[];
   places: Map<string, LocationRef>;
+  /** Bags with a live return label (bag_shipments): they give and take no card. */
+  labels: Map<string, string>;
   tierNames: Record<string, string>;
   turnarounds: Record<string, number | null>;
   holidays: ReadonlySet<string>;
@@ -114,12 +117,29 @@ async function loadPlaces(admin: SupabaseClient, orderId: string): Promise<{ car
   }
 }
 
+/**
+ * The order's bags that have a live return label (bought, being bought,
+ * shipped, delivered: "ship each bag when done"), bag id -> status. None
+ * before the bag_shipments migration. Throws on a failed read (a move is
+ * never planned blind).
+ */
+export async function loadBagLabels(admin: SupabaseClient, orderId: string): Promise<Map<string, string>> {
+  const { data, error } = await admin.from("bag_shipments").select("bag_id, status")
+    .eq("order_id", orderId).not("bag_id", "is", null).in("status", [...LIVE_SHIPMENT_STATUSES]);
+  if (error) {
+    if (isMissingShipmentsTable(error)) return new Map();
+    throw new Error(`the bags' return labels couldn't be read (${error.message})`);
+  }
+  return new Map(((data ?? []) as { bag_id: string; status: string }[]).map((r) => [r.bag_id, r.status]));
+}
+
 /** The order's cards, bags, their places, and what a new bag's due date needs. Throws on a failed read. */
 async function loadContext(admin: SupabaseClient, order: Order): Promise<Context> {
-  const [cards, bags, at, tierNames, turnarounds, holidays] = await Promise.all([
+  const [cards, bags, at, labels, tierNames, turnarounds, holidays] = await Promise.all([
     fetchAll<RetierCard>((from, to) => admin.from("cards").select(CARD_COLUMNS).eq("order_id", order.id).order("id").range(from, to)),
     fetchAll<RetierBag>((from, to) => admin.from("tier_bags").select(BAG_COLUMNS).eq("order_id", order.id).order("id").range(from, to)),
     loadPlaces(admin, order.id),
+    loadBagLabels(admin, order.id),
     loadTierNames(admin),
     loadTurnarounds(admin),
     loadHolidays(admin),
@@ -129,6 +149,7 @@ async function loadContext(admin: SupabaseClient, order: Order): Promise<Context
     cards: cards.map((c) => ({ ...c, location_id: at.cards.get(c.id) ?? null })),
     bags: bags.map((b) => ({ ...b, location_id: at.bags.get(b.id) ?? null })),
     places: at.places,
+    labels,
     tierNames,
     turnarounds,
     holidays,
@@ -165,6 +186,19 @@ type Executed =
 async function executeMove(admin: SupabaseClient, ctx: Context, plan: RetierPlan, by: string | null): Promise<Executed> {
   const t = plan.target;
   const now = new Date().toISOString();
+
+  // 0. A return label bought since the plan was read: that package keeps its cards and takes none
+  let labels: Map<string, string>;
+  try {
+    labels = await loadBagLabels(admin, ctx.order.id);
+  } catch (e) {
+    return { ok: false, status: 500, error: `Couldn't check the bags' return labels. Nothing was changed. (${errText(e)})` };
+  }
+  const leaving = plan.view.from.find((f) => labels.has(f.bagId));
+  if (leaving) return { ok: false, status: 409, error: labelLockText(leaving.bagCode, labels.get(leaving.bagId)!) };
+  if (t.existingId && labels.has(t.existingId)) {
+    return { ok: false, status: 409, error: `Bag ${t.code} got its return label meanwhile, so no card can go in it. Change the tier again: the card then goes in another bag.` };
+  }
   let openBox: LocationRef | null = null;
   if (t.toOpenBags) {
     try {
@@ -299,7 +333,7 @@ async function planAndMove(
     }
     const scope = input.scope.kind === "card" ? [input.scope.cardId] : orderScope(ctx.cards, input.from, input.tier);
     const planned = planRetier({
-      kind: input.scope.kind, order: ctx.order, cards: ctx.cards, bags: ctx.bags, places: ctx.places,
+      kind: input.scope.kind, order: ctx.order, cards: ctx.cards, bags: ctx.bags, places: ctx.places, labels: ctx.labels,
       scope, tier: input.tier, tierNames: ctx.tierNames, turnarounds: ctx.turnarounds, holidays: ctx.holidays,
     });
     if (!planned.ok) return planned;
