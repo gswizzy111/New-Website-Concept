@@ -270,8 +270,9 @@ function autoresponseKind(value: string | null): "opt_out" | "opt_in" | "help" |
 }
 
 export type InboundDecision = {
-  /** What sms_inbound.keyword stores: the keyword as typed ("STOP"), or null for a normal text. */
+  /** The keyword as typed ("STOP", "UNSUBSCRIBE"), for sms_opt_events.keyword; null for a normal text. */
   keyword: string | null;
+  /** What sms_inbound.keyword stores: 'opt_out' | 'opt_in' | 'help', or null for a normal text. */
   kind: "opt_out" | "opt_in" | "help" | null;
   /** Record this in sms_opt_events (source 'keyword'). */
   optEvent: "opt_out" | "opt_in" | null;
@@ -297,7 +298,8 @@ export function decideInbound(i: { text: string; autoresponseType: string | null
   const word = keywordWord(i.text);
   const marked = autoresponseKind(i.autoresponseType);
   const parsed = parseKeyword(i.text);
-  const keywordText = (word || (i.autoresponseType ?? "").trim().toUpperCase()).slice(0, 20) || null;
+  // A long sentence Telnyx read as a keyword (its AI opt-out detection) is logged by its type
+  const keywordText = (word && word.length <= 20 ? word : (i.autoresponseType ?? "").trim().toUpperCase()).slice(0, 20) || null;
 
   if (marked === "opt_out" || (marked !== "opt_in" && marked !== "help" && parsed === "opt_out")) {
     return { keyword: keywordText, kind: "opt_out", optEvent: "opt_out", telnyxReplied: marked !== null, sendHelp: false, forward: false };

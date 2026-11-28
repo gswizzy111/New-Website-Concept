@@ -23,7 +23,8 @@
 --                     thecarddoc1.com, shares this table): any error only
 --                     raises a warning.
 -- 6. claim_sms_messages(p_limit): the send job (/api/cron/sms-send) takes
---    due texts atomically (FOR UPDATE SKIP LOCKED).
+--    due texts atomically (FOR UPDATE SKIP LOCKED): order texts, and
+--    waitlist texts that were held for texting hours.
 --
 -- Additive and rerunnable: "if not exists", "create or replace" and
 -- "drop trigger if exists" throughout. RLS on with no policies: server-side
@@ -232,10 +233,11 @@ create trigger orders_queue_sms
   execute function public.queue_order_sms();
 
 -- ── 6. The send job's claim ─────────────────────────────────────────────────
--- Takes up to p_limit due order texts (queued, send_after passed), oldest
--- first, marks them 'sending' (claimed_at now, attempts + 1) and returns
--- them. Two jobs at once never take the same row. Replies and waitlist texts
--- are sent at once by the site and never queued here.
+-- Takes up to p_limit due texts (queued, send_after passed), oldest first,
+-- marks them 'sending' (claimed_at now, attempts + 1) and returns them. Two
+-- jobs at once never take the same row. Order texts, and waitlist texts sent
+-- outside texting hours (queued with their text for the next opening).
+-- Replies are sent at once by the site and never queued.
 create or replace function public.claim_sms_messages(p_limit int)
 returns setof sms_messages
 language plpgsql
@@ -252,7 +254,7 @@ begin
        from sms_messages q
       where q.status = 'queued'
         and q.send_after <= now()
-        and q.kind in ('received', 'completed', 'shipped')
+        and q.kind in ('received', 'completed', 'shipped', 'waitlist_open')
       order by q.send_after, q.created_at
       limit greatest(1, least(coalesce(p_limit, 20), 100))
       for update skip locked

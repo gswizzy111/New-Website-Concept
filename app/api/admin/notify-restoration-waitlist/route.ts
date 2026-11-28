@@ -113,8 +113,10 @@ async function sendText(personId: string, phone: string, message: string, key: s
  * instead, and only to people who ticked the text box when they signed up (an
  * sms_consents row from the waitlist, matched by their row, else by phone) and
  * haven't replied STOP, each ending with "Reply STOP to opt out."; phones with
- * no text opt-in are counted (textsNoOptIn), not texted. Until then, Textbelt
- * as before.
+ * no text opt-in are counted (textsNoOptIn), not texted. Outside texting hours
+ * (12:00-20:00 Eastern) those texts are saved and go out at noon Eastern
+ * (textsQueued; the send job checks STOP again then). Until then, Textbelt as
+ * before.
  *
  * Body: ids (at most 25; the page sends a longer list in parts), the message
  * texts, and since: when the page loaded its list, by the server's clock, kept
@@ -281,6 +283,7 @@ export async function POST(request: Request) {
   const textedOnly: string[] = [];
   let textsNoOptIn = 0;
   let textsOptedOut = 0;
+  let textsQueued = 0;
   let textError: string | null = null;
   const viaTelnyx = smsConfigured();
   if (viaTelnyx) {
@@ -293,6 +296,7 @@ export async function POST(request: Request) {
       createdBy: (await getAdminSession())?.username ?? null,
     });
     textsSent = telnyx.sent;
+    textsQueued = telnyx.queued;
     textsNoOptIn = telnyx.noOptIn;
     textsOptedOut = telnyx.optedOut;
     textError = telnyx.error;
@@ -325,7 +329,7 @@ export async function POST(request: Request) {
     failed,
     alreadyNotified: alreadyDone.length,
     textsVia: viaTelnyx ? "telnyx" : textbeltKey ? "textbelt" : null,
-    ...(viaTelnyx ? { textsNoOptIn, textsOptedOut } : {}),
+    ...(viaTelnyx ? { textsNoOptIn, textsOptedOut, textsQueued } : {}),
     ...(textError ? { textError } : {}),
     ...(textMarkError ? { error: `Texts went out, but some couldn't be marked as notified: ${textMarkError}` } : {}),
   }, { status: textMarkError ? 500 : 200 });
@@ -346,8 +350,8 @@ async function sendTelnyxTexts({ admin, people, matchWaitlistId, text, createdBy
   matchWaitlistId: boolean;
   text: (name: string | null) => string;
   createdBy: string | null;
-}): Promise<{ sent: number; textedIds: string[]; noOptIn: number; optedOut: number; error: string | null }> {
-  const none = { sent: 0, textedIds: [] as string[], noOptIn: 0, optedOut: 0 };
+}): Promise<{ sent: number; queued: number; textedIds: string[]; noOptIn: number; optedOut: number; error: string | null }> {
+  const none = { sent: 0, queued: 0, textedIds: [] as string[], noOptIn: 0, optedOut: 0 };
   const withPhone = people.filter((p) => (p.phone ?? "").trim());
   const ids = people.map((p) => p.id);
   const phones = [...new Set(withPhone.map((p) => toE164(p.phone)).filter((p): p is string => !!p))];
@@ -387,6 +391,8 @@ async function sendTelnyxTexts({ admin, people, matchWaitlistId, text, createdBy
 
   const plan = planWaitlistTexts(people, consents, stopped, { matchWaitlistId });
   let sent = 0;
+  // Outside texting hours: saved, and sent at noon Eastern (they count as reached)
+  let queued = 0;
   const textedIds: string[] = [];
   let lastError: string | null = null;
   for (let i = 0; i < plan.texts.length; i += TELNYX_CONCURRENCY) {
@@ -396,7 +402,8 @@ async function sendTelnyxTexts({ admin, people, matchWaitlistId, text, createdBy
     );
     results.forEach((r, j) => {
       if (r.ok) {
-        sent++;
+        if (r.queued) queued++;
+        else sent++;
         textedIds.push(...group[j].ids);
         return;
       }
@@ -405,9 +412,10 @@ async function sendTelnyxTexts({ admin, people, matchWaitlistId, text, createdBy
       lastError = r.error;
     });
   }
-  const failedCount = plan.texts.length - sent;
+  const failedCount = plan.texts.length - sent - queued;
   return {
     sent,
+    queued,
     textedIds,
     noOptIn: plan.noOptIn,
     optedOut: plan.optedOut,

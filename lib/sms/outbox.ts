@@ -3,7 +3,7 @@ import { PREVIEW_MODE } from "@/lib/preview";
 import { smsConfigured } from "@/lib/sms/config";
 import { isMissingTable } from "@/lib/sms/db";
 import { toE164, maskPhone } from "@/lib/sms/phone";
-import { nextSendTime, sendWindowForState, insideWindow, type SendWindow } from "@/lib/sms/quiet-hours";
+import { nextSendTime, sendWindowForState, type SendWindow } from "@/lib/sms/quiet-hours";
 import { sendSms, TELNYX_OPTED_OUT_CODE, type SendSmsResult } from "@/lib/sms/telnyx";
 import { gsm, orderSmsText, type OrderSmsKind } from "@/lib/sms/templates";
 import { trackingLink } from "@/lib/tracking-carrier";
@@ -31,7 +31,11 @@ import { isOptedOut, recordOptEvent } from "@/lib/sms/opt-outs";
  * no answer, a 5xx or a timeout -> 'unknown', never retried (it may have
  * gone out).
  *
- * sendOneOffSms() sends a reply or a waitlist text at once and logs it.
+ * sendOneOffSms() sends a reply or a waitlist text at once and logs it. A
+ * waitlist text outside texting hours (12:00-20:00 Eastern) is queued with
+ * its text for the next opening instead; the send job then sends it after
+ * checking the opt-out, the consent and the 24-hour duplicate rule again
+ * (and expires it after 24 hours, like order texts).
  */
 
 export type ProcessSmsOutboxResult = { sent: number; held: number; skipped: number; failed: number; expired: number; notSetUp?: boolean };
@@ -63,13 +67,16 @@ export type SkipReason =
   | "not_us_number"
   | "opted_out"
   | "superseded"
-  | "already_sent";
+  | "already_sent"
+  | "no_text";
 
 export type OutboxRow = {
   id: string;
   order_id: string | null;
   kind: string;
   to_phone: string;
+  /** Waitlist texts carry their text from the start; order texts get it when sent. */
+  body?: string | null;
   attempts: number;
   created_at: string;
 };
@@ -154,6 +161,30 @@ export function decideOrderText(i: {
   return { action: "send", to, text };
 }
 
+/** What to do with a claimed waitlist text (queued outside texting hours). Pure. */
+export function decideWaitlistText(i: {
+  row: OutboxRow;
+  optedOut: boolean;
+  hasConsent: boolean;
+  /** The same text already went (or may have gone) to this phone in the last 24 hours. */
+  duplicate: boolean;
+  now: Date;
+}): OrderTextDecision {
+  const { row, now } = i;
+  const to = toE164(row.to_phone);
+  if (!to) return { action: "skip", reason: "not_us_number" };
+  const text = (row.body ?? "").trim();
+  if (!text) return { action: "skip", reason: "no_text" };
+  if (i.optedOut) return { action: "skip", reason: "opted_out" };
+  if (!i.hasConsent) return { action: "skip", reason: "no_consent" };
+  if (i.duplicate) return { action: "skip", reason: "already_sent" };
+  const created = Date.parse(row.created_at);
+  if (!Number.isFinite(created) || now.getTime() - created > ORDER_TEXT_MAX_AGE_MS) return { action: "expire" };
+  const next = nextSendTime(now, WAITLIST_WINDOW);
+  if (next) return { action: "hold", sendAfter: next };
+  return { action: "send", to, text };
+}
+
 export type SendOutcome =
   | { kind: "sent"; patch: Record<string, unknown> }
   | { kind: "retry"; patch: Record<string, unknown>; stopRun: boolean }
@@ -197,6 +228,10 @@ export interface OutboxStore {
   optedOut(phone: string): Promise<boolean>;
   /** Kinds of the order's other texts that are queued, sending, sent or delivered. */
   otherKinds(orderId: string, exceptId: string): Promise<string[]>;
+  /** The phone has a waitlist text consent. */
+  waitlistConsent(phone: string): Promise<boolean>;
+  /** Another row sent (or maybe sent) the same text to the phone in the last 24 hours. */
+  sentRecently(phone: string, kind: string, body: string, exceptId: string): Promise<boolean>;
   update(id: string, patch: Record<string, unknown>): Promise<void>;
   /** Claimed rows that weren't tried: back to 'queued' as they were. */
   release(ids: string[], patch?: Record<string, unknown>): Promise<void>;
@@ -238,12 +273,23 @@ export async function runOutbox(deps: {
         break;
       }
       try {
-        const order = row.order_id ? await store.order(row.order_id) : null;
-        const consentPhone = row.order_id ? await store.consentPhone(row.order_id) : null;
-        const phone = toE164(consentPhone);
-        const optedOut = phone ? await store.optedOut(phone) : false;
-        const otherKinds = row.order_id ? await store.otherKinds(row.order_id, row.id) : [];
-        const d = decideOrderText({ row, order, consentPhone, optedOut, otherKinds, now: now() });
+        let d: OrderTextDecision;
+        let order: OutboxOrder | null = null;
+        if (row.kind === "waitlist_open") {
+          const phone = toE164(row.to_phone);
+          const body = (row.body ?? "").trim();
+          const optedOut = phone ? await store.optedOut(phone) : false;
+          const hasConsent = phone ? await store.waitlistConsent(phone) : false;
+          const duplicate = phone && body ? await store.sentRecently(phone, row.kind, body, row.id) : false;
+          d = decideWaitlistText({ row, optedOut, hasConsent, duplicate, now: now() });
+        } else {
+          order = row.order_id ? await store.order(row.order_id) : null;
+          const consentPhone = row.order_id ? await store.consentPhone(row.order_id) : null;
+          const phone = toE164(consentPhone);
+          const optedOut = phone ? await store.optedOut(phone) : false;
+          const otherKinds = row.order_id ? await store.otherKinds(row.order_id, row.id) : [];
+          d = decideOrderText({ row, order, consentPhone, optedOut, otherKinds, now: now() });
+        }
 
         if (d.action === "skip") {
           await store.update(row.id, { status: "skipped", skip_reason: d.reason });
@@ -270,7 +316,7 @@ export async function runOutbox(deps: {
             // 'unknown' is counted with failed: it needs a person to look
             result.failed++;
           }
-          if (o.kind !== "sent") console.error(`[sms] ${row.kind} text for order ${order?.order_number ?? row.order_id} to ${maskPhone(d.to)}: ${o.kind}: ${r.error}`);
+          if (o.kind !== "sent") console.error(`[sms] ${row.kind} text${row.order_id ? ` for order ${order?.order_number ?? row.order_id}` : ""} to ${maskPhone(d.to)}: ${o.kind}: ${r.error}`);
         }
       } catch (err) {
         // A read failed: nothing went out; try again at the next run
@@ -352,6 +398,25 @@ export function supabaseOutboxStore(db: Db = createAdminClient()): OutboxStore {
       check(error, "order texts");
       return (data ?? []).map((r) => String(r.kind));
     },
+    async waitlistConsent(phone) {
+      const { data, error } = await db.from("sms_consents").select("id").eq("phone_e164", phone).eq("source", "waitlist").limit(1);
+      check(error, "waitlist consent");
+      return (data?.length ?? 0) > 0;
+    },
+    async sentRecently(phone, kind, body, exceptId) {
+      const { data, error } = await db
+        .from("sms_messages")
+        .select("id")
+        .eq("to_phone", phone)
+        .eq("kind", kind)
+        .eq("body", body)
+        .neq("id", exceptId)
+        .in("status", ["sent", "delivered", "unknown", "sending"])
+        .gte("created_at", new Date(Date.now() - 24 * 3_600_000).toISOString())
+        .limit(1);
+      check(error, "recent texts");
+      return (data?.length ?? 0) > 0;
+    },
     async update(id, patch) {
       const { error } = await db.from("sms_messages").update(patch).eq("id", id);
       if (error) console.error(`[sms] couldn't save text ${id}:`, error.message);
@@ -379,7 +444,11 @@ export async function processSmsOutbox(o?: { limit?: number; budgetMs?: number }
 
 // ── One-off texts (replies, waitlist) ────────────────────────────────────────
 
-/** Waitlist texts go out only while it's 9:00-20:00 in both Eastern and Pacific time (12:00-20:00 ET). */
+/**
+ * Texting hours for waitlist texts: 9:00-20:00 in both Eastern and Pacific
+ * time, so 12:00-20:00 Eastern. Outside them a waitlist text waits for noon
+ * Eastern in the queue.
+ */
 export const WAITLIST_WINDOW: SendWindow = { zones: ["America/New_York", "America/Los_Angeles"], openHour: 9, closeHour: 20, known: true };
 
 export type OneOffInput = {
@@ -392,11 +461,18 @@ export type OneOffInput = {
   allowWithoutConsent?: boolean;
 };
 
+export type OneOffResult = {
+  ok: boolean;
+  error: string | null;
+  /** A waitlist text outside texting hours: saved, and goes out at the next opening (noon Eastern). */
+  queued?: boolean;
+};
+
 export interface OneOffStore {
   optedOut(phone: string): Promise<boolean>;
   /** reply: the phone texted us (last 60 days) or has any consent. waitlist_open: a waitlist consent. */
   hasConsent(phone: string, kind: OneOffInput["kind"]): Promise<boolean>;
-  /** The same text to the same phone in the last 24 hours that went (or may have gone) out. */
+  /** The same text to the same phone in the last 24 hours that went, may have gone or is waiting to go out. */
   sentRecently(phone: string, kind: OneOffInput["kind"], body: string): Promise<boolean>;
   insert(row: Record<string, unknown>): Promise<{ id: string } | { error: string; notSetUp: boolean }>;
   update(id: string, patch: Record<string, unknown>): Promise<void>;
@@ -409,7 +485,7 @@ const NOT_SET_UP = "Texts aren't set up yet.";
 export async function runOneOff(
   i: OneOffInput,
   deps: { store: OneOffStore; send: Sender; now?: () => Date; retryWaitMs?: number },
-): Promise<{ ok: boolean; error: string | null }> {
+): Promise<OneOffResult> {
   const now = deps.now ?? (() => new Date());
   const { store } = deps;
   const to = toE164(i.to);
@@ -418,9 +494,6 @@ export async function runOneOff(
   if (!text) return { ok: false, error: "The text is empty." };
   if (text.length > 1000) return { ok: false, error: "The text is too long (1,000 characters at most)." };
   if (i.kind !== "reply" && i.kind !== "waitlist_open") return { ok: false, error: "Unknown text type." };
-  if (i.kind === "waitlist_open" && !insideWindow(now(), WAITLIST_WINDOW)) {
-    return { ok: false, error: "Waitlist texts only go out between 12 PM and 8 PM Eastern (9 AM to 5 PM Pacific), so nobody is texted early or late. Try again then." };
-  }
 
   const base = { kind: i.kind, to_phone: to, order_id: i.orderId ?? null, created_by: i.createdBy ?? null };
   const logSkip = async (reason: SkipReason, error: string) => {
@@ -440,6 +513,16 @@ export async function runOneOff(
   }
 
   const nowIso = now().toISOString();
+  // Outside texting hours a waitlist text waits in the queue for the next
+  // opening; the send job checks it all again then
+  if (i.kind === "waitlist_open") {
+    const next = nextSendTime(now(), WAITLIST_WINDOW);
+    if (next) {
+      const queued = await store.insert({ ...base, body: text, status: "queued", send_after: next.toISOString(), attempts: 0 });
+      if ("error" in queued) return { ok: false, error: queued.notSetUp ? NOT_SET_UP : `Couldn't queue the text: ${queued.error}` };
+      return { ok: true, error: null, queued: true };
+    }
+  }
   const inserted = await store.insert({ ...base, body: text, status: "sending", claimed_at: nowIso, attempts: 1 });
   if ("error" in inserted) return { ok: false, error: inserted.notSetUp ? NOT_SET_UP : `Couldn't log the text, so it wasn't sent: ${inserted.error}` };
 
@@ -488,7 +571,7 @@ export function supabaseOneOffStore(db: Db = createAdminClient()): OneOffStore {
         .eq("to_phone", phone)
         .eq("kind", kind)
         .eq("body", body)
-        .in("status", ["sending", "sent", "delivered", "unknown"])
+        .in("status", ["queued", "sending", "sent", "delivered", "unknown"])
         .gte("created_at", since)
         .limit(1);
       if (error) return false;
@@ -515,9 +598,12 @@ export function supabaseOneOffStore(db: Db = createAdminClient()): OneOffStore {
  * admin test text), numbers without consent: a waitlist consent for
  * waitlist_open; for a reply, a text from that number in the last 60 days or
  * any consent. A waitlist text already sent to the number in the last 24
- * hours isn't sent again. `error` carries Telnyx's own words on a refusal.
+ * hours (or waiting to go) isn't sent again. Outside texting hours
+ * (12:00-20:00 Eastern) a waitlist text is queued for noon Eastern and the
+ * answer is { ok: true, queued: true }. `error` carries Telnyx's own words
+ * on a refusal.
  */
-export async function sendOneOffSms(i: OneOffInput): Promise<{ ok: boolean; error: string | null }> {
+export async function sendOneOffSms(i: OneOffInput): Promise<OneOffResult> {
   if (PREVIEW_MODE || !smsConfigured()) return { ok: false, error: NOT_SET_UP };
   try {
     return await runOneOff(i, { store: supabaseOneOffStore(), send: sendSms });

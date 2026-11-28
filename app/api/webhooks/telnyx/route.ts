@@ -59,7 +59,8 @@ export async function POST(request: Request) {
   if (!event) return Response.json({ ok: true, ignored: "unreadable" });
   if (event.type === "other") return Response.json({ ok: true, ignored: event.eventType });
 
-  if (event.type === "message.sent" || event.type === "message.finalized") {
+  // message.sent / message.finalized: what happened to a text we sent
+  if (event.type !== "message.received") {
     try {
       await markDelivery(event.messageId, event.status, event.error);
       // A carrier-side STOP block found on delivery: never text that number again
@@ -74,7 +75,7 @@ export async function POST(request: Request) {
     return Response.json({ ok: true });
   }
 
-  // message.received
+  // message.received: a customer texted us
   const decision = decideInbound({ text: event.text, autoresponseType: event.autoresponseType });
   const stored = await storeInbound(event, decision);
   if (stored.duplicate) return Response.json({ ok: true, duplicate: true });

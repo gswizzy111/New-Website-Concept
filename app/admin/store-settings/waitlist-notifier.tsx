@@ -49,7 +49,7 @@ export function WaitlistNotifier({
   const [emailBody, setEmailBody] = useState(DEFAULT_EMAIL_BODY);
   const [smsMessage, setSmsMessage] = useState(DEFAULT_SMS);
   const [sending, setSending] = useState(false);
-  const [result, setResult] = useState<{ sent: number; texts: number; already: number; noOptIn: number; optedOut: number; textError: string | null } | null>(null);
+  const [result, setResult] = useState<{ sent: number; texts: number; queued: number; already: number; noOptIn: number; optedOut: number; textError: string | null } | null>(null);
   const [failed, setFailed] = useState<{ email: string; reason: string }[]>([]);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState("");
@@ -121,6 +121,8 @@ export function WaitlistNotifier({
     // Telnyx texts (once set up): phones with no text opt-in or that replied STOP aren't texted
     let noOptIn = 0;
     let optedOut = 0;
+    // Telnyx texts outside texting hours: saved, they go out at noon Eastern
+    let queued = 0;
     let textError: string | null = null;
     const failures: { email: string; reason: string }[] = [];
     const remaining = new Set(ids);
@@ -131,7 +133,7 @@ export function WaitlistNotifier({
       for (let i = 0; i < ids.length; i += PART_SIZE) {
         const part = ids.slice(i, i + PART_SIZE);
         let res: Response;
-        let data: { error?: string; sent?: number; texts?: number; notified?: string[]; failed?: { email: string; reason: string }[]; alreadyNotified?: number; textsNoOptIn?: number; textsOptedOut?: number; textError?: string };
+        let data: { error?: string; sent?: number; texts?: number; notified?: string[]; failed?: { email: string; reason: string }[]; alreadyNotified?: number; textsNoOptIn?: number; textsOptedOut?: number; textsQueued?: number; textError?: string };
         try {
           res = await fetch("/api/admin/notify-restoration-waitlist", {
             method: "POST",
@@ -149,6 +151,7 @@ export function WaitlistNotifier({
         already += data.alreadyNotified ?? 0;
         noOptIn += data.textsNoOptIn ?? 0;
         optedOut += data.textsOptedOut ?? 0;
+        queued += data.textsQueued ?? 0;
         if (data.textError) textError = data.textError;
         failures.push(...(data.failed ?? []));
         for (const id of data.notified ?? []) remaining.delete(id);
@@ -161,7 +164,7 @@ export function WaitlistNotifier({
       }
     } finally {
       if (!stopped) setSince(null);
-      if (!stopped || sent > 0 || texts > 0 || already > 0) setResult({ sent, texts, already, noOptIn, optedOut, textError });
+      if (!stopped || sent > 0 || texts > 0 || queued > 0 || already > 0) setResult({ sent, texts, queued, already, noOptIn, optedOut, textError });
       setFailed(failures);
       setSelected(new Set(remaining));
       setProgress(null);
@@ -286,6 +289,11 @@ export function WaitlistNotifier({
           {result.already > 0 && <span className="text-muted-foreground"> · {result.already} already notified, skipped</span>}
           {result.noOptIn > 0 && <span className="text-muted-foreground"> · {result.noOptIn} phone{result.noOptIn !== 1 ? "s" : ""} not texted (no text opt-in)</span>}
           {result.optedOut > 0 && <span className="text-muted-foreground"> · {result.optedOut} not texted (replied STOP)</span>}
+        </p>
+      )}
+      {result && result.queued > 0 && (
+        <p className="text-sm text-muted-foreground font-medium">
+          {result.queued} text{result.queued !== 1 ? "s" : ""} will go out at noon Eastern (texting hours)
         </p>
       )}
       {result?.textError && <p className="text-sm text-amber-700 font-medium">{result.textError}</p>}

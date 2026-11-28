@@ -120,13 +120,8 @@ export async function storeInbound(e: InboundText, decision: InboundDecision): P
 export async function applyInboundOptEvent(e: InboundText, decision: InboundDecision, stored: StoredInbound): Promise<void> {
   if (!decision.optEvent || stored.duplicate || stored.notSetUp) return;
   if (decision.optEvent === "opt_in" && !stored.id) return;
-  const { error } = await recordOptEvent(inboundPhone(e.from), decision.optEvent, keywordForLog(e.text), "keyword");
+  const { error } = await recordOptEvent(inboundPhone(e.from), decision.optEvent, decision.keyword, "keyword");
   if (error) console.error(`[sms] ${decision.optEvent} from ${maskPhone(inboundPhone(e.from))} not recorded:`, error);
-}
-
-function keywordForLog(text: string): string | null {
-  const word = String(text ?? "").trim().replace(/\s+/g, " ").toUpperCase().slice(0, 40);
-  return word || null;
 }
 
 /** Who the number belongs to: the best text consent and its order or waitlist row. */
