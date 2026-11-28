@@ -57,8 +57,13 @@ function roundedRect(x: number, y: number, w: number, h: number, r: number): str
 
 export type LabelPdfResult = { bytes: Uint8Array; brandFonts: boolean };
 
-/** One PDF page per label page. */
-export async function renderLabelPdf(pages: LabelPage[], meta: { title: string }): Promise<LabelPdfResult> {
+/**
+ * One PDF page per label page. `actualSize` (default true): ask viewers to
+ * print at actual size, never "fit to page" (labels); false leaves the
+ * viewer's own choice (the customer's packing slip, printed on letter paper
+ * or shrunk onto a 4 x 6 label).
+ */
+export async function renderLabelPdf(pages: LabelPage[], meta: { title: string; actualSize?: boolean }): Promise<LabelPdfResult> {
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   doc.setTitle(meta.title);
@@ -66,7 +71,7 @@ export async function renderLabelPdf(pages: LabelPage[], meta: { title: string }
   doc.setCreator("The Card Doc admin");
   doc.setProducer("The Card Doc admin");
   // Ask viewers to print at actual size, never "fit to page"
-  doc.catalog.getOrCreateViewerPreferences().setPrintScaling(PrintScaling.None);
+  if (meta.actualSize !== false) doc.catalog.getOrCreateViewerPreferences().setPrintScaling(PrintScaling.None);
 
   const used = new Set<FontRole>();
   for (const p of pages) for (const e of p.elements) if (e.kind === "text") used.add(e.font);
