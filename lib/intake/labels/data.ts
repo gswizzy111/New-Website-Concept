@@ -1,5 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { fetchAll } from "@/lib/fetch-all";
 import { cardCode, qrUrl, tierDisplayName, tierRank } from "@/lib/intake/codes";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { PREGRADE_SERVICE_IDS, pregradeOnLabel } from "@/lib/pregrade";
 import type { BagSummary } from "@/lib/intake/types";
 import { CONTENT_WIDTH_CONFIG_KEY, STOCK_CONFIG_KEY, normalizeLabelSettings, type LabelStockId } from "./stock";
@@ -26,6 +28,7 @@ type BagRow = {
 
 type CardRow = {
   id: string;
+  order_id: string;
   bag_id: string | null;
   card_seq: number | null;
   card_code: string | null;
@@ -46,6 +49,11 @@ type CardRow = {
  * come fastest tier first, then by batch. A card's row has the PG field only
  * when its pre-grade was paid for or submitted (pregradeOnLabel: read from
  * the order's pre-grade service lines and its flagged cards).
+ *
+ * A refunded order (lib/intake/refunded-order.ts: payment refunded, or every
+ * card refunded; its cards may still be here, to ship back): every card in
+ * the bag is listed, refunded ones too, and the bag is `refunded` (the label
+ * says REFUNDED). Every card of the order is read for that (paged).
  */
 export async function loadLabelBags(
   admin: SupabaseClient,
@@ -70,11 +78,16 @@ export async function loadLabelBags(
   if (!bagRows.length) return { bags: [], error: null };
 
   const [orders, cards, tiers, pregradeLines, flagged] = await Promise.all([
-    admin.from("orders").select("id, order_number, customer_name").in("id", orderIds),
-    admin
-      .from("cards")
-      .select("id, bag_id, card_seq, card_code, card_name, card_set, card_year, card_number, status, pregrade_selected, pregrade_result, pregrade_submitted_at")
-      .in("bag_id", bagRows.map((b) => b.id)),
+    admin.from("orders").select("id, order_number, customer_name, payment_status").in("id", orderIds),
+    // Every card of the order(s), bagged or not: the bags' rows, and whether every card was refunded
+    fetchAll<CardRow>((from, to) =>
+      admin
+        .from("cards")
+        .select("id, order_id, bag_id, card_seq, card_code, card_name, card_set, card_year, card_number, status, pregrade_selected, pregrade_result, pregrade_submitted_at")
+        .in("order_id", orderIds)
+        .order("id")
+        .range(from, to))
+      .then((data) => ({ data, error: null }), (e: unknown) => ({ data: null, error: { message: e instanceof Error ? e.message : String(e) } })),
     admin.from("restoration_settings").select("tier, display_name"),
     // How many pre-grades each order paid for, and its flagged cards (any status, bagged or not: as the order page counts them)
     admin.from("order_services").select("order_id, quantity").in("order_id", orderIds).in("service_id", PREGRADE_SERVICE_IDS),
@@ -85,7 +98,10 @@ export async function loadLabelBags(
   if (pregradeLines.error) return { bags: [], error: pregradeLines.error.message };
   if (flagged.error) return { bags: [], error: flagged.error.message };
 
-  const orderById = new Map((orders.data ?? []).map((o) => [o.id as string, o as { order_number: string; customer_name: string | null }]));
+  const orderById = new Map((orders.data ?? []).map((o) => [o.id as string, o as { order_number: string; customer_name: string | null; payment_status: string | null }]));
+  const allCards = cards.data ?? [];
+  // Refunded orders: their labels list every card in the bag, refunded ones too, and say REFUNDED
+  const refundedOrders = new Set(orderIds.filter((id) => isRefundedOrder(orderById.get(id) ?? {}, allCards.filter((c) => c.order_id === id))));
   const names: Record<string, string> = {};
   for (const t of (tiers.data ?? []) as { tier: string; display_name: string | null }[]) if (t.display_name) names[t.tier] = t.display_name;
 
@@ -96,8 +112,8 @@ export async function loadLabelBags(
   const pgByOrder = new Map(orderIds.map((id) => [id, pregradeOnLabel(paidFor.get(id) ?? 0, flaggedCards.filter((c) => c.order_id === id))]));
 
   const cardsByBag = new Map<string, CardRow[]>();
-  for (const c of (cards.data ?? []) as CardRow[]) {
-    if (!c.bag_id || c.status === "refunded" || c.card_seq == null) continue;
+  for (const c of allCards) {
+    if (!c.bag_id || c.card_seq == null || (c.status === "refunded" && !refundedOrders.has(c.order_id))) continue;
     (cardsByBag.get(c.bag_id) ?? cardsByBag.set(c.bag_id, []).get(c.bag_id)!).push(c);
   }
 
@@ -119,6 +135,7 @@ export async function loadLabelBags(
         receivedOn: b.received_on,
         dueDate: b.due_date,
         dueStatus: b.due_status,
+        ...(refundedOrders.has(b.order_id) ? { refunded: true } : {}),
         cards: (cardsByBag.get(b.id) ?? [])
           .sort((x, y) => (x.card_seq ?? 0) - (y.card_seq ?? 0))
           .map((c) => ({

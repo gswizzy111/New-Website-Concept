@@ -7,7 +7,7 @@ import { loadTierNames } from "@/lib/intake/data";
 import { BAG_COLUMNS, loadHolidays, loadTurnarounds } from "@/lib/intake/due-dates";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import {
-  cardLabel, moveNeededText, orderScope, planRetier, retierEventText,
+  cardLabel, followingTiers, moveNeededText, orderScope, planRetier, retierEventText,
   type MovedWords, type MovePlan, type MoveResult, type RetierBag, type RetierCard, type RetierOrder, type RetierPlan,
 } from "@/lib/intake/retier-plan";
 import { refreshBagCompletion } from "@/lib/intake/stages";
@@ -424,7 +424,9 @@ export async function changeCardTier(
  * PATCH /api/admin/orders/[id]/tier: the order's tier (e.g. a prep order to
  * a restoration). Price and payment are left as they are. Cards with no tier
  * of their own follow the order, and so do cards carrying the old order tier
- * or a prep tier; cards given their own different tier keep it. Bagged cards
+ * (a prep order's prep cards under either name: followingTiers); cards given
+ * their own different tier keep it, a restoration order's prep cards
+ * included (they stay in their Prep bag). Bagged cards
  * that follow move into the order's bag for the new tier (asks first:
  * `confirmMove`).
  */
@@ -466,10 +468,12 @@ export async function changeOrderTier(
       return { ok: false, status: 500, error: error.message };
     }
     savedTier = !!data?.length;
-    // Cards that carried the old tier (or a prep tier) follow the order; cards
-    // given their own different tier keep it
-    const cardTiers = [...new Set([from, "prep", "prep_standard"].filter((t): t is string => !!t))];
-    const { error: cardsErr } = await admin.from("cards").update({ tier }).eq("order_id", order.id).in("tier", cardTiers);
+    // Cards that carried the old tier (a prep order's prep cards under either name) follow the order; cards
+    // given their own different tier keep it, a restoration order's prep cards included (their own Prep bag)
+    const cardTiers = followingTiers(from);
+    const { error: cardsErr } = cardTiers.length
+      ? await admin.from("cards").update({ tier }).eq("order_id", order.id).in("tier", cardTiers)
+      : { error: null };
     if (cardsErr) console.error("[retier] cards' tiers not updated with the order:", cardsErr.message);
   }
   if (savedTier || movedSomething) {

@@ -42,6 +42,7 @@ import { labelHref } from "@/lib/label-link";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
 import { InboundLabelsPanel, type PanelEntry } from "./inbound-labels-panel";
 import { loadInboundLabels } from "@/lib/inbound-labels/data";
@@ -50,6 +51,8 @@ import { siteUrl } from "@/lib/site-url";
 import {
   NOT_SET_UP_TEXT, anotherPackageLines, dollars, extraLabelPath, inboundInsuranceCents, inboundLabelEntries, labelRefusal, paidInboundService,
 } from "@/lib/inbound-labels/rules";
+import { loadPaymentLinkPanel } from "@/lib/payment-links";
+import { PaymentLinkPanel } from "./payment-link-panel";
 
 export const dynamic = "force-dynamic";
 
@@ -109,6 +112,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
     // Extra labels to send cards in (lib/inbound-labels; the first label stays on the order)
     loadInboundLabels(admin, id),
   ]);
+  // Send payment link: the links sent, and whether a new one can go (lib/payment-links.ts)
+  const linkPanel = await loadPaymentLinkPanel(admin, order, events ?? [], { showDropoff: !!showDropoff });
   const versionIds = [...new Set((sigRows ?? []).map((s) => s.terms_version_id))];
   const { data: versionRows } = versionIds.length ? await admin.from("terms_versions").select("id, version").in("id", versionIds) : { data: [] };
   const versionOf = new Map((versionRows ?? []).map((v) => [v.id, v.version as string]));
@@ -197,6 +202,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   }
 
   const address = order.ship_from_address as Record<string, string> | null;
+  // Refunded (payment, or every card): its bag label still prints, marked REFUNDED (lib/intake/refunded-order.ts)
+  const refundedForLabels = isRefundedOrder(order, cards ?? []);
   const orderDueDate = (order as Record<string, unknown>).due_date as string | null ?? null;
 
   // Every label to send cards in: the order's first, then each extra (lib/inbound-labels/rules.ts)
@@ -244,7 +251,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               📥 Receiving &amp; labels
             </AdminLink>
             {/* One tap: fills missing tiers, bags the cards, prints every bag's label */}
-            <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} size="sm" refreshAfterBagging />
+            <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} size="sm" refreshAfterBagging />
             <ResendConfirmationButton orderId={order.id} />
             <AccountInviteButton orderId={order.id} customerEmail={order.customer_email} />
             <DeleteOrderButton orderId={order.id} orderNumber={order.order_number} />
@@ -272,7 +279,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   {isFull ? "Fully Refunded" : "Partial Refund Issued"}
                 </p>
                 <p className={`text-sm font-semibold ${isFull ? "text-red-600" : "text-amber-700"}`}>
-                  {formatCurrency(refunded)} refunded{isFull ? "" : ` · ${formatCurrency(total - refunded)} remaining`}
+                  {formatCurrency(refunded)} refunded{linkPanel.repaidCents > 0 ? ` · paid again by payment link: ${formatCurrency(linkPanel.repaidCents)}` : ""}{isFull ? "" : ` · ${formatCurrency(total - refunded)} remaining`}
                 </p>
               </div>
               {isFull && (
@@ -743,7 +750,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               const loyaltyPct: number = (order.loyalty_discount_percent as number) ?? 0;
               const loyaltyCents = loyaltyPct > 0 ? Math.round(subtotalCents * loyaltyPct / 100) : 0;
               const effectiveDiscountCents = Math.max(discountCents, loyaltyCents);
-              const knownSum = subtotalCents - effectiveDiscountCents + taxCents + shippingCents + instagramCents + insuranceCents + slabCents + pregradeCents + signatureCents - gcApplied;
+              // Paid again by payment link after a refund: in the total, not in its parts
+              const repaidCents = linkPanel.repaidCents;
+              const knownSum = subtotalCents - effectiveDiscountCents + taxCents + shippingCents + instagramCents + insuranceCents + slabCents + pregradeCents + signatureCents - gcApplied + repaidCents;
               const residual = totalCents - knownSum;
               // Any unaccounted residual > $0.50 is shown as a catch-all for older orders missing data
               const unaccountedCents = residual > 50 ? residual : 0;
@@ -776,6 +785,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               if (signatureCents > 0) rows.push({ label: "Signature Confirmation", cents: signatureCents, style: "text-muted-foreground" });
               if (unaccountedCents > 0) rows.push({ label: "Other charges (slab crack, add-ons — check Stripe)", cents: unaccountedCents, style: "text-amber-700" });
               if (gcApplied > 0) rows.push({ label: "Gift Card Applied", cents: -gcApplied, style: "text-green-600" });
+              if (repaidCents > 0) rows.push({ label: "Paid again by payment link (after the refund)", cents: repaidCents });
 
               return (
                 <div className="bg-white rounded-xl border border-border p-6">
@@ -877,6 +887,26 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               </div>
             ) : null}
 
+            {/* Send payment link: orders refunded or cancelled by mistake, and unpaid orders whose checkout expired */}
+            <PaymentLinkPanel
+              orderId={order.id}
+              offer={linkPanel.offer}
+              unavailable={linkPanel.unavailable}
+              tableMissing={linkPanel.tableMissing}
+              links={linkPanel.links.map((l) => ({
+                id: l.id,
+                amountCents: l.amount_cents,
+                status: l.effective,
+                url: l.effective === "created" ? l.checkout_url : null,
+                createdBy: l.created_by,
+                createdAt: l.created_at,
+                expiresAt: l.expires_at,
+                emailedTo: l.emailed_to,
+                emailError: l.email_error,
+                paidAt: l.paid_at,
+              }))}
+            />
+
             {/* Shipping (the ship check's "All good: ready to ship" links here) */}
             <div id="shipping" className="scroll-mt-20 bg-white rounded-xl border border-border p-6">
               <h2 className="font-heading font-black text-lg text-foreground mb-3">Shipping</h2>
@@ -940,9 +970,10 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 insuranceDeclaredValueCents={order.insurance_declared_value_cents}
               />
 
-              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels */}
+              {/* The bag label, right under the return label (owner, Nov 25 2026): the same one-tap print as the header's Print labels;
+                  a refunded order's too (owner, Nov 28 2026), its label marked REFUNDED */}
               <div className="mt-3">
-                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} variant="primary" refreshAfterBagging>
+                <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} variant="primary" refreshAfterBagging>
                   Print baggy label
                 </PrintOrderLabels>
               </div>

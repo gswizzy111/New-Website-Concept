@@ -39,6 +39,10 @@ const aliases = {
     });
     // Next.js's server-only marker is not a package here: an empty module in tests
     b.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "intake-empty" }));
+    // The Shippo SDK is imported by directory (lib/kit-shipping.ts, through the
+    // Stripe webhook), which Next.js's bundler resolves and Node's ESM loader
+    // doesn't: point it at the directory's index.js (still external)
+    b.onResolve({ filter: /^shippo\/models\/[a-z]+$/ }, (args) => ({ path: `${args.path}/index.js`, external: true }));
     b.onLoad({ filter: /.*/, namespace: "intake-empty" }, () => ({ contents: "", loader: "js" }));
   },
 };

@@ -87,10 +87,12 @@ test("which changes ask the server first (no plain confirm, nothing written unti
   // Not in a bag: the page's own confirm, as before
   assert.equal(cardChangeAsksServer({ bagged: false, tier: "ultra_premium" }, "premium"), false);
 
-  // The order's switch: cards with no own tier, the old tier or a prep tier follow the order
+  // The order's switch: cards with no own tier or the old tier follow the order (a prep order's prep cards too)
   assert.equal(orderChangeAsksServer([null], "ultra_premium", "premium"), true);
   assert.equal(orderChangeAsksServer(["ultra_premium"], "ultra_premium", "premium"), true);
-  assert.equal(orderChangeAsksServer(["prep_standard"], "ultra_premium", "premium"), true);
+  assert.equal(orderChangeAsksServer(["prep_standard"], "prep", "premium"), true);
+  // A restoration order's prep card keeps prep: it stays in its Prep bag
+  assert.equal(orderChangeAsksServer(["prep_standard"], "ultra_premium", "premium"), false);
   // A bagged card with its own other tier keeps it: nothing bagged moves
   assert.equal(orderChangeAsksServer(["elite"], "ultra_premium", "premium"), false);
   // Already the new tier, or no bagged card at all

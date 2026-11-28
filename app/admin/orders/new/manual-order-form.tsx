@@ -17,7 +17,12 @@ function newYorkToday(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
 
-type TierOrCustom = RestorationTierId | "custom" | "";
+/**
+ * A card's service: a restoration tier, "custom" (the custom price), "prep"
+ * (PSA Prep at the custom price, saved as tier 'prep': its own Prep bag and
+ * label, never the order's restoration tier) or "" (the order's).
+ */
+type TierOrCustom = RestorationTierId | "custom" | "prep" | "";
 type CardRow = {
   id: string;
   name: string;
@@ -35,9 +40,9 @@ function emptyCard(defaultTier: TierOrCustom): CardRow {
   return { id: crypto.randomUUID(), name: "", tier: defaultTier };
 }
 
-/** A tier's per-card price as the admin set it, priced as /api/admin/orders prices it (no declared value, so Diamond is $0). */
+/** A tier's per-card price as the admin set it, priced as /api/admin/orders prices it (no declared value, so Diamond is $0). Custom and PSA Prep: the custom price. */
 function tierPrice(tiers: RestorationTier[], tier: TierOrCustom): number | null {
-  if (!tier || tier === "custom") return null;
+  if (!tier || tier === "custom" || tier === "prep") return null;
   const t = tiers.find((x) => x.id === tier);
   return t ? getCardPriceCents(t) : null;
 }
@@ -68,7 +73,9 @@ function parseCSVLine(line: string): string[] {
   return result;
 }
 
-const TIER_NAME_MAP: Record<string, RestorationTierId> = {
+const TIER_NAME_MAP: Record<string, TierOrCustom> = {
+  prep: "prep",
+  "psa prep": "prep",
   regular: "regular",
   expedited: "expedited",
   premium: "premium",
@@ -380,7 +387,8 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
             zip,
           } : {}),
           order_date: orderDate,
-          restoration_tier: (defaultTier && defaultTier !== "custom") ? defaultTier : undefined,
+          // (PSA Prep is a card's service, not a restoration tier: the cards carry it)
+          restoration_tier: (defaultTier && defaultTier !== "custom" && defaultTier !== "prep") ? defaultTier : undefined,
           price_per_card_cents: customPriceCents > 0 ? customPriceCents : undefined,
           due_date: dueDate || undefined,
           notes: notes || undefined,
@@ -620,10 +628,11 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                 {t.name} — {fmt(getCardPriceCents(t))}/card
               </option>
             ))}
+            <option value="prep">PSA Prep (custom price)</option>
             <option value="custom">Custom Price</option>
           </select>
         </div>
-        {(defaultTier === "custom" || defaultTier === "" || cards.some((c) => c.tier === "custom")) && (
+        {(defaultTier === "custom" || defaultTier === "prep" || defaultTier === "" || cards.some((c) => c.tier === "custom" || c.tier === "prep")) && (
           <div>
             <label className={label}>
               Custom Price per Card{" "}
@@ -751,6 +760,7 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                       {t.name} — {fmt(getCardPriceCents(t))}
                     </option>
                   ))}
+                  <option value="prep">PSA Prep</option>
                   <option value="custom">Custom</option>
                 </select>
                 {price > 0 && (
@@ -774,7 +784,7 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
             <span className="text-sm text-muted-foreground">
               {filledCards.length} card{filledCards.length !== 1 ? "s" : ""}
               {allSameTier && filledCards[0].tier && filledCards[0].tier !== "custom" && (
-                <span className="ml-1 text-xs">({tiers.find((t) => t.id === filledCards[0].tier)?.name})</span>
+                <span className="ml-1 text-xs">({filledCards[0].tier === "prep" ? "PSA Prep" : tiers.find((t) => t.id === filledCards[0].tier)?.name})</span>
               )}
             </span>
             <span className="text-xl font-black text-foreground">{totalCents > 0 ? fmt(totalCents) : "—"}</span>
