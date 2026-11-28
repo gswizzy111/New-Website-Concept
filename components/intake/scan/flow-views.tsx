@@ -300,7 +300,7 @@ export function PickedCard({
   const notes = cardNoteList(card);
   const actions = cardActions(card);
   const hints = moveHints(card);
-  const bagList = !!from && (from.source === "bag" || from.source === "order");
+  const bagSource = from?.source === "bag" || from?.source === "order" ? from.source : null;
   const several = !!from && from.cards.length > 1;
   const label = cardPhotoLabel(card);
   return (
@@ -311,7 +311,7 @@ export function PickedCard({
           {backLabel(from.source, from.title)}
         </button>
       )}
-      {direct && bagList && from && (
+      {direct && bagSource && from && (
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
           <div className="min-w-0">
             <p className="text-sm font-bold text-muted-foreground">
@@ -319,10 +319,10 @@ export function PickedCard({
             </p>
             <p className="text-sm text-muted-foreground">{listCountText(from.done, from.total)}</p>
           </div>
-          {several && (from.source === "bag" || from.source === "order") && (
+          {several && (
             <button type="button" onClick={onBack} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-3 text-sm font-bold text-primary hover:border-primary/40 ${focusRing}`}>
               <ListChecks className="size-4" strokeWidth={1.75} aria-hidden="true" />
-              {seeAllLabel(from.source, from.title, from.cards.length)}
+              {seeAllLabel(bagSource, from.title, from.cards.length)}
             </button>
           )}
         </div>
@@ -522,10 +522,10 @@ function CardPickItem({ card, kind, now, onPick }: { card: TrackCardSummary; kin
           </span>
           <span className="block text-base font-bold text-foreground break-words">{card.name?.trim() || "No card name"}</span>
           {kind === "bag" ? (
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm">
-              <MapPin className={`size-3.5 shrink-0 ${card.done && !grey ? "text-green-700" : "text-muted-foreground"}`} strokeWidth={1.75} aria-hidden="true" />
-              <span data-card-place className={`font-bold ${card.done && !grey ? "text-green-800" : "text-foreground"}`}>{placeLine(card)}</span>
-              {step && <span className="text-muted-foreground">· {step}</span>}
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5">
+              <MapPin className={`size-4 shrink-0 ${card.done && !grey ? "text-green-700" : "text-muted-foreground"}`} strokeWidth={1.75} aria-hidden="true" />
+              <span data-card-place className={`text-base font-bold ${card.done && !grey ? "text-green-800" : "text-foreground"}`}>{placeLine(card)}</span>
+              {step && <span className="text-sm text-muted-foreground">· {step}</span>}
             </span>
           ) : (
             <span className="block text-sm text-muted-foreground">{customerTierLine(card)} · {dueLine(card.dueDate).text}</span>
