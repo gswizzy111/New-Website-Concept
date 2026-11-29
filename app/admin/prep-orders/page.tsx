@@ -93,7 +93,7 @@ export default async function PrepOrdersPage({
             <div className="flex items-center gap-3 mb-1">
               <h1 className="font-heading font-black text-3xl text-foreground">Prep Orders</h1>
               <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-100 text-blue-700">
-                10–15 day turnaround
+                7–10 day turnaround
               </span>
             </div>
             <p className="text-muted-foreground text-sm">{all.length} total orders · {formatCurrency(totalRevenue)} collected</p>

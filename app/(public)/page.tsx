@@ -85,7 +85,7 @@ const FAQ = [
   },
   {
     q: "How long does it take?",
-    a: "Prep typically turns around in 10–15 business days. Restorations range from 2–3 months (Bronze) down to 5–10 business days (Diamond) depending on the tier you choose, or skip the queue with Fast Pass.",
+    a: "Prep typically turns around in 7–10 business days. Restorations range from 2–3 months (Bronze) down to 5–10 business days (Diamond) depending on the tier you choose, or skip the queue with Fast Pass.",
   },
 ];
 
