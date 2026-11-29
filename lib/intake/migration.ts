@@ -218,7 +218,7 @@ export function historicalDue(
   turnaroundMaxDays: PlanInput["turnaroundMaxDays"],
   holidays: ReadonlySet<string>,
 ): { dueDate: string | null; dueStatus: DueStatus; turnaroundDays: number | null } {
-  const due = computeDueDate({ receivedOn, turnaroundDays: turnaroundMaxDays[tier] ?? null, holidays, historical: true });
+  const due = computeDueDate({ receivedOn, turnaroundDays: turnaroundMaxDays[tier] ?? null, holidays, historical: true, tier });
   return { dueDate: due.due_date, dueStatus: due.due_status, turnaroundDays: due.turnaround_days };
 }
 

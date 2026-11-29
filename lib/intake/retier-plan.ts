@@ -284,6 +284,7 @@ export function planRetier(input: {
       turnaroundDays: input.turnarounds?.[tier] ?? null,
       holidays: input.holidays ?? new Set<string>(),
       historical: source === "migration",
+      tier,
     });
     target = {
       existingId: null, code: bagCode(order.order_number, tier, batch), tier, batch, receivedOn,

@@ -1,4 +1,4 @@
-import { normalizeTier, tierRank } from "@/lib/intake/codes";
+import { isDngTier, normalizeTier, tierRank } from "@/lib/intake/codes";
 
 /**
  * Return shipping, one package per tier bag. The owner (Nov 28, 2026): "make
@@ -19,12 +19,16 @@ import { normalizeTier, tierRank } from "@/lib/intake/codes";
  * Pure: used by the checkout routes and the order builder alike.
  */
 
-/** The tier groups that each ship back in their own package, in bag order (fastest tier first, prep last). */
+/**
+ * The tier groups that each ship back in their own package, in bag order
+ * (fastest tier first, prep last). DO NOT WORK / DNG is never a group: its
+ * cards go back in another bag's package (staff only; never in a checkout).
+ */
 export function returnGroups(tiers: readonly (string | null | undefined)[]): string[] {
   const groups = new Set<string>();
   for (const t of tiers) {
     const tier = normalizeTier(t);
-    if (tier) groups.add(tier);
+    if (tier && !isDngTier(tier)) groups.add(tier);
   }
   return [...groups].sort((a, b) => tierRank(a) - tierRank(b) || a.localeCompare(b));
 }
@@ -83,6 +87,8 @@ export function addsReturnShipment(existing: readonly (string | null | undefined
   if (!added) return false;
   if (existing.length === 0) return false; // an order with no cards yet: its first package is already paid for
   if (existing.some((t) => !normalizeTier(t))) return false;
+  // Only DO NOT WORK / DNG cards so far: their one package is the one the added cards go in
+  if (isDngTier(added) || existing.every((t) => isDngTier(t))) return false;
   return !returnGroups(existing).includes(added);
 }
 

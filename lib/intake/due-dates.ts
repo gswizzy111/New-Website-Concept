@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { addBusinessDays, DEFAULT_HOLIDAYS, holidaySet, isDay, nyToday } from "@/lib/intake/business-days";
-import { normalizeTier } from "@/lib/intake/codes";
+import { isDngTier, normalizeTier } from "@/lib/intake/codes";
 import type { DueStatus, IntakeResult, TierBagRow } from "@/lib/intake/types";
 
 /**
@@ -25,6 +25,8 @@ export type DueDateResult = {
 
 /**
  * A bag's due date and status:
+ * - a DO NOT WORK / DNG bag (`tier` 'dng'): no work, so no due date ever: due
+ *   null, 'pending' (never "needs review" or "SET DATE"; the pages say "No work")
  * - no received day: due null, 'missing_received_date'
  * - no turnaround for the tier: due null, 'needs_review'
  * - historical (Historical Order Setup; past settings unknown): the date, 'needs_review'
@@ -35,8 +37,11 @@ export function computeDueDate(input: {
   turnaroundDays: number | null;
   holidays: ReadonlySet<string>;
   historical?: boolean;
+  /** The bag's tier: a DO NOT WORK / DNG bag gets no due date. */
+  tier?: string | null;
 }): DueDateResult {
   const { receivedOn, turnaroundDays, holidays, historical = false } = input;
+  if (isDngTier(input.tier)) return NO_WORK_DUE;
   const turnaround = turnaroundDays != null && Number.isInteger(turnaroundDays) && turnaroundDays >= 0 ? turnaroundDays : null;
   if (!receivedOn || !isDay(receivedOn)) return { due_date: null, due_status: "missing_received_date", turnaround_days: turnaround };
   if (turnaround == null) return { due_date: null, due_status: "needs_review", turnaround_days: null };
@@ -46,6 +51,9 @@ export function computeDueDate(input: {
     turnaround_days: turnaround,
   };
 }
+
+/** A DO NOT WORK / DNG bag's due values: none (it isn't worked on). */
+export const NO_WORK_DUE: Readonly<DueDateResult> = { due_date: null, due_status: "pending", turnaround_days: null };
 
 function positiveInt(v: unknown): number | null {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
@@ -178,7 +186,7 @@ export async function fillMissingDueDates(
     ]);
     for (const bag of bags) {
       const turnaround = bag.turnaround_days ?? turnarounds[normalizeTier(bag.tier) ?? ""] ?? null;
-      const due = computeDueDate({ receivedOn: bag.received_on, turnaroundDays: turnaround, holidays, historical: bag.source === "migration" });
+      const due = computeDueDate({ receivedOn: bag.received_on, turnaroundDays: turnaround, holidays, historical: bag.source === "migration", tier: bag.tier });
       if (!due.due_date) continue;
       const { data: rows, error: upErr } = await admin.from("tier_bags")
         .update(due)
@@ -248,7 +256,7 @@ export async function setBagReceivedOn(
   if (bag.due_status !== "manual") {
     const turnaround = bag.turnaround_days ?? (await turnaroundFor(admin, bag.tier));
     const holidays = input.holidays ?? (await loadHolidays(admin));
-    const due = computeDueDate({ receivedOn: input.receivedOn, turnaroundDays: turnaround, holidays, historical: bag.source === "migration" });
+    const due = computeDueDate({ receivedOn: input.receivedOn, turnaroundDays: turnaround, holidays, historical: bag.source === "migration", tier: bag.tier });
     Object.assign(patch, due);
   }
 

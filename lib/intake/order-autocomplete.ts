@@ -1,4 +1,5 @@
 import "server-only";
+import { isNotWorkedOn } from "@/lib/intake/no-work";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ORDER_STATUSES } from "@/lib/constants";
 import { fetchAll } from "@/lib/fetch-all";
@@ -36,7 +37,7 @@ const PAID = ["paid", "partially_refunded"];
 export type AutoCompleteReason =
   /** Some non-refunded card isn't done yet (or still on its way). */
   | "not_all_done"
-  /** Every card of the order is refunded, or it has none. */
+  /** Every card of the order is refunded or DO NOT WORK / DNG, or it has none. */
   | "no_cards"
   /** Completed, Shipped Back or Delivered already. */
   | "already_done"
@@ -94,7 +95,8 @@ export function autoCompleteMessage(r: Omit<OrderAutoComplete, "message">, hasEm
 }
 
 /**
- * Mark the order Completed when every non-refunded card is done (see the
+ * Mark the order Completed when every card worked on (not refunded, not DO
+ * NOT WORK / DNG) is done (see the
  * file comment). `by`: who marked the last card done (the admin's username).
  */
 export async function completeOrderIfAllDone(admin: SupabaseClient, orderId: string, by: string | null): Promise<OrderAutoComplete> {
@@ -105,12 +107,12 @@ export async function completeOrderIfAllDone(admin: SupabaseClient, orderId: str
   };
 
   let order: { status: string | null; payment_status: string | null; order_number: string | null; customer_name: string | null; customer_email: string | null } | null;
-  let cards: { id: string; completed: boolean | null; status: string | null }[];
+  let cards: { id: string; completed: boolean | null; status: string | null; tier: string | null }[];
   try {
     const [o, c] = await Promise.all([
       admin.from("orders").select("status, payment_status, order_number, customer_name, customer_email").eq("id", orderId).maybeSingle(),
       // Paged: the API returns at most 1,000 rows per request
-      fetchAll((from, to) => admin.from("cards").select("id, completed, status").eq("order_id", orderId).order("id").range(from, to)),
+      fetchAll((from, to) => admin.from("cards").select("id, completed, status, tier").eq("order_id", orderId).order("id").range(from, to)),
     ]);
     if (o.error) throw new Error(o.error.message);
     order = o.data as typeof order;
@@ -124,7 +126,8 @@ export async function completeOrderIfAllDone(admin: SupabaseClient, orderId: str
 
   const status = order.status ?? null;
   const info = { ...base, orderNumber: order.order_number ?? null, customerName: order.customer_name ?? null, status };
-  const live = cards.filter((c) => c.status !== "refunded");
+  // Refunded and DO NOT WORK / DNG cards aren't worked on: the cards that are decide
+  const live = cards.filter((c) => !isNotWorkedOn(c));
   if (!live.length) return { ...info, reason: "no_cards" };
   if (live.some((c) => c.completed !== true)) return { ...info, reason: "not_all_done" };
   if (status && DONE_STATUSES.includes(status)) return { ...info, reason: "already_done" };

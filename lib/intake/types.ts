@@ -172,6 +172,12 @@ export type IntakeCard = {
   tierSource: "card" | "order" | null;
   status: string;
   refunded: boolean;
+  /**
+   * DO NOT WORK / DNG (its tier is 'dng', lib/intake/no-work.ts): tracked and
+   * bagged like any card (its own bag, letter X), but never worked on: no
+   * step, no Done, not in any "N of M done". Refunded wins when both.
+   */
+  dng: boolean;
   customerPhotos: string[];        // cards.photo_urls
   catalogImageUrl: string | null;
   receivingPhotos: string[];       // cards.receiving_photo_urls
@@ -234,10 +240,17 @@ export type BagSummary = {
   source: BagSource;
   createdAt: string;
   createdBy: string | null;
-  /** Non-refunded cards in the bag. */
+  /**
+   * A DO NOT WORK / DNG bag (tier 'dng', Bag ID letter X): its cards aren't
+   * worked on, it has no due date ("No work") and no label of its own on an
+   * order with other bags (its cards go back in another bag's package).
+   */
+  dng: boolean;
+  /** Non-refunded cards in the bag (a DO NOT WORK bag: its DNG cards). */
   cardCount: number;
+  /** Cards worked on that are done (never a DO NOT WORK / DNG card). */
   completedCount: number;
-  /** Computed from the cards now: every non-refunded card is done (and there is at least one). */
+  /** Computed from the cards now: every card worked on is done (and there is at least one); never a DO NOT WORK bag. */
   complete: boolean;
   /** The bag's unfinished cards are at different steps. */
   stagesDiffer: boolean;
@@ -278,6 +291,8 @@ export type OrderIntakeCounts = {
   notReceived: number;     // total - received
   completed: number;
   refunded: number;
+  /** DO NOT WORK / DNG cards (not refunded): in `total`, never worked on. */
+  dng: number;
   missingImage: number;
   missingTier: number;
   missingReceivedDate: number;

@@ -5,10 +5,11 @@ import { fetchAll } from "@/lib/fetch-all";
 import { STAGES, STAGE_INFO, currentStages, friendlyStage } from "@/lib/restoration-stages";
 import { escapeHtml, sendOrderUpdateEmail } from "@/lib/customer-email";
 import {
-  DONE_NO_STEP_TEXT, REFUNDED_NO_STEP_TEXT, bagCompletionPatch, cardStageState, furthestStageIndex, planAdvance, stepEmailsCustomer,
+  DONE_NO_STEP_TEXT, bagCompletionPatch, noWorkText, cardStageState, furthestStageIndex, planAdvance, stepEmailsCustomer,
   type AdvanceCard, type AdvancePlan, type SkipReason,
 } from "@/lib/intake/stage-plan";
 import type { NextStep, StageEventRow } from "@/lib/intake/types";
+import { isDngCard } from "@/lib/intake/no-work";
 import { completeOrderIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { returnCardsToBags, unbinReopenedBags } from "@/lib/intake/tracking/bag-places";
 import type { TrackBagPlace } from "@/lib/intake/tracking/types";
@@ -79,7 +80,7 @@ export async function setCardStage(
   ];
   try {
     read = await Promise.all([
-      admin.from("cards").select("id, card_name, current_round, completed, status").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
+      admin.from("cards").select("id, card_name, current_round, completed, status, tier").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
       admin.from("orders").select("customer_email, customer_name, order_number").eq("id", orderId).maybeSingle(),
       loadStageEvents(admin, orderId),
     ]);
@@ -91,7 +92,9 @@ export async function setCardStage(
   if (readErr) return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${readErr.message})` };
   if (!card || !order) return { ok: false, status: 404, error: "Card not found on this order" };
   // Refunded: not worked on, so no step is written (no "Restoration Update" email, no step text)
-  if (card.status === "refunded") return { ok: false, status: 409, error: REFUNDED_NO_STEP_TEXT };
+  // (so is a DO NOT WORK / DNG card: lib/intake/no-work.ts)
+  const noWork = noWorkText(card);
+  if (noWork) return { ok: false, status: 409, error: noWork };
   // Done: at no step, so no step is written (and the customer is never told a done card "moved")
   if (card.completed) return { ok: false, status: 409, error: DONE_NO_STEP_TEXT };
 
@@ -180,7 +183,7 @@ export async function advanceCards(
     read = await Promise.all([
       admin.from("orders").select("customer_email, customer_name, order_number").eq("id", input.orderId).maybeSingle(),
       // Paged, both: the API returns at most 1,000 rows per request
-      fetchAll((from, to) => admin.from("cards").select("id, card_name, completed, current_round, status, awaiting_arrival, bag_id")
+      fetchAll((from, to) => admin.from("cards").select("id, card_name, completed, current_round, status, tier, awaiting_arrival, bag_id")
         .eq("order_id", input.orderId).order("created_at").order("id").range(from, to)),
       loadStageEvents(admin, input.orderId),
     ]);
@@ -198,6 +201,8 @@ export async function advanceCards(
       current: st.current,
       completed: st.completed,
       refunded: c.status === "refunded",
+      // DO NOT WORK / DNG: never at a step, never done (planAdvance skips it as "dng")
+      dng: isDngCard(c as { tier?: string | null }),
       awaiting: !!c.awaiting_arrival,
       round: st.round,
       furthest: st.furthestIndex,
@@ -300,7 +305,7 @@ export async function refreshBagCompletion(
   try {
     const [{ data: bags, error: bErr }, { data: cards, error: cErr }] = await Promise.all([
       admin.from("tier_bags").select("id, completed_at, source, orders(status)").in("id", ids),
-      admin.from("cards").select("bag_id, completed, completed_at, status").in("bag_id", ids),
+      admin.from("cards").select("bag_id, completed, completed_at, status, tier").in("bag_id", ids),
     ]);
     if (bErr || cErr) throw new Error((bErr ?? cErr)!.message);
     const now = new Date().toISOString();
@@ -308,7 +313,7 @@ export async function refreshBagCompletion(
       const order = bag.orders as { status?: string } | { status?: string }[] | null;
       const patch = bagCompletionPatch(
         { completed_at: bag.completed_at as string | null, source: bag.source as string | null },
-        (cards ?? []).filter((c) => c.bag_id === bag.id) as { completed: boolean | null; completed_at: string | null; status: string | null }[],
+        (cards ?? []).filter((c) => c.bag_id === bag.id) as { completed: boolean | null; completed_at: string | null; status: string | null; tier: string | null }[],
         now,
         (Array.isArray(order) ? order[0] : order)?.status ?? null,
       );

@@ -1,6 +1,6 @@
 import { ORDER_STATUSES, type OrderStatus } from "@/lib/constants";
 import { toNyDate } from "@/lib/intake/business-days";
-import { compareCardsForSeq, effectiveTier, normalizeTier, qrUrl, tierDisplayName, tierLetter, tierRank } from "@/lib/intake/codes";
+import { compareCardsForSeq, effectiveTier, isDngTier, normalizeTier, qrUrl, tierDisplayName, tierLetter, tierRank } from "@/lib/intake/codes";
 import { cardStageState, keepsHistoricalCompletion, stageGroups } from "@/lib/intake/stage-plan";
 import type {
   BagSummary, CompletionStatus, IntakeCard, IntakeCardRow, IntakeOrder, IntakeOrderRow, OrderIntake,
@@ -64,6 +64,8 @@ export function cardView(
 ): IntakeCard {
   const tier = effectiveTier(row.tier, order.restorationTier);
   const refunded = row.status === "refunded";
+  // DO NOT WORK / DNG: tracked like any card, never worked on (lib/intake/no-work.ts)
+  const dng = !refunded && isDngTier(tier);
   const customerPhotos = (row.photo_urls ?? []).filter(Boolean);
   const receivingPhotos = (row.receiving_photo_urls ?? []).filter(Boolean);
   const awaitingArrival = !!row.awaiting_arrival;
@@ -89,6 +91,7 @@ export function cardView(
     tierSource: normalizeTier(row.tier) ? "card" : tier ? "order" : null,
     status: row.status ?? "active",
     refunded,
+    dng,
     customerPhotos,
     catalogImageUrl: row.catalog_image_url,
     receivingPhotos,
@@ -100,7 +103,7 @@ export function cardView(
     bagCode: bag?.bag_code ?? null,
     completed: !!row.completed,
     completedAt: row.completed_at,
-    stage: cardStageState(row, events),
+    stage: cardStageState({ ...row, tier: dng ? "dng" : row.tier }, events),
     flags: {
       missingImage: customerPhotos.length === 0 && receivingPhotos.length === 0,
       missingTier: !tier,
@@ -112,7 +115,10 @@ export function cardView(
 /**
  * `cards`: the bag's cards (any order; refunded ones are left out of the
  * counts and label lines). A Historical Order Setup bag of a finished order
- * stays complete even if its old cards were never ticked done.
+ * stays complete even if its old cards were never ticked done. DO NOT WORK /
+ * DNG cards are on the label lines but never in the done counts: a DO NOT
+ * WORK bag (tier 'dng') counts its DNG cards in `cardCount` and is never
+ * complete.
  */
 export function bagView(
   bag: TierBagRow,
@@ -123,8 +129,11 @@ export function bagView(
   lastDueChangeAt?: string | null,
 ): BagSummary {
   const live = [...cards].filter((c) => !c.refunded).sort(byCardNumber);
-  const groups = stageGroups(live);
-  const completedCount = live.filter((c) => c.completed).length;
+  // The cards worked on (not DO NOT WORK / DNG)
+  const work = live.filter((c) => !c.dng);
+  const dngBag = isDngTier(bag.tier);
+  const groups = stageGroups(work);
+  const completedCount = work.filter((c) => c.completed).length;
   return {
     id: bag.id,
     orderId: bag.order_id,
@@ -148,9 +157,10 @@ export function bagView(
     source: bag.source,
     createdAt: bag.created_at,
     createdBy: bag.created_by,
-    cardCount: live.length,
+    dng: dngBag,
+    cardCount: dngBag ? live.length : work.length,
     completedCount,
-    complete: (live.length > 0 && completedCount === live.length) || (!!bag.completed_at && keepsHistoricalCompletion(bag, order.status)),
+    complete: !dngBag && ((work.length > 0 && completedCount === work.length) || (!!bag.completed_at && keepsHistoricalCompletion(bag, order.status))),
     stagesDiffer: groups.length > 1,
     stageGroups: groups,
     cards: live.map((c) => ({ id: c.id, seq: c.seq, code: c.code, qrUrl: c.qrUrl, name: c.name, set: c.set, number: c.number })),
@@ -190,9 +200,9 @@ export function receivingStatus(cards: readonly Pick<IntakeCard, "refunded" | "r
   return received === live.length ? "received" : "partially received";
 }
 
-/** Every non-refunded card done: "all cards done"; some: "partially completed"; none: "in progress". */
-export function completionStatus(cards: readonly Pick<IntakeCard, "refunded" | "completed">[]): CompletionStatus {
-  const live = cards.filter((c) => !c.refunded);
+/** Every card worked on (not refunded, not DO NOT WORK / DNG) done: "all cards done"; some: "partially completed"; none: "in progress". */
+export function completionStatus(cards: readonly (Pick<IntakeCard, "refunded" | "completed"> & { dng?: boolean })[]): CompletionStatus {
+  const live = cards.filter((c) => !c.refunded && !c.dng);
   const done = live.filter((c) => c.completed).length;
   if (live.length && done === live.length) return "all cards done";
   return done ? "partially completed" : "in progress";
@@ -229,8 +239,9 @@ export function buildOrderIntake(input: {
       received: live.filter((c) => c.receivedAt).length,
       awaiting: live.filter((c) => c.awaitingArrival).length,
       notReceived: live.filter((c) => !c.receivedAt).length,
-      completed: live.filter((c) => c.completed).length,
+      completed: live.filter((c) => c.completed && !c.dng).length,
       refunded: cards.length - live.length,
+      dng: live.filter((c) => c.dng).length,
       missingImage: live.filter((c) => c.flags.missingImage).length,
       missingTier: live.filter((c) => c.flags.missingTier).length,
       missingReceivedDate: live.filter((c) => c.flags.missingReceivedDate).length,

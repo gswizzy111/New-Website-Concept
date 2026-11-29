@@ -145,7 +145,7 @@ async function receiveOnce(
       out.push({ id: b.existingId, code: b.code, tier: b.tier, tierName: b.tierName, batch: b.batch, created: false, cardIds: b.cardIds, receivedOn: input.receivedOn, dueDate: row.due_date as string | null, dueStatus: row.due_status as DueStatus });
       continue;
     }
-    const due = computeDueDate({ receivedOn: input.receivedOn, turnaroundDays: turnarounds[b.tier] ?? null, holidays });
+    const due = computeDueDate({ receivedOn: input.receivedOn, turnaroundDays: turnarounds[b.tier] ?? null, holidays, tier: b.tier });
     const { data: row, error } = await admin.from("tier_bags").insert({
       order_id: input.orderId, tier: b.tier, batch: b.batch, bag_code: b.code, received_on: input.receivedOn,
       ...due, source: "receiving", created_by: input.by,
