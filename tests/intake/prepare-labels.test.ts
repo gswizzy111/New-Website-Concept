@@ -68,7 +68,7 @@ test("plan: Awaiting Cards receives every live card; refunded and not-arrived ca
     [["c", "d"], "premium", "likely", true],
   ]);
   assert.equal(plan.needsAnswers, true);
-  assert.deepEqual(plan.tierQuestions[0].choices.map((c) => c.key), ["fast_pass", "elite", "ultra_premium", "premium", "expedited", "regular", "prep"]);
+  assert.deepEqual(plan.tierQuestions[0].choices.map((c) => c.key), ["fast_pass", "elite", "ultra_premium", "premium", "expedited", "regular", "prep", "dng"]);
   assert.equal(plan.receivedOn, "2026-11-24");
   assert.match(plan.reason ?? "", /1 card hasn't arrived yet/);
 });

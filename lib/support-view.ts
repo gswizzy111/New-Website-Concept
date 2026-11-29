@@ -1,4 +1,5 @@
 import { ORDER_STATUSES, type OrderStatus } from "@/lib/constants";
+import { DNG_TIER, DNG_TIER_NAME } from "@/lib/intake/codes";
 
 /**
  * Shared bits of the customer support pages (/admin/support). Support staff
@@ -14,6 +15,8 @@ export const TIER_LABELS: Record<string, string> = {
   fast_pass: "Fast Pass",
   prep: "Prep",
   prep_standard: "Prep",
+  // A card-level, staff-only tier: a card that isn't worked on ($0)
+  [DNG_TIER]: DNG_TIER_NAME,
 };
 
 export function tierLabel(tier: string | null | undefined) {

@@ -16,7 +16,8 @@ import { trackingCarrier, trackingLink } from "@/lib/tracking-carrier";
 import { hasUnappliedUpgrade } from "@/lib/pending-upgrade";
 import { Download, Printer } from "lucide-react";
 import { CardRefundPill, Eyebrow, PAGE_TITLE, PANEL, PANEL_TITLE, PORTAL_LINK, PortalHeader, StatusPill, StatusTrack, TrackingPanel } from "@/components/account/portal";
-import { cardRefundBadge, isCardRefunded } from "@/lib/card-refund-badge";
+import { customerCardPill, customerCardQuiet } from "@/components/account/card-status";
+import { bulkCardCount } from "@/lib/bulk-pricing";
 import { cta } from "@/components/brand";
 import { labelHref } from "@/lib/label-link";
 import { replyToAddress } from "@/lib/resend";
@@ -467,7 +468,8 @@ export default async function OrderDetailPage({
           orderNumber={String(order.order_number)}
           customerEmail={order.customer_email}
           tier={(order.restoration_tier as RestorationTierId) ?? "regular"}
-          cardsOnOrder={cards?.length ?? 0}
+          // DO NOT WORK / DNG cards don't count toward bulk pricing (lib/bulk-pricing.ts, as the add-cards route counts)
+          cardsOnOrder={bulkCardCount(cards ?? [])}
           order={{ id: order.id, restoration_tier: order.restoration_tier, shipping_cents: order.shipping_cents, inbound_method: order.inbound_method }}
           cardTiers={(cards ?? []).map((c) => ({ tier: (c.tier as string | null) ?? null }))}
         />
@@ -570,15 +572,16 @@ export default async function OrderDetailPage({
         <h2 className={`${PANEL_TITLE} mb-5`}>Your Cards ({cards?.length ?? 0})</h2>
         <div className="flex flex-col gap-2.5">
           {cards?.map((card, i) => {
-            // A refunded card says so on its row (owner, Nov 29 2026): "Refunded", or "Partly refunded $X"
-            const refunded = isCardRefunded(card);
+            // A refunded card says so on its row (owner, Nov 29 2026): "Refunded", or "Partly refunded $X";
+            // a DO NOT WORK / DNG card: "Not being worked on" (no price, no tier name)
+            const refunded = customerCardQuiet(card);
             return (
               <div key={card.id} data-card-row={card.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 rounded-[14px] bg-chalk px-4 py-3 text-[15px]">
                 <div className="min-w-0">
                   <p className={`font-semibold break-words ${refunded ? "text-ink-soft" : "text-ink"}`}>{i + 1}. {card.card_name}</p>
                   {card.card_set && <p className="text-sm text-ink-soft">{card.card_set}</p>}
                 </div>
-                <CardRefundPill badge={cardRefundBadge(card)} />
+                <CardRefundPill badge={customerCardPill(card)} />
               </div>
             );
           })}

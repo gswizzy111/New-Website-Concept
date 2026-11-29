@@ -1,3 +1,5 @@
+import { isDngTier } from "@/lib/intake/codes";
+import { isNotWorkedOn } from "@/lib/intake/no-work";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchAll } from "@/lib/fetch-all";
@@ -78,7 +80,7 @@ type BagRow = {
 type CardRow = {
   id: string; order_id: string; bag_id: string | null; card_code: string | null; card_seq: number | null;
   card_name: string; card_set: string | null; card_number: string | null; card_year: string | null;
-  completed: boolean | null; completed_at: string | null; status: string | null;
+  completed: boolean | null; completed_at: string | null; status: string | null; tier?: string | null;
   photo_urls: string[] | null; receiving_photo_urls: string[] | null; catalog_image_url: string | null; created_at: string;
 };
 
@@ -89,8 +91,10 @@ function cardPhoto(c: CardRow): { photo: string | null; photoIsReference: boolea
 }
 
 /** How far an order is: its bags and cards, done or not. */
-export function orderProgress(status: string, bags: Pick<BagRow, "completed_at">[], cards: Pick<CardRow, "completed" | "status" | "bag_id">[]): OrderProgress {
-  const live = cards.filter((c) => c.status !== "refunded");
+export function orderProgress(status: string, bags: (Pick<BagRow, "completed_at"> & { tier?: string })[], cards: Pick<CardRow, "completed" | "status" | "bag_id" | "tier">[]): OrderProgress {
+  // Refunded and DO NOT WORK / DNG cards (and DNG bags) aren't worked on
+  const live = cards.filter((c) => !isNotWorkedOn(c));
+  bags = bags.filter((b) => !isDngTier(b.tier));
   const cardsDone = live.filter((c) => c.completed).length;
   const allCardsDone = live.length > 0 && cardsDone === live.length;
   return {
@@ -112,7 +116,7 @@ export function progressText(p: OrderProgress): string {
 }
 
 const CARD_COLUMNS =
-  "id, order_id, bag_id, card_code, card_seq, card_name, card_set, card_number, card_year, completed, completed_at, status, photo_urls, receiving_photo_urls, catalog_image_url, created_at";
+  "id, order_id, bag_id, card_code, card_seq, card_name, card_set, card_number, card_year, completed, completed_at, status, tier, photo_urls, receiving_photo_urls, catalog_image_url, created_at";
 
 /**
  * Bags whose cards were all ticked done somewhere that doesn't update bags
@@ -128,7 +132,7 @@ async function healOpenBags(admin: SupabaseClient): Promise<void> {
     for (let i = 0; i < open.length; i += 100) {
       const ids = open.slice(i, i + 100).map((b) => b.id);
       const cards = await fetchAll<{ id: string; bag_id: string; completed: boolean | null; status: string | null }>((from, to) =>
-        admin.from("cards").select("id, bag_id, completed, status").in("bag_id", ids).order("id").range(from, to));
+        admin.from("cards").select("id, bag_id, completed, status, tier").in("bag_id", ids).order("id").range(from, to));
       for (const id of ids) if (isBagComplete(cards.filter((c) => c.bag_id === id))) done.push(id);
     }
     if (done.length) await refreshBagCompletion(admin, done);

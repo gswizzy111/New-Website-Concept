@@ -319,7 +319,7 @@ export function PickedCard({
             <p className="text-sm font-bold text-muted-foreground">
               {listKicker(from.source)} <span className="font-mono">{from.title}</span>{from.customer ? ` · ${from.customer}` : ""}
             </p>
-            <p className="text-sm text-muted-foreground">{listCountText(from.done, from.total)}</p>
+            <p className="text-sm text-muted-foreground">{listCountText(from.done, from.total, dngCount(from.cards))}</p>
           </div>
           {several && (
             <button type="button" onClick={onBack} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-3 text-sm font-bold text-primary hover:border-primary/40 ${focusRing}`}>

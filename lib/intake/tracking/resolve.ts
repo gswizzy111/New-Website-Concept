@@ -206,7 +206,7 @@ async function shownCardIds(admin: SupabaseClient, cards: readonly CardHit[]): P
 
 /** Cards still to do first, then ones not checked in yet, done, refunded; then by due date and Card ID. */
 function sortForSearch(cards: TrackCardSummary[]): TrackCardSummary[] {
-  const rank = (c: TrackCardSummary) => (c.refunded ? 3 : c.done ? 2 : !c.code ? 1 : 0);
+  const rank = (c: TrackCardSummary) => (c.refunded || c.dng ? 3 : c.done ? 2 : !c.code ? 1 : 0);
   return cards.sort((a, b) => rank(a) - rank(b) || (a.dueDate ?? "9999").localeCompare(b.dueDate ?? "9999") || (a.code ?? "").localeCompare(b.code ?? "", undefined, { numeric: true }));
 }
 

@@ -6,18 +6,14 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { CardPhotoCapture, EnlargeablePhoto, captureButtonId } from "@/components/intake/card-photo-capture";
 import { useTierChange } from "@/components/intake/tier-move-dialog";
 import { cardChangeAsksServer } from "@/lib/intake/tier-move-ui";
+import { isDngTier } from "@/lib/intake/codes";
+import { DNG_BADGE_CLASSES, DNG_SWITCH_CONFIRM } from "@/lib/intake/no-work";
+import { DNG_OPTION_CLASSES, STAFF_TIER_OPTIONS, dngSelectClasses } from "@/lib/staff-tiers";
 import type { WorkspaceCard } from "./types";
 import { UNPAID_CONFIRM, type PaymentState } from "../_components/payment";
 
-const TIER_OPTIONS = [
-  { value: "prep", label: "Prep" },
-  { value: "regular", label: "Bronze restoration" },
-  { value: "expedited", label: "Silver restoration" },
-  { value: "premium", label: "Gold restoration" },
-  { value: "ultra_premium", label: "Platinum restoration" },
-  { value: "elite", label: "Diamond restoration" },
-  { value: "fast_pass", label: "Fast Pass restoration" },
-] as const;
+/** Prep, the restoration tiers, then DO NOT WORK / DNG last (lib/staff-tiers.ts) */
+const TIER_OPTIONS = STAFF_TIER_OPTIONS;
 
 const EARLIEST_DAY = "2020-01-01";
 
@@ -57,7 +53,9 @@ function shelfText(shelves: unknown): string {
  * today by default, earlier for historical entries). Each card also has its
  * tier, info corrections and "Mark not received" for a mistake. Changing the
  * tier of a card already in a bag moves it into the order's bag for the new
- * tier, after a confirm (components/intake/tier-move-dialog.tsx).
+ * tier, after a confirm (components/intake/tier-move-dialog.tsx). DO NOT WORK
+ * / DNG is the last tier ($0, its own bag X: the card isn't worked on), picked
+ * like any other, with its own confirm when there is no bag move to show.
  */
 export function ReceivingCards({ orderId, orderNumber, orderStatus, today, defaultReceivedOn, cards, maxPhotos, canReceive: schemaReady, payment, paper }: {
   orderId: string;
@@ -275,7 +273,9 @@ function CardRow({ card: c, orderId, orderNumber, paper, canMoveBag, checked, on
     setError("");
     // A bagged card: the server answers with the move to confirm (nothing written until then)
     const asksServer = cardChangeAsksServer({ bagged: !!c.bagId, tier: c.tier }, tier);
-    void tierChange.change(tier, asksServer || !c.tier ? null : `Switch ${label} to ${name}? The price and payment stay the same, and the customer isn't emailed.`);
+    // DO NOT WORK / DNG is always confirmed (even as the first pick): the card won't be worked on
+    const plain = isDngTier(tier) ? DNG_SWITCH_CONFIRM : !c.tier ? null : `Switch ${label} to ${name}? The price and payment stay the same, and the customer isn't emailed.`;
+    void tierChange.change(tier, asksServer ? null : plain);
   }
 
   const statusChip = c.refunded
@@ -330,15 +330,17 @@ function CardRow({ card: c, orderId, orderNumber, paper, canMoveBag, checked, on
                   value={c.tier ?? ""}
                   onChange={(e) => setTier(e.target.value)}
                   disabled={busy || tierChange.busy}
-                  className={`h-11 rounded-lg border px-2 text-sm font-semibold text-foreground bg-white disabled:opacity-50 ${c.missingTier ? "border-red-400 ring-1 ring-red-200" : "border-border"}`}
+                  className={`h-11 rounded-lg border px-2 text-sm font-semibold disabled:opacity-50 ${dngSelectClasses(c.tier) || `text-foreground bg-white ${c.missingTier ? "border-red-400 ring-1 ring-red-200" : "border-border"}`}`}
                 >
                   {!c.tier && <option value="">Pick a tier…</option>}
-                  {TIER_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  {TIER_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value} className={isDngTier(o.value) ? DNG_OPTION_CLASSES : "bg-white text-foreground font-semibold normal-case tracking-normal"}>{o.label}</option>
+                  ))}
                 </select>
                 {c.tier && !c.ownTier && <span className="font-medium">(the order&apos;s tier)</span>}
               </label>
             ) : (
-              <span className="text-xs font-bold px-2 py-1 rounded-full bg-secondary text-foreground">{c.tierName}</span>
+              <span className={`text-xs font-bold px-2 py-1 rounded-full ${isDngTier(c.tier) ? `border ${DNG_BADGE_CLASSES}` : "bg-secondary text-foreground"}`}>{c.tierName}</span>
             )}
             {c.missingTier && !c.refunded && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700">Missing tier</span>}
           </div>

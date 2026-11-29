@@ -56,6 +56,9 @@ function tierPrice(tiers: RestorationTier[], tier: TierOrCustom): number | null 
   return t ? getCardPriceCents(t) : null;
 }
 
+/** A tier option's own colours (the select turns white on red when a card is DO NOT WORK / DNG) */
+const PLAIN_OPTION = "bg-white text-foreground font-normal normal-case tracking-normal";
+
 function fmt(cents: number) {
   return `$${(cents / 100).toFixed(2)}`;
 }
@@ -401,7 +404,8 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
           } : {}),
           order_date: orderDate,
           // (PSA Prep is a card's service, not a restoration tier: the cards carry it)
-          restoration_tier: (defaultTier && defaultTier !== "custom" && defaultTier !== "prep") ? defaultTier : undefined,
+          // (Nor is DO NOT WORK / DNG, set card by card)
+          restoration_tier: (defaultTier && defaultTier !== "custom" && defaultTier !== "prep" && !isDngTier(defaultTier)) ? defaultTier : undefined,
           price_per_card_cents: customPriceCents > 0 ? customPriceCents : undefined,
           due_date: dueDate || undefined,
           notes: notes || undefined,
@@ -768,14 +772,15 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                   value={card.tier}
                   onChange={(e) => updateCardTier(card.id, e.target.value as TierOrCustom)}
                 >
-                  <option value="">— Inherit from order —</option>
+                  {/* The others in plain colours, so the open list stays readable while the select shows DNG */}
+                  <option value="" className={PLAIN_OPTION}>— Inherit from order —</option>
                   {tiers.map((t) => (
-                    <option key={t.id} value={t.id}>
+                    <option key={t.id} value={t.id} className={PLAIN_OPTION}>
                       {t.name} — {fmt(getCardPriceCents(t))}
                     </option>
                   ))}
-                  <option value="prep">PSA Prep</option>
-                  <option value="custom">Custom</option>
+                  <option value="prep" className={PLAIN_OPTION}>PSA Prep</option>
+                  <option value="custom" className={PLAIN_OPTION}>Custom</option>
                   {/* Staff only, last: a card that isn't worked on ($0, its own bag) */}
                   <option value={DNG_TIER} className={DNG_OPTION_CLASSES}>{DNG_TIER_NAME} — {fmt(0)}</option>
                 </select>
@@ -808,7 +813,7 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                 <span className="ml-1 text-xs font-bold text-red-700">({dngCount} {DNG_TIER_NAME}, {fmt(0)})</span>
               )}
             </span>
-            <span className="text-xl font-black text-foreground">{totalCents > 0 ? fmt(totalCents) : "—"}</span>
+            <span className="text-xl font-black text-foreground">{totalCents > 0 || dngCount > 0 ? fmt(totalCents) : "—"}</span>
           </div>
         )}
       </div>
