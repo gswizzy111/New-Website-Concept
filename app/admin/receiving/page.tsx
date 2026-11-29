@@ -15,6 +15,9 @@ import { parseAdminSearch } from "@/lib/admin-search/parse";
 import { searchOrders } from "@/lib/admin-search/search";
 import { extraLabelTracking } from "@/lib/inbound-labels/tracking";
 import { ARRIVED_DAYS, nyShortDate, type InboundLabelRow } from "@/lib/inbound-labels/rules";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
 
@@ -29,14 +32,14 @@ const STATUS_STYLES: Record<string, string> = {
   cancelled: "bg-red-100 text-red-700",
 };
 
-const ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, payment_status, restoration_tier, inbound_method, created_at";
+const ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, payment_status, total_cents, restoration_tier, inbound_method, created_at";
 const SEARCH_LIMIT = 50;
 const PREVIEW = 10; // rows of each queue on the main view
 const PAGE = 50; // rows per page of one queue
 
 type OrderRow = {
   id: string; order_number: string; customer_name: string | null; customer_email: string | null;
-  status: string; payment_status: string | null; restoration_tier: string | null; inbound_method: string | null; created_at: string;
+  status: string; payment_status: string | null; total_cents: number | null; restoration_tier: string | null; inbound_method: string | null; created_at: string;
   /** Soonest due date of the order's open bags (queues sorted by it); undefined when not loaded. */
   due_date?: string | null;
 };
@@ -247,7 +250,11 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
 
   // Card counts for every order on the page, and bag sizes for the label queue
   const listedOrderIds = [...new Set([...results.map((o) => o.id), ...queueData.flatMap((q) => q.orders.map((o) => o.id))])];
-  const { counts, schemaMissing: countsMissing } = await cardCounts(admin, listedOrderIds);
+  // ...and what was refunded on each, for its refund badge (the refund ledger, lib/order-refund-totals.ts)
+  const [{ counts, schemaMissing: countsMissing }, refundedByOrder] = await Promise.all([
+    cardCounts(admin, listedOrderIds),
+    loadRefundedCents(admin, listedOrderIds),
+  ]);
   if (countsMissing) schemaMissing = true;
   const bagIds = queueData.flatMap((q) => q.bags.map((b) => b.id));
   const bagSize = new Map<string, number>();
@@ -285,12 +292,14 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
               {c.received} of {c.total} received
             </span>
           )}
-          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_STYLES[o.status] ?? "bg-gray-100 text-gray-600"}`}>{statusLabel(o.status)}</span>
-          {o.payment_status === "refunded" ? (
-            <span className="text-xs font-black px-2 py-0.5 rounded-full bg-gray-900 text-white">Refunded</span>
-          ) : o.payment_status !== "paid" ? (
+          {!refundBadgeShowsStatus(o.status) && (
+            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_STYLES[o.status] ?? "bg-gray-100 text-gray-600"}`}>{statusLabel(o.status)}</span>
+          )}
+          {/* "Refunded", "Partly refunded $X", "Cancelled · refunded"…; an unpaid order says "Not paid" */}
+          <RefundBadge status={o.status} paymentStatus={o.payment_status} refundedCents={refundedByOrder.get(o.id)} totalCents={o.total_cents} />
+          {o.payment_status !== "paid" && o.payment_status !== "refunded" && (
             <span className="text-xs font-black px-2 py-0.5 rounded-full bg-red-600 text-white">Not paid</span>
-          ) : null}
+          )}
           <span className="text-xs text-muted-foreground w-24 sm:text-right">{etDate(o.created_at)}</span>
         </AdminLink>
         {/* Any order: fills missing tiers, bags the cards, prints every bag's label */}
