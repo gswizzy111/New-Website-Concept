@@ -1,6 +1,7 @@
 import { Check, Printer, TriangleAlert } from "lucide-react";
 import { addCalendarDays, businessDaysBetween, isDay, weekday } from "@/lib/intake/business-days";
 import { normalizeTier } from "@/lib/intake/codes";
+import { DNG_BADGE_CLASSES } from "@/lib/intake/no-work";
 import { stageIndex } from "@/lib/intake/stage-plan";
 import { nyDate } from "@/lib/intake/tracking-format";
 import type { BagStageGroup, DueStatus } from "@/lib/intake/types";
@@ -100,6 +101,8 @@ const TIER_STYLES: Record<string, string> = {
   regular: "bg-amber-100 text-amber-800 border-amber-300",
   fast_pass: "bg-orange-100 text-orange-800 border-orange-300",
   prep: "bg-emerald-100 text-emerald-800 border-emerald-300",
+  // DO NOT WORK / DNG: unmissable on the Bags and pack boards
+  dng: DNG_BADGE_CLASSES,
 };
 
 export function TierBadge({ tier, name, className = "" }: { tier: string; name: string; className?: string }) {
