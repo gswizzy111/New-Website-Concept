@@ -17,6 +17,7 @@ import { labelHref } from "@/lib/label-link";
 import { ArrowLeft, Download } from "lucide-react";
 import { Eyebrow, PAGE_TITLE, PANEL, PANEL_LABEL, PANEL_TITLE, PortalHeader, StatusPill, StatusTrack, TrackingPanel } from "@/components/account/portal";
 import { cta } from "@/components/brand";
+import { cardRefundBadge } from "@/lib/card-refund-badge";
 
 export const dynamic = "force-dynamic";
 
@@ -77,6 +78,12 @@ export default async function AccountOrderPage({
     photo_urls: string[];
   }>;
   const services = servicesResult.data ?? [];
+  // Each card's refund ("Refunded", "Partly refunded $X"), shown on its row (lib/card-refund-badge.ts)
+  const refundBadges = Object.fromEntries(
+    ((cardsResult.data ?? []) as { id: string; status?: string | null; refunded_cents?: number | null }[])
+      .map((c) => [c.id, cardRefundBadge(c)] as const)
+      .filter((e): e is readonly [string, NonNullable<ReturnType<typeof cardRefundBadge>>] => !!e[1]),
+  );
   // An order shipped back bag by bag: one tracking panel per package ([] = the single number)
   const returnPackages = await loadReturnPackages(admin, { id: order.id, tracking_number: order.tracking_number }, (cardsResult.data ?? []) as { bag_id?: string | null; status?: string | null; card_name?: string | null }[]);
 
@@ -289,6 +296,7 @@ export default async function AccountOrderPage({
               <CardEditor
                 orderId={id}
                 initialCards={cards.map((c) => ({ ...c, photo_urls: c.photo_urls ?? [] }))}
+                refundBadges={refundBadges}
                 locked={locked}
                 lockReason={lockReason}
               />

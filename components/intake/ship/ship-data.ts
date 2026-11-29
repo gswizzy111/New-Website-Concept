@@ -49,6 +49,8 @@ export async function loadShipCheck(
     const at = cardPlaces.byCard.get(card.id);
     const p = at?.locationId ? places.places.get(at.locationId) : undefined;
     const inSlot = isSlot(p);
+    // as the tracking API's isReceived (lib/intake/tracking/summaries.ts)
+    const received = !card.awaitingArrival && (!!card.bagId || !!card.receivedAt);
     return {
       id: card.id,
       code: card.code,
@@ -58,16 +60,16 @@ export async function loadShipCheck(
       bagCode: card.bagCode,
       done: card.completed,
       refunded: card.refunded,
-      // as the tracking API's isReceived (lib/intake/tracking/summaries.ts)
-      received: !card.awaitingArrival && (!!card.bagId || !!card.receivedAt),
+      received,
       stageLabel: card.stage.currentLabel,
       atFinalDry: !card.completed && card.stage.current === "Final Dry",
       place: placeOf(p),
       inSlot,
       lastSeen: trackPlaces ? lastSeenText(p ?? null, at?.locatedAt ?? null, lastOut(moves.get(card.id), places.places), now) : "",
       // Done and back in its bag (isBackInBag): a place no longer listed counts as out of the bag, as the Ready to ship bin reads it
+      // (a refunded card that is here still goes back in its bag: out of it, it holds the package)
       status: shipCheckStatus({
-        refunded: card.refunded, done: card.completed, awaiting: card.awaitingArrival,
+        refunded: card.refunded, done: card.completed, awaiting: card.awaitingArrival, received,
         place: trackPlaces && at?.locationId ? (p ? { code: p.code, kind: p.kind } : { code: "", kind: "other" }) : null,
       }),
     };

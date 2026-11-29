@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { Ban, CircleAlert, CircleCheck, LoaderCircle, PackageCheck, PackageX, TriangleAlert, Truck } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { orderCompletionNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
-import { readyToShip, shipCounts, stillOutPhrase } from "./rules";
+import { goesInBox, readyToShip, shipCounts, stillOutPhrase } from "./rules";
 import type { ShipGroup, ShipRow } from "./ship-types";
 import { markCardsDone, takeCardsOut } from "./track-client";
 
@@ -21,7 +21,8 @@ import { markCardsDone, takeCardsOut } from "./track-client";
  */
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-const isLive = (r: ShipRow) => r.status !== "refunded" && r.status !== "not_received";
+// Goes in the box: every card but a never-arrived one; a refunded card that is here too (it goes back as it is)
+const isLive = (r: ShipRow) => goesInBox(r);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function StatusLine({ row, trackPlaces }: { row: ShipRow; trackPlaces: boolean }) {
@@ -50,22 +51,23 @@ function StatusLine({ row, trackPlaces }: { row: ShipRow; trackPlaces: boolean }
       <div className="mt-1.5 text-sm text-amber-900">
         <p className="flex items-start gap-1.5">
           <TriangleAlert aria-hidden className="size-5 shrink-0 text-amber-700" strokeWidth={1.75} />
-          <span><span className="font-bold">Still {stillOutPhrase(row.place)}</span> · marked done</span>
+          <span><span className="font-bold">Still {stillOutPhrase(row.place)}</span> · {row.refunded ? "refunded" : "marked done"}</span>
         </p>
         <p className="ml-6.5 text-xs">
           {row.inSlot
             ? <>Check it isn&apos;t still there. Once it&apos;s out, tap Taken out.</>
-            : <>Done cards go back in their bag. Once it&apos;s in, tap Back in its bag.</>}
+            : <>{row.refunded ? "Refunded cards" : "Done cards"} go back in their bag. Once it&apos;s in, tap Back in its bag.</>}
           {seen ? ` (${seen})` : ""}
         </p>
       </div>
     );
   }
   if (row.status === "refunded") {
+    // Here: it goes back in the box as it is (not worked on); never arrived: nothing to pack
     return (
       <p className="mt-1.5 flex items-start gap-1.5 text-sm text-gray-600">
         <Ban aria-hidden className="size-5 shrink-0" strokeWidth={1.75} />
-        <span className="font-bold">Refunded</span>
+        <span><span className="font-bold">Refunded</span>{row.received ? " · goes back in the box as it is" : " · not here"}</span>
       </p>
     );
   }
@@ -161,6 +163,7 @@ function CardRow({ row, ticked, onTick, onSaved, trackPlaces, orderId }: {
 }) {
   const live = isLive(row);
   const tone = row.status === "ok" ? "bg-white" : row.status === "not_done" ? "bg-red-50/60" : row.status === "in_slot" ? "bg-amber-50/70" : "bg-gray-50";
+  // (a refunded card that is here has its tick box too: it goes in the box)
   return (
     <li className={`flex gap-3 px-3 py-3 sm:px-4 border-t border-border first:border-t-0 ${tone}`}>
       {live ? (
@@ -316,7 +319,7 @@ export function ShipChecklist({
                 )}
               </div>
               <span className="text-xs text-muted-foreground">
-                {/* Never-arrived and refunded cards are listed but don't ship: "4 cards · 0 to ship" */}
+                {/* Never-arrived cards (and refunded ones that aren't here) are listed but don't ship: "4 cards · 3 to ship" */}
                 {g.rows.every(isLive) ? plural(g.rows.length, "card") : `${plural(g.rows.length, "card")} · ${g.rows.filter(isLive).length} to ship`}
                 {g.bag?.place ? ` · bag on ${g.bag.place}` : ""}
               </span>

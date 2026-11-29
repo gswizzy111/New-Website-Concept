@@ -10,8 +10,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { packCodePath } from "@/lib/intake/codes";
 import {
-  blockFixes, buyOutcome, cardsText, checkMark, checkSummary, defaultRate, isStaleClaim, markShippedQuestion, money, oneTapText,
-  packageRows, packageStatus, packagesHeadline, packState, ratePrice, rateText, readError, serviceName, shipOutcome, shipToText,
+  blockFixes, buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, isStaleClaim, markShippedQuestion, money, oneTapText,
+  packageRows, packageStatus, packagesHeadline, packState, ratePrice, rateText, readError, refundedOut, serviceName, shipOutcome, shipToText,
   splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText, type PackLinks,
 } from "@/lib/intake/packing-view";
 import type { BagShipment, PackageSummary, PackingResponse, ShipRate } from "@/lib/intake/shipping/types";
@@ -71,7 +71,11 @@ test("each card's mark: Done, Still in <holder>, Not done, Refunded", () => {
   assert.deepEqual(checkMark(card("a", "in_slot", { location: { id: "d", code: "LOC-DESK", name: "DESK", kind: "other", station: null, serial: null, stage: null } })), { tone: "warn", text: "Still on DESK" });
   assert.deepEqual(checkMark(card("a", "in_slot", { location: { id: "x", code: "LOC-DONE", name: "Done", kind: "done", station: null, serial: null, stage: null } })), { tone: "warn", text: "Still on the Done shelf" });
   assert.deepEqual(checkMark(card("a", "not_done")), { tone: "bad", text: "Not done" });
-  assert.deepEqual(checkMark(card("a", "refunded")), { tone: "refunded", text: "Refunded" });
+  // A refunded card (owner, Nov 29 2026): in this bag it goes back as it is; still out of it, the bag waits
+  assert.deepEqual(checkMark(card("a", "refunded")), { tone: "refunded", text: "Refunded · in the bag" });
+  assert.deepEqual(checkMark(card("a", "refunded", { refunded: true })), { tone: "refunded", text: "Refunded · in the bag" });
+  assert.deepEqual(checkMark(card("a", "refunded", { bagId: null })), { tone: "refunded", text: "Refunded" });
+  assert.deepEqual(checkMark(card("a", "in_slot", { refunded: true })), { tone: "warn", text: "Refunded · still in CLAMP 07" });
 });
 
 test("refunded cards are listed apart; the summary counts the cards that go in the package", () => {
@@ -83,6 +87,14 @@ test("refunded cards are listed apart; the summary counts the cards that go in t
   assert.equal(checkSummary(check([card("1", "ok"), card("2", "ok"), card("3", "refunded")])), "All 2 done");
   assert.equal(checkSummary(check([card("1", "ok")])), "The card is done");
   assert.equal(checkSummary(check([card("1", "refunded")])), "Every card was refunded");
+  // A refunded card still out of the bag is listed with the refunded ones and named in the summary
+  const out = [card("1", "ok"), card("2", "in_slot", { refunded: true })];
+  assert.deepEqual(splitCheck(out).refunded.map((c) => c.code), ["2"]);
+  assert.deepEqual(refundedOut(out).map((c) => c.code), ["2"]);
+  assert.equal(checkSummary(check(out)), "The card is done · 1 refunded card still out");
+  assert.equal(checkPasses(check(out)), false, "the bag waits for the refunded card");
+  assert.equal(checkPasses(check([card("1", "ok"), card("2", "refunded", { refunded: true })])), true, "back in the bag: it goes as it is");
+  assert.equal(checkPasses(check([card("1", "refunded", { refunded: true })])), false, "no card worked on: no package of its own");
   assert.equal(cardsText(1), "1 card");
   assert.equal(cardsText(3), "3 cards");
 });

@@ -139,14 +139,22 @@ export function lastSeenText(
  * CLAMP 07", "still on DESK") > ok (done and back in its bag: no place, a
  * due-date shelf, the Open bags box, the Ready to ship bin). The same rule as
  * the Ready to ship bin (isBackInBag in lib/intake/tracking/bag-home.ts).
+ *
+ * A refunded card isn't worked on but still goes back to the customer in its
+ * bag (owner, Nov 29 2026): one that is here (`received`) and still out of
+ * its bag is "in_slot" (the package waits for it); otherwise "refunded", and
+ * one that is here goes in the box as it is (goesInBox).
  */
 export type ShipRowStatus = "ok" | "not_done" | "in_slot" | "refunded" | "not_received";
 
 /** A card's place as the ship check reads it (null: no place, in its bag). */
 export type ShipCheckPlace = { code: string; kind: string } | null;
 
-export function shipCheckStatus(card: { refunded: boolean; done: boolean; awaiting: boolean; place: ShipCheckPlace }): ShipRowStatus {
-  if (card.refunded) return "refunded";
+export function shipCheckStatus(card: { refunded: boolean; done: boolean; awaiting: boolean; place: ShipCheckPlace; received?: boolean }): ShipRowStatus {
+  if (card.refunded) {
+    const here = card.received !== false && !card.awaiting;
+    return here && !isBackInBag(card.place as Pick<LocationRef, "code" | "kind"> | null) ? "in_slot" : "refunded";
+  }
   if (card.awaiting && !card.done) return "not_received";
   if (!card.done) return "not_done";
   if (!isBackInBag(card.place as Pick<LocationRef, "code" | "kind"> | null)) return "in_slot";
@@ -179,12 +187,23 @@ export function allCardsOk(statuses: readonly ShipRowStatus[]): boolean {
 }
 
 /**
- * Ready to ship: every card is ok and every ok card has been ticked as
- * physically in the box (`present`: card id -> ticked).
+ * A card that goes in the box: any card but one that never arrived, and a
+ * refunded card only when it is here (`received`): it goes back as it is.
  */
-export function readyToShip(rows: readonly { id: string; status: ShipRowStatus }[], present: Readonly<Record<string, boolean>>): boolean {
+export function goesInBox(r: { status: ShipRowStatus; received?: boolean }): boolean {
+  if (r.status === "not_received") return false;
+  if (r.status === "refunded") return r.received === true;
+  return true;
+}
+
+/**
+ * Ready to ship: every card is ok and every card that goes in the box (ok
+ * cards, and refunded cards that are here) has been ticked as physically in
+ * the box (`present`: card id -> ticked).
+ */
+export function readyToShip(rows: readonly { id: string; status: ShipRowStatus; received?: boolean }[], present: Readonly<Record<string, boolean>>): boolean {
   if (!allCardsOk(rows.map((r) => r.status))) return false;
-  return rows.every((r) => r.status !== "ok" || present[r.id] === true);
+  return rows.every((r) => !goesInBox(r) || present[r.id] === true);
 }
 
 // ── Forgotten cards ────────────────────────────────────────────────────────

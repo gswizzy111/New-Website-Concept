@@ -266,8 +266,16 @@ function bagCheck(c: BagContext): ShipCheckResponse {
 }
 
 /**
+ * A bag whose every card was refunded, on an order that goes on (owner, Nov
+ * 29 2026: a refunded card still goes back to the customer): it has no label
+ * of its own, so its cards go back with the order's other bag.
+ */
+export const REFUNDED_BAG_TEXT = "Every card in this bag was refunded, so it gets no label of its own: send its cards back in the package of another bag of this order.";
+
+/**
  * Why the ship check stops the label (plain sentences), or null when it is
- * ready. `refundedOrder`: a refunded order's cards go back as they are (done
+ * ready. A refunded card still out of the bag (in a holder, on a desk) holds
+ * it like a done one ("1 card is still in a holder (CLAMP 07)."). `refundedOrder`: a refunded order's cards go back as they are (done
  * or not, refunded ones too): each only has to be back in the bag.
  */
 export function shipCheckBlock(check: ShipCheckResponse, opts: { refundedOrder?: boolean } = {}): string | null {
@@ -277,11 +285,12 @@ export function shipCheckBlock(check: ShipCheckResponse, opts: { refundedOrder?:
     return out.length ? outOfBagText(out) : null;
   }
   if (check.ready) return null;
-  const live = check.cards.filter((c) => c.status !== "refunded");
-  if (live.length === 0) return "Every card in this bag was refunded: there is nothing to ship.";
+  // Refunded cards aren't worked on but still go back in their bag: only one still out of it holds the bag
+  const live = check.cards.filter((c) => !(c.refunded ?? c.status === "refunded"));
+  if (live.length === 0) return REFUNDED_BAG_TEXT;
   const parts: string[] = [];
   const notDone = live.filter((c) => c.status === "not_done");
-  const inSlot = live.filter((c) => c.status === "in_slot");
+  const inSlot = check.cards.filter((c) => c.status === "in_slot");
   if (notDone.length) parts.push(`${notDone.length === 1 ? "1 card isn't" : `${notDone.length} cards aren't`} marked done yet (${cardList(notDone.map((c) => c.name ?? c.code ?? "a card"), 3)}).`);
   if (inSlot.length) parts.push(outOfBagText(inSlot));
   return parts.join(" ") || "The ship check isn't passing yet.";

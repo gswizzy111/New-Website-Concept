@@ -73,6 +73,8 @@ export function DeskBoard({ desk, cards, serverNow, empty }: Props) {
 
   // Picked cards still on the desk (a refresh drops the ones that left)
   const selected = useMemo(() => cards.filter((c) => picked.has(c.id)), [cards, picked]);
+  // Refunded cards aren't worked on: the bulk Put and Done leave them out (Take out is on each card)
+  const workable = useMemo(() => selected.filter((c) => !c.refunded), [selected]);
   const allPicked = cards.length > 0 && selected.length === cards.length;
 
   function toggle(id: string) {
@@ -229,16 +231,16 @@ export function DeskBoard({ desk, cards, serverNow, empty }: Props) {
                 <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
                   <button
                     type="button"
-                    onClick={() => setPicker({ ids: selected.map((c) => c.id), what: whatOf(selected.map((c) => c.id)) })}
-                    disabled={isBusy}
+                    onClick={() => setPicker({ ids: workable.map((c) => c.id), what: whatOf(workable.map((c) => c.id)) })}
+                    disabled={isBusy || workable.length === 0}
                     className={deskButtons.primary}
                   >
                     Put selected in…
                   </button>
                   <button
                     type="button"
-                    onClick={() => setConfirmDone({ ids: selected.map((c) => c.id), bulk: true })}
-                    disabled={isBusy}
+                    onClick={() => setConfirmDone({ ids: workable.map((c) => c.id), bulk: true })}
+                    disabled={isBusy || workable.length === 0}
                     className={deskButtons.done}
                   >
                     <PackageCheck className="size-4" strokeWidth={1.75} aria-hidden="true" />

@@ -185,3 +185,17 @@ export function TrackingPanel({
     </div>
   );
 }
+
+/**
+ * A card's refund on the customer's order pages (lib/card-refund-badge.ts):
+ * "Refunded" (ink) for a card whose whole price went back, "Partly refunded
+ * $X" (cobalt wash) for part of it; nothing otherwise.
+ */
+export function CardRefundPill({ badge, className }: { badge: { label: string; tone: "refunded" | "partial" | "cancelled" } | null; className?: string }) {
+  if (!badge) return null;
+  return (
+    <span data-card-refund={badge.tone} className="inline-flex">
+      <StatusPill tone={badge.tone === "refunded" ? "ink" : "wash"} className={className}>{badge.label}</StatusPill>
+    </span>
+  );
+}

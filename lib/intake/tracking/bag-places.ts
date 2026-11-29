@@ -6,7 +6,7 @@ import { loadTierNames } from "@/lib/intake/data";
 import { isBagComplete, keepsHistoricalCompletion } from "@/lib/intake/stage-plan";
 import type { IntakeResult } from "@/lib/intake/types";
 import {
-  OPEN_BAGS_CODE, OPEN_BAGS_NAME, bagPlaceOf, bagsToOpen, binAllowed, binClosedText, isBackInBag, isReadyToShipPlace, stillOutText,
+  OPEN_BAGS_CODE, OPEN_BAGS_NAME, bagPlaceOf, bagsToOpen, binAllowed, binClosedText, isBackInBag, isReadyToShipPlace, refundedOutText, stillOutText,
 } from "@/lib/intake/tracking/bag-home";
 import { chunks, type OrdersContext } from "@/lib/intake/tracking/context";
 import type { PlanAction, PlannedMove } from "@/lib/intake/tracking/move-plan";
@@ -311,8 +311,10 @@ export async function returnCardsToBags(
  * done and back in it) is in the Ready to ship bin: tier_bags.location_id =
  * LOC-SHIP (made if missing). Refused (409) while a card is still to do, while
  * a done card is still out of the bag (in a holder, on a desk, on the old Done
- * shelf: "CD-2549-03 is still in CLAMP 07: tap Done on it first."), and for an
- * order shipped back, delivered or cancelled. A bag already there changes nothing.
+ * shelf: "CD-2549-03 is still in CLAMP 07: tap Done on it first."), while a
+ * refunded card is still out of it (it goes back in the bag too:
+ * refundedOutText), and for an order shipped back, delivered or cancelled. A
+ * bag already there changes nothing.
  */
 export async function putBagReadyToShip(
   admin: SupabaseClient,
@@ -337,7 +339,8 @@ export async function putBagReadyToShip(
     const done = live.filter((c) => c.completed).length;
     return { ok: false, status: 409, error: `Not every card in ${bag.bag_code} is done yet (${done} of ${live.length} done).` };
   }
-  const out = stillOutText(live.map((c) => ({ code: c.card_code, location: cardPlace(read, c) })));
+  const out = stillOutText(live.map((c) => ({ code: c.card_code, location: cardPlace(read, c) })))
+    || refundedOutText(cards.filter(isRefunded).map((c) => ({ code: c.card_code, location: cardPlace(read, c) })));
   if (out) return { ok: false, status: 409, error: out };
   try {
     const bin = await ensureShipBin(admin, input.by);

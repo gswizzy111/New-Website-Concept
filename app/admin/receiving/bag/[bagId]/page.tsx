@@ -255,7 +255,8 @@ export default async function ReceivingBagPage({ params }: { params: Promise<{ b
 
               {refunded.length > 0 && (
                 <div className="mt-4">
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1">Refunded (not worked on)</h3>
+                  {/* Not worked on, but they go back to the customer in this bag (owner, Nov 29 2026) */}
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-muted-foreground mb-1">Refunded (not worked on, goes back in this bag)</h3>
                   <ul className="divide-y divide-border">
                     {refunded.map((c) => (
                       <li key={c.id} className="py-2 flex items-center gap-3 opacity-70">

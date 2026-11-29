@@ -80,6 +80,21 @@ export function stillOutText(cards: readonly { code: string | null; location: Na
   return `${out.length} cards are still out of the bag (${out.map((c) => `${c.code ?? "a card"} ${cardOutPhrase(c.location)}`).join(", ")}): tap Done on them first.`;
 }
 
+/**
+ * Ready to ship refused while a refunded card is still out of the bag (it
+ * isn't worked on, but it goes back in the bag: owner, Nov 29 2026):
+ * "CD-2549-03 was refunded and is still in CLAMP 07: take it out and put it
+ * back in the bag first." (several: "2 refunded cards are still out of the
+ * bag (…): take them out and put them back in the bag first."); "" when
+ * every one is in.
+ */
+export function refundedOutText(cards: readonly { code: string | null; location: NamedPlace | null }[]): string {
+  const out = cards.filter((c): c is { code: string | null; location: NamedPlace } => !isBackInBag(c.location));
+  if (!out.length) return "";
+  if (out.length === 1) return `${out[0].code ?? "A card"} was refunded and is still ${cardOutPhrase(out[0].location)}: take it out and put it back in the bag first.`;
+  return `${out.length} refunded cards are still out of the bag (${out.map((c) => `${c.code ?? "a card"} ${cardOutPhrase(c.location)}`).join(", ")}): take them out and put them back in the bag first.`;
+}
+
 /** Orders whose bags are gone or never go: no Ready to ship step for them (shipped back, delivered, cancelled). */
 export const NO_BIN_STATUSES: readonly string[] = ["shipped_back", "delivered", "cancelled"];
 const STATUS_WORDS: Readonly<Record<string, string>> = { shipped_back: "shipped back already", delivered: "delivered already", cancelled: "cancelled" };
@@ -291,7 +306,7 @@ export function bagPlaceOf(input: {
   bag: { id: string; bag_code: string; location_id: string | null };
   customer: string | null;
   location: LocationRef | null;
-  /** `inBag` false: a done card still out of the bag (isBackInBag), so the bag isn't finished yet. */
+  /** `inBag` false: a done (or refunded) card still out of the bag (isBackInBag), so the bag isn't finished yet. */
   cards: readonly { completed: boolean; refunded: boolean; inBag?: boolean }[];
   opened?: boolean;
   returned?: number;
@@ -312,7 +327,8 @@ export function bagPlaceOf(input: {
     location: input.location,
     opened: !!input.opened,
     returned: input.returned ?? 0,
-    finished: live.length > 0 && done === live.length && live.every((c) => c.inBag !== false),
+    // Refunded cards aren't worked on, but they go back in the bag too (owner, Nov 29 2026)
+    finished: live.length > 0 && done === live.length && input.cards.every((c) => c.inBag !== false),
     doneCount: done,
     cardCount: live.length,
     ...(input.tierName ? { tierName: input.tierName } : {}),

@@ -6,6 +6,7 @@ import { sinceText } from "@/components/intake/scan/format";
 import { PhotoGrid } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import type { DeskPanelCard } from "../_lib/view";
+import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 
 /**
  * One card on the desk: its photos (tap for full screen), what it is, whose
@@ -176,7 +177,8 @@ export function DeskCardPanel({ card, now, selected, busy, confirmingDone, eager
         </div>
       )}
 
-      {card.refunded && <p className="mt-3 text-xs font-semibold text-muted-foreground">Refunded cards aren&apos;t worked on. Take it out and set it aside.</p>}
+      {/* Refunded: not worked on, but it goes back to the customer in its bag (Take out puts it back in the bag) */}
+      {card.refunded && <p className="mt-3 text-xs font-semibold text-muted-foreground">{REFUNDED_CARD_NOTE} Tap Take out, then put it in its bag.</p>}
 
       {/* What to do with it next */}
       <div className="mt-auto pt-4">

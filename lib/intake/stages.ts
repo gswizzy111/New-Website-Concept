@@ -5,7 +5,7 @@ import { fetchAll } from "@/lib/fetch-all";
 import { STAGES, STAGE_INFO, currentStages, friendlyStage } from "@/lib/restoration-stages";
 import { escapeHtml, sendOrderUpdateEmail } from "@/lib/customer-email";
 import {
-  DONE_NO_STEP_TEXT, bagCompletionPatch, cardStageState, furthestStageIndex, planAdvance, stepEmailsCustomer,
+  DONE_NO_STEP_TEXT, REFUNDED_NO_STEP_TEXT, bagCompletionPatch, cardStageState, furthestStageIndex, planAdvance, stepEmailsCustomer,
   type AdvanceCard, type AdvancePlan, type SkipReason,
 } from "@/lib/intake/stage-plan";
 import type { NextStep, StageEventRow } from "@/lib/intake/types";
@@ -61,8 +61,10 @@ export type SetCardStageResult =
  * already at that step writes nothing. A done card is at no step (owner, Nov
  * 28 2026: "When a card is marked as done ... remove it from any of the
  * steps"), so it is refused (409 DONE_NO_STEP_TEXT, nothing written, no
- * email): un-do it or start the next round first. The step is the card's
- * newest stage event of its round.
+ * email): un-do it or start the next round first. A refunded card isn't
+ * worked on (owner, Nov 29 2026): 409 REFUNDED_NO_STEP_TEXT, nothing
+ * written, so the customer gets no step email or text about it. The step is
+ * the card's newest stage event of its round.
  */
 export async function setCardStage(
   admin: SupabaseClient,
@@ -77,7 +79,7 @@ export async function setCardStage(
   ];
   try {
     read = await Promise.all([
-      admin.from("cards").select("id, card_name, current_round, completed").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
+      admin.from("cards").select("id, card_name, current_round, completed, status").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
       admin.from("orders").select("customer_email, customer_name, order_number").eq("id", orderId).maybeSingle(),
       loadStageEvents(admin, orderId),
     ]);
@@ -88,6 +90,8 @@ export async function setCardStage(
   const readErr = cErr ?? oErr;
   if (readErr) return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${readErr.message})` };
   if (!card || !order) return { ok: false, status: 404, error: "Card not found on this order" };
+  // Refunded: not worked on, so no step is written (no "Restoration Update" email, no step text)
+  if (card.status === "refunded") return { ok: false, status: 409, error: REFUNDED_NO_STEP_TEXT };
   // Done: at no step, so no step is written (and the customer is never told a done card "moved")
   if (card.completed) return { ok: false, status: 409, error: DONE_NO_STEP_TEXT };
 

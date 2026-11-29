@@ -1,3 +1,4 @@
+import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 import { isDay, nyToday } from "@/lib/intake/business-days";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import { doneCardPlaceText, nextStepAfter } from "@/lib/intake/stage-plan";
@@ -36,8 +37,12 @@ export function pickedTitle(card: Card): string {
 }
 /** Under "Picked: …" for a card that can move. */
 export const PICKED_SUB = "Scan an empty spot twice to move it there. Scan DONE twice when it's finished.";
-/** Under "Picked: …" for a refunded card (and the card view's note). */
-export const REFUNDED_TEXT = "Refunded cards aren't worked on. Take it out and set it aside.";
+/**
+ * Under "Picked: …" for a refunded card (and the card view's note): it isn't
+ * worked on, but it still goes back to the customer in its bag (owner, Nov 29
+ * 2026), so a refunded card in a holder is taken out, back into its bag.
+ */
+export const REFUNDED_TEXT = REFUNDED_CARD_NOTE;
 /** Under "Picked: …" for a card that hasn't arrived. */
 export const NOT_RECEIVED_TEXT = "It hasn't been received yet. Receive it first.";
 
@@ -392,6 +397,7 @@ export const DONE_HINT = "Finished: scan DONE twice, or tap Done.";
 export const TAKE_OUT_HINT = "Back to the bag: tap Take out.";
 export const DONE_IN_BAG_HINT = "It's done and back in its bag. To work on it again, un-mark Done on its card page.";
 export const DONE_OUT_HINT = "It's done: put it back in its bag, then scan DONE twice or tap Done.";
+export const REFUNDED_IN_BAG_HINT = "It's refunded: it stays in its bag and goes back to the customer with it.";
 
 /**
  * The picked card's "Move to …" lines, in plain words, wherever it is: where
@@ -401,12 +407,13 @@ export const DONE_OUT_HINT = "It's done: put it back in its bag, then scan DONE 
  * "Move to a spot or desk: …" otherwise; with "It comes out of HUMIDITY
  * PRESS 03." / "It comes off DESK." when it is in one), then Take out (out of
  * its bag) and Done. A done card: that it stays in its bag (or goes back in
- * it); a refunded one: Take out when it is out; not arrived: nothing.
+ * it); a refunded one: Take out when it is out, else that it stays in its
+ * bag; not arrived: nothing.
  */
 export function moveHints(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "received" | "awaiting">): string[] {
   const loc = card.location;
   const out = !!loc && !isBackInBag(loc);
-  if (card.refunded) return out ? [TAKE_OUT_HINT] : [];
+  if (card.refunded) return [out ? TAKE_OUT_HINT : REFUNDED_IN_BAG_HINT];
   if (!card.received || card.awaiting) return [];
   if (card.done) return [out ? DONE_OUT_HINT : DONE_IN_BAG_HINT];
   const leaves = !out ? "" : loc.kind === "other" && isDeskCode(loc.code) ? ` It comes off ${loc.name}.` : ` It comes out of ${loc.name}.`;

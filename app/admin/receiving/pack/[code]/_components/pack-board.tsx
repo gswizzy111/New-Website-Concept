@@ -9,7 +9,7 @@ import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
 import {
-  buyOutcome, cardsText, checkMark, checkSummary, defaultRate, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
+  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
   packState, rateText, readError, refundedCheckSummary, serviceName, shipOutcome, splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText,
   type CheckTone, type PackExtras, type PackFix, type PackState, type PackageTone,
 } from "@/lib/intake/packing-view";
@@ -119,6 +119,7 @@ function CheckRow({ card, extras }: { card: ShipCheckCard; extras: PackExtras })
   const extra = extras.cards[card.id];
   const mark = checkMark(card);
   const style = MARK_STYLE[mark.tone];
+  // A refunded card in the bag: greyed (it goes back as it is); one still out shows its warning
   const refunded = mark.tone === "refunded";
   const name = card.name?.trim() || "No card name";
   return (
@@ -163,7 +164,7 @@ function TheCheck({ packing, extras }: { packing: PackingResponse; extras: PackE
   const { live, refunded } = packing.refundedOrder ? { live: packing.check.cards, refunded: [] } : split;
   const summary = packing.refundedOrder
     ? refundedCheckSummary(packing.check)
-    : { ok: live.length > 0 && live.every((c) => c.status === "ok"), text: checkSummary(packing.check) };
+    : { ok: checkPasses(packing.check), text: checkSummary(packing.check) };
   return (
     <section aria-labelledby="pack-check" className={`${panel} lg:col-start-1 lg:row-start-2`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -179,7 +180,8 @@ function TheCheck({ packing, extras }: { packing: PackingResponse; extras: PackE
       )}
       {refunded.length > 0 && (
         <div className="mt-4 rounded-xl border border-dashed border-border bg-gray-50 px-3 py-2">
-          <h3 className="pt-1 font-sans text-xs font-bold uppercase tracking-widest text-muted-foreground">Refunded: not in this package</h3>
+          {/* Refunded cards aren't worked on, but they still go back to the customer in this bag (owner, Nov 29 2026) */}
+          <h3 className="pt-1 font-sans text-xs font-bold uppercase tracking-widest text-muted-foreground">Refunded: goes back in this package as it is</h3>
           <ul aria-label="Refunded cards" className="flex flex-col divide-y divide-border">
             {refunded.map((c) => <CheckRow key={c.id} card={c} extras={extras} />)}
           </ul>

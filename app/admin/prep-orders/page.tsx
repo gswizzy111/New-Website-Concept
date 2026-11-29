@@ -6,7 +6,8 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { requireAdmin } from "@/lib/admin-auth";
 import { labelHref } from "@/lib/label-link";
 import { RefundBadge } from "@/components/admin-ui/refund-badge";
-import { refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { REFUND_BADGE_CLASSES, refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { isCardRefunded } from "@/lib/card-refund-badge";
 import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
@@ -54,12 +55,12 @@ export default async function PrepOrdersPage({
   // Each order's refunds (the refund ledger, lib/order-refund-totals.ts) for its refund badge
   const [{ data: allCards }, refundedByOrder] = await Promise.all([
     orderIds.length > 0
-      ? admin.from("cards").select("order_id, card_name, estimated_value_cents, photo_urls").in("order_id", orderIds)
-      : Promise.resolve({ data: [] as { order_id: string; card_name: string; estimated_value_cents: number | null; photo_urls: unknown }[] }),
+      ? admin.from("cards").select("order_id, card_name, estimated_value_cents, photo_urls, status").in("order_id", orderIds)
+      : Promise.resolve({ data: [] as { order_id: string; card_name: string; estimated_value_cents: number | null; photo_urls: unknown; status: string | null }[] }),
     loadRefundedCents(admin, orderIds),
   ]);
 
-  const cardsByOrder: Record<string, { name: string; valueCents: number; photo: string | null }[]> = {};
+  const cardsByOrder: Record<string, { name: string; valueCents: number; photo: string | null; refunded: boolean }[]> = {};
   for (const card of allCards ?? []) {
     if (!cardsByOrder[card.order_id]) cardsByOrder[card.order_id] = [];
     const photos: string[] = Array.isArray(card.photo_urls) ? card.photo_urls : [];
@@ -67,6 +68,8 @@ export default async function PrepOrdersPage({
       name: card.card_name,
       valueCents: card.estimated_value_cents ?? 0,
       photo: photos[0] ?? null,
+      // Refunded in full: not worked on (it still goes back to the customer)
+      refunded: isCardRefunded(card),
     });
   }
 
@@ -259,7 +262,8 @@ export default async function PrepOrdersPage({
                                   // eslint-disable-next-line @next/next/no-img-element
                                   <img src={thumbnail(card.photo, 32)} alt={card.name} loading="lazy" decoding="async" className="w-8 h-8 object-cover rounded border border-border shrink-0" />
                                 )}
-                                <span className="text-sm text-foreground flex-1 truncate">{card.name}</span>
+                                <span className={`text-sm flex-1 truncate ${card.refunded ? "text-muted-foreground" : "text-foreground"}`}>{card.name}</span>
+                                {card.refunded && <span className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-full ${REFUND_BADGE_CLASSES.refunded}`}>Refunded</span>}
                                 {card.valueCents > 0 && (
                                   <span className={`text-xs font-bold shrink-0 ${card.valueCents >= 150000 ? "text-amber-600" : "text-muted-foreground"}`}>
                                     {formatCurrency(card.valueCents)}

@@ -170,8 +170,9 @@ export function cardNotes(
 export function cardSummary(card: TrackCardRow, ctx: SummaryContext): TrackCardSummary {
   const order = ctx.orders.get(card.order_id);
   const bag = card.bag_id ? ctx.bags.get(card.bag_id) ?? null : null;
+  // A refunded card is at no step: stage null, stageLabel "Refunded" (as a done card is "Done")
   const st = cardStageState(
-    { id: card.id, completed: card.completed, completed_at: card.completed_at, current_round: card.current_round },
+    { id: card.id, completed: card.completed, completed_at: card.completed_at, current_round: card.current_round, status: card.status },
     ctx.events.get(card.order_id) ?? [],
   );
   const tier = effectiveTier(card.tier, order?.restoration_tier);
@@ -239,9 +240,16 @@ export function bagSummary(bag: TrackBagRow, cards: readonly TrackCardRow[], ctx
  * the Ready to ship bin; isBackInBag, the rule the Ready to ship bin uses) is
  * ready to ship. A done card in a holder, on a desk, at any other place or
  * on the old Done shelf (LOC-DONE, a loose pile) is still out: "in_slot".
+ *
+ * A refunded card isn't worked on, but it still goes back to the customer
+ * in its bag (owner, Nov 29 2026): back in its bag (or never here) it is
+ * "refunded", listed apart and never "not done"; still out of the bag (in a
+ * holder, on a desk: refunded while it sat there) it is "in_slot", so its
+ * bag doesn't ship without it. ShipCheckCard.refunded tells the two apart
+ * from live cards.
  */
 export function shipCheckStatus(card: { refunded: boolean; done: boolean; location: Pick<LocationRef, "code" | "kind"> | null }): ShipCheckStatus {
-  if (card.refunded) return "refunded";
+  if (card.refunded) return isBackInBag(card.location) ? "refunded" : "in_slot";
   if (!card.done) return "not_done";
   if (!isBackInBag(card.location)) return "in_slot";
   return "ok";
@@ -260,7 +268,7 @@ export function buildShipCheck(input: {
     const s = cardSummary(row, ctx);
     return {
       id: s.id, code: s.code, name: s.name, bagId: s.bagId, bagCode: s.bagCode, done: s.done,
-      location: s.location, lastSeen: s.locatedAt, status: shipCheckStatus(s),
+      location: s.location, lastSeen: s.locatedAt, status: shipCheckStatus(s), refunded: s.refunded,
     };
   });
   const counts = { ok: 0, notDone: 0, inSlot: 0, refunded: 0 };
@@ -270,22 +278,27 @@ export function buildShipCheck(input: {
     else if (c.status === "in_slot") counts.inSlot++;
     else counts.refunded++;
   }
+  // Live cards: done and back in the bag; refunded ones only back in the bag (they go back as they are)
+  const fine = (own: readonly ShipCheckCard[]) => {
+    const live = own.filter((c) => !c.refunded);
+    return live.length > 0 && live.every((c) => c.status === "ok") && own.every((c) => !c.refunded || c.status === "refunded");
+  };
   const bags = [...input.bags].sort(byBag).map((b) => {
-    const own = cards.filter((c) => c.bagId === b.id && c.status !== "refunded");
+    const own = cards.filter((c) => c.bagId === b.id);
+    const live = own.filter((c) => !c.refunded);
     return {
       id: b.id, code: b.bag_code, tier: b.tier, tierName: tierDisplayName(b.tier, ctx.tierNames),
-      cardCount: own.length, doneCount: own.filter((c) => c.done).length,
+      cardCount: live.length, doneCount: live.filter((c) => c.done).length,
       location: b.location_id ? ctx.locations.get(b.location_id) ?? null : null,
-      ok: own.length > 0 && own.every((c) => c.status === "ok"),
+      ok: fine(own),
     };
   });
-  const live = cards.filter((c) => c.status !== "refunded");
   return {
     scope: input.scope,
     order: { id: input.order.id, orderNumber: input.order.order_number, customer: input.order.customer_name, status: input.order.status },
     bags,
     cards,
     counts,
-    ready: live.length > 0 && live.every((c) => c.status === "ok"),
+    ready: fine(cards),
   };
 }

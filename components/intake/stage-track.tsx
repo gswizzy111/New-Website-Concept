@@ -1,5 +1,6 @@
 import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import type { CardStageState } from "@/lib/intake/types";
+import { REFUNDED_LABEL } from "@/lib/intake/stage-plan";
 
 type TrackState = Pick<CardStageState, "currentIndex" | "completed" | "round" | "currentLabel" | "doneStages">;
 
@@ -17,7 +18,10 @@ export function StageTrack({ state, variant = "list" }: { state: TrackState; var
     i === state.currentIndex ? "current" : state.completed || state.doneStages.includes(STAGES[i]) ? "done" : "remaining";
 
   if (variant === "bar") {
-    const where = state.completed
+    // A refunded card is at no step (cardStageState's "Refunded")
+    const where = state.currentLabel === REFUNDED_LABEL
+      ? REFUNDED_LABEL
+      : state.completed
       ? "Done"
       : state.currentIndex < 0
       ? "Not started"

@@ -444,11 +444,12 @@ test("the packing page: rates with the paid service flagged, a whole-order label
   } finally {
     slotCard.location_id = CLAMP;
   }
-  // Every card of a bag refunded while the order goes on: nothing to ship in it (a refunded order's bags do ship: below)
+  // Every card of a bag refunded while the order goes on: no label of its own, its cards go back with
+  // another bag of the order (a refunded order's bags do ship: below)
   setCard("Pikachu", { status: "refunded" });
   setCard("Eevee", { status: "refunded" });
   const refunded = await svc.buyBagLabel(admin, { bagId: B_BRONZE, by: "gavin" }, { shippo: port, preview: false });
-  assert.ok(!refunded.ok && refunded.status === 409 && refunded.body.error === "Every card in this bag was refunded: there is nothing to ship.", JSON.stringify(refunded));
+  assert.ok(!refunded.ok && refunded.status === 409 && refunded.body.error === "Every card in this bag was refunded, so it gets no label of its own: send its cards back in the package of another bag of this order.", JSON.stringify(refunded));
   // Not this order's bag / no such bag
   const none = await svc.buyBagLabel(admin, { bagId: id(999), by: "gavin" }, { shippo: port, preview: false });
   assert.ok(!none.ok && none.status === 404);

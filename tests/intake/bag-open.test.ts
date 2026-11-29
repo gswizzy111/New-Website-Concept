@@ -66,7 +66,10 @@ test("where a card is now, in plain words, for the desk picked on this phone", (
   // Done flow (Nov 25 2026): a done card belongs in its bag; one left on the old Done shelf says so (its Done puts it back)
   assert.equal(whereText(pc("a", "done", loc("d", "LOC-DONE", "Done", "done")), DESK.id), "Done · on the Done shelf");
   assert.equal(whereText(pc("a", "done", null), DESK.id), "Done");
-  assert.equal(whereText(pc("a", "refunded", CLAMP), DESK.id), "Refunded");
+  // A refunded card goes back in its bag too (owner, Nov 29 2026): one still in a holder says where it is
+  assert.equal(whereText(pc("a", "refunded", CLAMP), DESK.id), "Refunded · in CLAMP 07");
+  assert.equal(whereText(pc("a", "refunded", DESK), DESK.id), "Refunded · on your desk");
+  assert.equal(whereText(pc("a", "refunded", null), DESK.id), "Refunded");
   assert.equal(whereText(pc("a", "not_here", null, null), DESK.id), "Not here yet");
   assert.equal(whereText(pc("a", "ready", DESK), null), "On DESK", "no desk picked: it's just a desk");
 });
