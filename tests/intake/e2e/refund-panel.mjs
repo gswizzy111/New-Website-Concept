@@ -164,9 +164,9 @@ try {
     await panel.getByRole("button", { name: "Refund $223.25", exact: true }).click();
     await panel.getByText("Refunded $223.25.").waitFor({ timeout: 30_000 });
     const b = sent[0] ?? {};
-    check("1440: it sends the choice, the confirmed amount, the reason and a tap id",
+    check("1440: it sends the choice, the confirmed amount, the reason, the refunded total it showed and a tap id",
       b.kind === "minus_shipping" && b.outcome === "keep" && b.keepInsurance === true && b.keepTip === false && b.expectedCents === 22325
-        && b.reasonCode === "no_improvement" && b.sendEmail === true && b.note === "came back the same" && /^[0-9a-f-]{36}$/.test(b.requestId ?? ""),
+        && b.reasonCode === "no_improvement" && b.sendEmail === true && b.note === "came back the same" && b.seenRefundedCents === 0 && /^[0-9a-f-]{36}$/.test(b.requestId ?? ""),
       JSON.stringify(b));
 
     // Full refund: cancels by default
@@ -178,7 +178,35 @@ try {
     await panel.getByRole("button", { name: "Review" }).click();
     const fullSum = flat(await panel.innerText());
     check("1440: the check step: cancelled, cards go back", fullSum.includes("Cancelled: work stops and the cards go back to the customer") && (await panel.getByRole("button", { name: "Refund $268.75 and cancel the order" }).count()) === 1, fullSum.slice(0, 300));
-    await panel.getByRole("button", { name: "Back" }).click();
+    // Three answers in turn: nothing refunded (502, no partial); part refunded (502, partial);
+    // done, but the order wasn't cancelled
+    await page.unroute(`**/api/admin/orders/${PAID}/refund`);
+    const replies = [
+      { status: 502, body: { error: "Stripe is having trouble" } },
+      { status: 502, body: { error: "Refunded $200.00 of $268.75. The rest failed: Stripe is having trouble. Press Confirm again without reloading the page.", partial: true, amountCents: 20000 } },
+      { status: 200, body: { ok: true, amountCents: 26875, cancelled: false, emailed: true } },
+    ];
+    const taps = [];
+    await page.route(`**/api/admin/orders/${PAID}/refund`, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      taps.push(route.request().postDataJSON());
+      const r = replies[Math.min(taps.length - 1, replies.length - 1)];
+      await route.fulfill({ status: r.status, contentType: "application/json", body: JSON.stringify(r.body) });
+    });
+    const confirmFull = panel.getByRole("button", { name: "Refund $268.75 and cancel the order" });
+    await confirmFull.click();
+    await panel.getByRole("alert").getByText("Stripe is having trouble").waitFor({ timeout: 30_000 });
+    await confirmFull.click();
+    await panel.getByRole("alert").getByText(/Press Confirm again without reloading the page/).waitFor({ timeout: 30_000 });
+    await confirmFull.click();
+    await panel.getByText("Refunded $268.75.").waitFor({ timeout: 30_000 });
+    check("1440: nothing refunded (no partial): the next tap has a fresh id", taps.length === 3 && taps[1].requestId !== taps[0].requestId, taps.map((t) => t.requestId).join(" "));
+    check("1440: part refunded: Confirm again keeps the same id, so it finishes that refund", taps[2]?.requestId === taps[1]?.requestId);
+    check("1440: every tap sends the refunded total the page showed", taps.every((t) => t.seenRefundedCents === 0 && t.expectedCents === 26875));
+    check("1440: a cancel that didn't happen is reported, not claimed", flat(await panel.innerText()).includes("Refunded $268.75. The order was not cancelled: check it and cancel it again.") && !flat(await panel.innerText()).includes("and cancelled the order"));
+    await page.unroute(`**/api/admin/orders/${PAID}/refund`);
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await panel.getByRole("button", { name: "Refund or cancel…" }).click();
 
     // Partial for chosen cards: each starts at what's left of its whole price
     await panel.getByLabel(/^Partial refund/).check();
@@ -195,7 +223,6 @@ try {
     await panel.screenshot({ path: path.join(OUT, "refund-panel-partial-cards-desktop.png") });
     await panel.getByRole("button", { name: "Review" }).click();
     check("1440: the check step names the cards", flat(await panel.innerText()).includes("$156.62 to their card, through Stripe, for Test Charizard, Test Blastoise"));
-    await page.unroute(`**/api/admin/orders/${PAID}/refund`);
     const sent2 = await answerRefund(page, PAID, { ok: true, amountCents: 15662, emailed: true, cancelled: false });
     await panel.getByRole("button", { name: "Refund $156.62", exact: true }).click();
     await panel.getByText("Refunded $156.62.").waitFor({ timeout: 30_000 });
@@ -324,7 +351,7 @@ try {
         await panel.getByText("Refunded $113.63.").waitFor({ timeout: 30_000 }).catch(() => {});
         // The page re-renders after a refund: let it finish before the tab closes
         await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => {});
-        check("1440 requests tab: approving posts the same choices to the request", sent?.action === "approve" && sent?.mode === "cards" && JSON.stringify(sent?.cards) === JSON.stringify([{ cardId: CHARIZARD, amountCents: 11363 }]) && sent?.reasonCode === "no_improvement" && sent?.outcome === "keep", JSON.stringify(sent));
+        check("1440 requests tab: approving posts the same choices to the request, with the refunded total it showed", sent?.action === "approve" && sent?.mode === "cards" && JSON.stringify(sent?.cards) === JSON.stringify([{ cardId: CHARIZARD, amountCents: 11363 }]) && sent?.reasonCode === "no_improvement" && sent?.outcome === "keep" && sent?.seenRefundedCents === 0, JSON.stringify(sent));
       }
       await ctx.close();
     }

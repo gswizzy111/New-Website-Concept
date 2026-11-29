@@ -24,6 +24,8 @@ const Body = z.discriminatedUnion("action", [
     sendEmail: z.boolean().default(true),
     // For support (they see it with the decision)
     note: z.string().max(1000).optional(),
+    // What the page showed as refunded: after a reload it counts this request's earlier refunds
+    seenRefundedCents: z.number().int().min(0).optional(),
   }),
   z.object({ action: z.literal("deny"), note: z.string().trim().min(1).max(1000) }),
   // A request left "processing" (the server stopped mid-refund): back to pending,
@@ -119,6 +121,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     reasonText: body.reasonText,
     note: reason,
     sendEmail: body.sendEmail,
+    seenRefundedCents: body.seenRefundedCents,
   }, who, { requestId: requestKey(req.id), cardKey: (cardId) => requestKey(req.id, cardId) });
   if (result.ok) {
     done.push(result);
@@ -127,7 +130,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     // Nothing, or only part, went back: the request waits again with the error. Approving it
     // again finishes the same refund (its key finds what went) and only then tells the customer
     const went = result.partial && result.partial.amountCents > 0
-      ? ` ${formatCurrency(result.partial.amountCents)} went back before it stopped; approving again finishes it without refunding that twice.`
+      ? ` (${formatCurrency(result.partial.amountCents)} went back before it stopped.)`
       : "";
     errors.push(result.error + went);
     failStatus = result.status;
@@ -155,5 +158,5 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     .eq("id", id);
   // The refund went out; the request stays "processing" and can be reset and approved again without refunding twice
   if (saveErr) console.error("[refund request] approval not saved:", saveErr.message, "request:", id);
-  return Response.json({ ok: true, amountCents: total, failed: errors });
+  return Response.json({ ok: true, amountCents: total, failed: errors, cancelled: result.ok && result.cancelled });
 }

@@ -13,11 +13,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
-  REFUND_REASONS, cardRefundAmounts, defaultOutcome, handlingCents, handlingRefundedEstimate, historyLine, insuranceFromColumns,
-  joinNames, keepableLines, orderCharges, outcomeSentence, quoteRefund, reasonSentence, refundEmailWords, signedLines, splitShippingPart,
+  REFUND_REASONS, cardRefundAmounts, checkoutLines, defaultOutcome, handlingCents, handlingRefundedEstimate, historyLine, insuranceFromColumns,
+  joinNames, keepableLines, orderCharges, outcomeSentence, quoteRefund, reasonSentence, refundEmailWords, shippingOnlyCents, signedLines, splitShippingPart,
   type OrderCharges, type RefundFacts,
 } from "@/lib/refund-options";
-import { addedPackagesCents } from "@/lib/refund-facts";
+import { addedPackagesCents, signedAddOns } from "@/lib/refund-facts";
+import { refundIdempotencyKey } from "@/lib/order-payments";
 import { shippingPartOf } from "@/lib/refund-ledger";
 
 // The worked example: 2 Gold cards at $100.00 ($200.00), tax $13.25, a prepaid label to us and
@@ -184,6 +185,61 @@ test("what the customer reads: the reason, the email, the history line", () => {
   assert.equal(outcomeSentence("keep", "delivered"), null);
 });
 
+test("#2 the order's charges come from its own checkout's signature, never an add-cards one", () => {
+  // An add-cards checkout signs before payment, with no line for how the cards come in
+  const addCards = { order_lines: [{ name: "Return shipping × 1 (Silver bag), USPS Priority Mail", cents: 950 }, { name: "Sales tax", cents: 663 }] };
+  assert.equal(checkoutLines([addCards]), null, "an add-cards signature alone: the order's columns are read");
+  assert.equal(checkoutLines([SIGNED, addCards]), SIGNED.order_lines);
+  // Prep's and self-ship's checkout lines count too
+  const selfShip = { order_lines: [{ name: "Shipping to us: you send the cards yourself" }, { name: "Return shipping to you, USPS Priority Mail", cents: 950 }] };
+  assert.equal(checkoutLines([addCards, selfShip]), selfShip.order_lines);
+  // An order placed before Terms v1.0 that started an add-cards checkout: its $5.00 signature and $16.50
+  // insurance come from its columns, so minus shipping still keeps them
+  const old = orderCharges(ORDER, checkoutLines([addCards]));
+  assert.deepEqual([old.signatureCents, old.insuranceCents, old.fromSignedOrder], [500, 1650, false]);
+  assert.equal(quoteRefund(facts({}, old), { kind: "minus_shipping" }).keptCents, 4550);
+});
+
+test("#9 PSA Prep: its insurance (1.5%, at least $1.00), its add-on prices, the code discount and tax on them", () => {
+  assert.equal(insuranceFromColumns({ insurance_declared_value_cents: 16000, insurance_type: "SHIPPO" }), 240);
+  assert.equal(insuranceFromColumns({ insurance_declared_value_cents: 5000, insurance_type: "SHIPPO" }), 100, "at least $1.00");
+  assert.equal(insuranceFromColumns({ insurance_declared_value_cents: 16000, insurance_type: "return", restoration_tier: "prep" }), 240);
+  // A prep order: 2 cards at $25.00, each with slab removal ($7.00) and a Pre-Grade ($5.00); a 10% code
+  // took $7.40 off the whole $74.00; tax on $66.60
+  const order = { restoration_tier: "prep", subtotal_cents: 7400, discount_cents: 740, discount_percent: 10 };
+  const card = (id: string) => ({ id, card_name: `Prep ${id}`, service_price_cents: 2500, discount_cents: 250, tax_cents: 149, slab_removal_selected: true, pregrade_selected: true });
+  const prep = { slabCents: 700, pregradeCents: 500 };
+  const [a] = cardRefundAmounts([card("p1")], order, [], { prep });
+  // Its fee $25.00 - $2.50 + $1.49, and its add-ons $12.00 - $1.20 + tax $0.72
+  assert.equal(a.fullCents, 2500 - 250 + 149 + 1200 - 120 + Math.round(1080 * 0.06625));
+  // A bulk discount (only off the prep fees) leaves the add-ons undiscounted, still taxed
+  const [b] = cardRefundAmounts([card("p2")], { ...order, discount_cents: 500 }, [], { prep });
+  assert.equal(b.fullCents, 2500 - 250 + 149 + 1200 + Math.round(1200 * 0.06625));
+  // The prices the customer signed for win over the settings
+  const signed = signedAddOns(
+    [{ cards: [{ card_name: "Prep p1", services: [{ name: "Grading prep", cents: 2500 }, { name: "Pre-Grade Assessment", cents: 400 }, { name: "Slab removal (signed authorization)", cents: 600 }] }] }],
+    [card("p1")],
+  );
+  assert.deepEqual(signed.get("p1"), { slabCents: 600, pregradeCents: 400 });
+  const [c] = cardRefundAmounts([card("p1")], order, [], { prep, signed });
+  assert.equal(c.addOnsCents, 1000 - 100 + Math.round(900 * 0.06625));
+  // Restoration add-ons stay untaxed and undiscounted ($7.00 slab, the order's pregrade line)
+  const [r] = cardRefundAmounts([{ ...card("r1"), tax_cents: 166 }], { restoration_tier: "premium", subtotal_cents: 5000, discount_cents: 500, discount_percent: 10 }, [{ service_id: "pregrade", price_cents: 2500 }]);
+  assert.equal(r.addOnsCents, 700 + 2500);
+});
+
+test("#10 a refund's Stripe key: the same send shares it, a changed reason gets its own", () => {
+  const params = { payment_intent: "pi_1", amount: 5000, reason: "requested_by_customer" as const, metadata: { order_id: "o", refund_reason: "no_improvement", shipping_cents: "0", request_id: "tap-1" } };
+  const key = refundIdempotencyKey("tap-1", params);
+  assert.match(key, /^admin-refund:tap-1:pi_1:5000:[0-9a-f]{12}$/);
+  assert.equal(refundIdempotencyKey("tap-1", { ...params, metadata: { shipping_cents: "0", request_id: "tap-1", refund_reason: "no_improvement", order_id: "o" } }), key, "the same metadata in any order");
+  assert.notEqual(refundIdempotencyKey("tap-1", { ...params, metadata: { ...params.metadata, refund_reason: "too_risky" } }), key);
+});
+
+test("#8 shipping alone (the sales' shipping column): shipping and packages back", () => {
+  assert.equal(shippingOnlyCents({ ...charges, packagesCents: 950 }), 2400 + 950);
+});
+
 // ── The reports ──────────────────────────────────────────────────────────────
 
 type Row = Record<string, unknown>;
@@ -196,6 +252,7 @@ let statement: typeof import("@/app/admin/sales-statement/statement");
 
 const MINUS = "00000000-0000-4000-8000-000000000401";
 const OLD = "00000000-0000-4000-8000-000000000402";
+const PRE_V1 = "00000000-0000-4000-8000-000000000403";
 
 before(async () => {
   const harness = pathToFileURL(path.resolve("tests/intake/harness/mock-supabase.mjs")).href;
@@ -212,6 +269,8 @@ before(async () => {
       orders: [
         { ...base, id: MINUS, order_number: "CD-7001", status: "cancelled", payment_status: "paid", refunded_cents: 26875, created_at: "2026-11-01T14:00:00+00:00" },
         { ...base, id: OLD, order_number: "CD-7002", status: "cancelled", payment_status: "refunded", refunded_cents: 22325, created_at: "2026-11-01T15:00:00+00:00" },
+        // Placed before Terms v1.0; an add-cards checkout was started (and signed) later
+        { ...base, id: PRE_V1, order_number: "CD-7003", status: "in_progress", payment_status: "paid", refunded_cents: 22325, created_at: "2026-11-01T16:00:00+00:00" },
       ],
       order_events: [
         { id: "00000000-0000-4000-8000-00000000e101", order_id: MINUS, event_type: "payment_received", description: "Payment confirmed via Stripe", created_at: "2026-11-01T14:01:00+00:00" },
@@ -219,6 +278,7 @@ before(async () => {
       ],
       signatures: [
         { id: "00000000-0000-4000-8000-00000000a101", order_id: MINUS, type: "master_terms", signed_at: "2026-11-01T13:59:00+00:00", card_snapshot: SIGNED },
+        { id: "00000000-0000-4000-8000-00000000a103", order_id: PRE_V1, type: "master_terms", signed_at: "2026-11-03T13:59:00+00:00", card_snapshot: { order_lines: [{ name: "Sales tax", cents: 663 }] } },
       ],
       refunds: [
         // Minus shipping & handling ($223.25, none of it shipping), then the rest later ($45.50, all of it)
@@ -226,6 +286,7 @@ before(async () => {
         { id: "00000000-0000-4000-8000-00000000f102", order_id: MINUS, amount_cents: 4550, shipping_cents: 4550, status: "succeeded", refunded_at: "2026-11-06T16:00:00+00:00", kind: "restoration" },
         // The same refund before the panel: no part recorded, split in proportion as always
         { id: "00000000-0000-4000-8000-00000000f103", order_id: OLD, amount_cents: 22325, status: "succeeded", refunded_at: "2026-11-05T17:00:00+00:00", kind: "restoration" },
+        { id: "00000000-0000-4000-8000-00000000f104", order_id: PRE_V1, amount_cents: 22325, shipping_cents: 0, status: "succeeded", refunded_at: "2026-11-05T18:00:00+00:00", kind: "restoration" },
       ],
       shop_orders: [], show_dropoffs: [], order_services: [],
     },
@@ -243,17 +304,26 @@ after(async () => {
 test("tax rows: a refund minus shipping & handling gives back the subtotal and its tax, none of the shipping", async () => {
   const rows = await tax.taxRowsForYear(admin, 2026);
   const pick = (r: (typeof rows)[number]) => [r.order_number, r.kind, r.subtotal_cents, r.shipping_cents, r.tax_cents, r.total_cents];
+  // The rest ($45.50 of shipping and handling) books its shipping in the shipping column, as the sale
+  // did ($24.00): the signature fee and insurance are in neither row's shipping
   assert.deepEqual(rows.filter((r) => r.order_id === MINUS && r.kind === "refund").map(pick), [
-    ["CD-7001", "refund", 0, -4550, 0, -4550],
+    ["CD-7001", "refund", 0, -2400, 0, -4550],
     ["CD-7001", "refund", -20000, 0, -1325, -22325],
   ]);
-  // Sale and both refunds net to zero on every part but the shipping and handling the sale row doesn't list
+  // Sale and both refunds net to zero on every part, shipping included
   const mine = rows.filter((r) => r.order_id === MINUS);
-  assert.deepEqual([mine.reduce((s, r) => s + r.subtotal_cents, 0), mine.reduce((s, r) => s + r.tax_cents, 0), mine.reduce((s, r) => s + r.total_cents, 0)], [0, 0, 0]);
+  const net = (f: (r: (typeof mine)[number]) => number) => mine.reduce((s, r) => s + f(r), 0);
+  assert.deepEqual([net((r) => r.subtotal_cents), net((r) => r.shipping_cents), net((r) => r.tax_cents), net((r) => r.total_cents)], [0, 0, 0, 0]);
   // Without a recorded part (before the panel): its share of every part, as before
   assert.deepEqual(rows.filter((r) => r.order_id === OLD && r.kind === "refund").map(pick), [
     ["CD-7002", "refund", -Math.round((22325 * 20000) / 26875), -Math.round((22325 * 2400) / 26875), -Math.round(Math.round((22325 * 20000) / 26875) * 0.06625), -22325],
   ]);
+});
+
+test("#2 tax rows: an order before Terms v1.0 with an add-cards signature reads its shipping and handling from its columns", async () => {
+  const rows = (await tax.taxRowsForYear(admin, 2026)).filter((r) => r.order_id === PRE_V1 && r.kind === "refund");
+  // $5.00 signature and $16.50 insurance kept (from the columns), so the $223.25 is all subtotal and tax
+  assert.deepEqual(rows.map((r) => [r.subtotal_cents, r.shipping_cents, r.tax_cents]), [[-20000, 0, -1325]]);
 });
 
 test("the sales statement's tax on such a refund is the order's whole tax", async () => {

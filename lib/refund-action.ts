@@ -3,6 +3,8 @@ import { resend, fromEmail } from "@/lib/resend";
 import { escapeHtml, orderLabel } from "@/lib/card-inquiries";
 import { refundActionEmail } from "@/lib/refund-email";
 import { cancelOrderAfterRefund, refundCard, refundOrder, type RefundResult, type RefundWhy } from "@/lib/refunds";
+import { refundedSoFar } from "@/lib/refund-ledger";
+import { ledgerRefundsOf } from "@/lib/refund-facts";
 import { historyLine, reasonSentence, refundEmailWords, usd, type OrderOutcome, type RefundKind, type RefundReasonCode } from "@/lib/refund-options";
 
 type Admin = ReturnType<typeof createAdminClient>;
@@ -38,6 +40,8 @@ export type RefundActionInput = {
   /** Staff only (the refund's reason in the ledger and the history). */
   note?: string;
   sendEmail: boolean;
+  /** What the admin's page showed as refunded: amounts are read relative to it (lib/refunds.ts). */
+  seenRefundedCents?: number;
 };
 
 export type RefundActionResult =
@@ -75,6 +79,27 @@ async function cancelOnly(admin: Admin, orderId: string, input: RefundActionInpu
   return { ok: true, amountCents: 0, refundIds: [], cancelled: true, emailed: input.sendEmail && !c.emailFailed, emailFailed: c.emailFailed, failed: [] };
 }
 
+/**
+ * What the records show as refunded by earlier tries of these card refunds
+ * (their "refund_issued" entries carry the request id and the Stripe refunds).
+ */
+async function recordedForKeys(admin: Admin, orderId: string, keys: ReadonlySet<string>): Promise<number> {
+  const { data, error } = await admin.from("order_events").select("metadata").eq("order_id", orderId).eq("event_type", "refund_issued");
+  if (error) throw new Error(`order history: ${error.message}`);
+  const ids = new Set<string>();
+  for (const e of data ?? []) {
+    const m = (e.metadata ?? null) as { request_id?: unknown; stripe_refund_ids?: unknown } | null;
+    if (typeof m?.request_id === "string" && keys.has(m.request_id) && Array.isArray(m.stripe_refund_ids)) {
+      for (const id of m.stripe_refund_ids) if (typeof id === "string") ids.add(id);
+    }
+  }
+  if (!ids.size) return 0;
+  return (await ledgerRefundsOf(admin, orderId)).filter((r) => r.stripe_refund_id && ids.has(r.stripe_refund_id)).reduce((s, r) => s + r.amount_cents, 0);
+}
+
+const staleCardsText = (nowCents: number, seenCents: number) =>
+  `This order's refunds changed since the page loaded: ${usd(nowCents)} has gone back, the page showed ${usd(seenCents)}. Nothing was refunded. Reload the page and check before refunding.`;
+
 /** Whether this request already told the customer (its "refund_explained" line). Unreadable: treated as told, never twice. */
 async function alreadyExplained(admin: Admin, orderId: string, requestId: string): Promise<boolean> {
   const { data, error } = await admin.from("order_events").select("metadata").eq("order_id", orderId).eq("event_type", EXPLAINED_EVENT);
@@ -100,7 +125,7 @@ export async function runRefundAction(
   if (!sentence) return fail(input.reasonCode === "other" ? "Type the reason the customer will read." : "Pick the reason the customer will be told.", 400);
   const why: RefundWhy = { code: input.reasonCode!, sentence };
 
-  const { data: order, error: orderErr } = await admin.from("orders").select("id, order_number, status, customer_email").eq("id", orderId).single();
+  const { data: order, error: orderErr } = await admin.from("orders").select("id, order_number, status, customer_email, refunded_cents").eq("id", orderId).single();
   if (orderErr || !order) return fail("Order not found", 404);
   const statusBefore = order.status as string | null;
 
@@ -121,12 +146,32 @@ export async function runRefundAction(
     if (ids.some((id) => !nameOf.has(id))) return fail("A card isn't on this order.", 400);
     const total = input.cards.reduce((s, c) => s + c.amountCents, 0);
     if (input.expectedCents != null && input.expectedCents !== total) return fail("The amounts changed. Nothing was refunded. Check them and try again.", 409);
+    const cardKey = (cardId: string) => (keys.cardKey ? keys.cardKey(cardId) : `${keys.requestId}-${cardId}`);
+
+    // The page's view: everything recorded (amounts come on top of this tap's earlier refunds), or
+    // everything but this tap's earlier refunds (the same page, retried). Anything else changed
+    let onTopOfRecorded = false;
+    if (input.seenRefundedCents != null) {
+      let now: number;
+      let earlier: number;
+      try {
+        [now, earlier] = await Promise.all([
+          refundedSoFar(admin, orderId, (order.refunded_cents as number | null) ?? null),
+          recordedForKeys(admin, orderId, new Set(ids.map(cardKey))),
+        ]);
+      } catch (e) {
+        console.error("[refund action] refunds unreadable:", e instanceof Error ? e.message : e, "order:", orderId);
+        return fail("Could not check the refunds already made. Nothing was refunded. Try again.", 502);
+      }
+      if (input.seenRefundedCents === now) onTopOfRecorded = true;
+      else if (!(earlier > 0 && input.seenRefundedCents === now - earlier)) return fail(staleCardsText(now, input.seenRefundedCents), 409);
+    }
 
     let serverError: RefundResult | null = null;
     for (const c of input.cards) {
       const r = await refundCard(admin, c.cardId, {
         amountCents: c.amountCents, outcome: input.outcome, why, reason: input.note, sendEmail: false,
-        requestId: keys.cardKey ? keys.cardKey(c.cardId) : `${keys.requestId}-${c.cardId}`,
+        requestId: cardKey(c.cardId), onTopOfRecorded,
       }, by);
       if (r.ok) {
         amount += r.amountCents;
@@ -160,6 +205,7 @@ export async function runRefundAction(
       reason: input.note,
       sendEmail: false,
       requestId: keys.requestId,
+      seenRefundedCents: input.seenRefundedCents,
     }, by);
     if (!r.ok) return { ok: false, error: r.error, status: r.status, ...(r.partial ? { partial: r.partial } : {}) };
     amount = r.amountCents;
@@ -167,7 +213,9 @@ export async function runRefundAction(
     cancelled = r.cancelled;
   }
 
-  // Tell the customer once for this request: the history line, then the email
+  // Tell the customer once for this request: the history line, then the email. What happens to
+  // the order is what did happen (a cancel that didn't go through isn't announced)
+  const outcome: OrderOutcome = cancelled ? "cancel" : "keep";
   let emailed = false;
   let emailFailed = false;
   if (amount > 0 && !(await alreadyExplained(admin, orderId, keys.requestId))) {
@@ -177,11 +225,11 @@ export async function runRefundAction(
       event_type: EXPLAINED_EVENT,
       description: historyLine(amount, names, sentence),
       is_customer_visible: true,
-      metadata: { request_id: keys.requestId, reason_code: why.code, amount_cents: amount, card_ids: cardIds, outcome: input.outcome, emailed: willEmail },
+      metadata: { request_id: keys.requestId, reason_code: why.code, amount_cents: amount, card_ids: cardIds, outcome, outcome_asked: input.outcome, emailed: willEmail },
     });
     if (lineErr) console.error("[refund action] history line not saved:", lineErr.message, "order:", orderId);
     if (willEmail) {
-      const words = refundEmailWords({ orderLabel: orderLabel(order.order_number), amountCents: amount, cardNames: names, sentence, outcome: input.outcome, statusBefore });
+      const words = refundEmailWords({ orderLabel: orderLabel(order.order_number), amountCents: amount, cardNames: names, sentence, outcome, statusBefore });
       const { html, text } = refundActionEmail({ lines: words.lines, escape: escapeHtml });
       try {
         const { error } = await resend.emails.send(

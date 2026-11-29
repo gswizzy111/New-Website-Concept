@@ -3,7 +3,7 @@ import { fetchAll } from "@/lib/fetch-all";
 import { BUSINESS_TIME_ZONE, addDays, etToday } from "@/lib/dashboard-metrics";
 import { getLiveTiers } from "@/lib/live-tiers";
 import { RESTORATION_TIERS } from "@/lib/restoration-tiers";
-import { handlingCents, orderCharges, signedLines } from "@/lib/refund-options";
+import { checkoutLines, handlingCents, orderCharges, shippingOnlyCents } from "@/lib/refund-options";
 
 /**
  * What the Tax, Sales Statement and P&L reports read, counted the way the
@@ -25,9 +25,10 @@ import { handlingCents, orderCharges, signedLines } from "@/lib/refund-options";
  *   and canceled ones don't. A sale keeps its full amount; each refund is its own
  *   negative entry in the period it was made. A refund that recorded its shipping
  *   part (refunds.shipping_cents: 0 for "minus shipping & handling" and card
- *   refunds) books that part as shipping and splits the rest across the order's
- *   other parts (refundPartShare); one that didn't is split in proportion to the
- *   whole order, as before.
+ *   refunds) books the shipping's share of that part as shipping (as sales do:
+ *   the signature fee and insurance aren't in that column, refundShippingShare)
+ *   and splits the rest across the order's other parts (refundPartShare); one
+ *   that didn't is split in proportion to the whole order, as before.
  * - Gift card purchases aren't sales in these reports (the card counts when it is
  *   spent on an order), so refunds of them (ledger kind "other") are left out too.
  * - Added cards on a tier the order had no cards on yet also paid for their own
@@ -120,9 +121,12 @@ export type ReportOrder = {
   /**
    * Set by loadReport for orders with a refund that recorded its shipping
    * part: the order's shipping and handling (shipping, packages back for
-   * added cards, signature confirmation, insurance; lib/refund-options.ts).
+   * added cards, signature confirmation, insurance; lib/refund-options.ts),
+   * and of it the shipping itself (shipping and packages back), what the
+   * sales' shipping column holds.
    */
   handling_cents?: number | null;
+  handling_shipping_cents?: number | null;
   /**
    * Set by loadReport: the order's tier, "prep" for PSA Prep, and for an order
    * without a tier, what its service lines show (see untieredService).
@@ -407,12 +411,12 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
   const partOrders = [...new Set(ledger.filter((r) => typeof r.shipping_cents === "number" && r.order_id).map((r) => r.order_id as string))]
     .filter((id) => orderById.has(id));
   if (partOrders.length) {
-    type Signed = { id: string; order_id: string; signed_at: string; card_snapshot: unknown };
-    const signed = new Map<string, Signed>();
-    for (const row of await byOrderIds<Signed & { type: string }>(admin, "signatures", "id, order_id, type, signed_at, card_snapshot", partOrders)) {
+    // Each order's master signatures, oldest first: the checkout's lines (never an add-cards one's)
+    type Signed = { id: string; order_id: string; type: string; signed_at: string; card_snapshot: unknown };
+    const signed = new Map<string, Signed[]>();
+    for (const row of await byOrderIds<Signed>(admin, "signatures", "id, order_id, type, signed_at, card_snapshot", partOrders)) {
       if (row.type !== "master_terms") continue;
-      const was = signed.get(row.order_id);
-      if (!was || row.signed_at < was.signed_at) signed.set(row.order_id, row);
+      signed.set(row.order_id, [...(signed.get(row.order_id) ?? []), row]);
     }
     const packages = new Map<string, number>();
     for (const e of addonEvents) {
@@ -421,7 +425,10 @@ export async function loadReport(admin: SupabaseClient, range: Range, { kits: wi
     }
     for (const id of partOrders) {
       const o = orderById.get(id)!;
-      o.handling_cents = handlingCents(orderCharges(o, signedLines(signed.get(id)?.card_snapshot ?? null), packages.get(id) ?? 0));
+      const snaps = (signed.get(id) ?? []).sort((a, b) => a.signed_at.localeCompare(b.signed_at)).map((r) => r.card_snapshot);
+      const charges = orderCharges(o, checkoutLines(snaps), packages.get(id) ?? 0);
+      o.handling_cents = handlingCents(charges);
+      o.handling_shipping_cents = shippingOnlyCents(charges);
     }
   }
 
@@ -515,13 +522,20 @@ export function refundPartShare(
   return refundShare(rest, partCents, base - (o.handling_cents as number));
 }
 
-/** A refund's shipping: the part it recorded, else its share of the order's shipping (refundShare). */
+/**
+ * A refund's shipping, as the sales' shipping column counts it (the order's
+ * shipping and packages back, not the signature fee or insurance): of the
+ * shipping and handling it recorded, the shipping's share; else its share of
+ * the order's shipping (refundShare). A full refund nets the shipping to 0.
+ */
 export function refundShippingShare(
   r: Pick<ReportRefund, "amount_cents" | "shipping_cents">,
-  o: Pick<ReportOrder, "total_cents" | "repaid_cents" | "handling_cents" | "shipping_cents">,
+  o: Pick<ReportOrder, "total_cents" | "repaid_cents" | "handling_cents" | "shipping_cents" | "handling_shipping_cents">,
 ): number {
   if (!knownPart(r, o)) return refundShare(r.amount_cents, o.shipping_cents, orderBaseTotal(o));
-  return Math.min(r.shipping_cents as number, r.amount_cents);
+  const part = Math.min(r.shipping_cents as number, r.amount_cents);
+  const shipping = o.handling_shipping_cents ?? o.shipping_cents ?? 0;
+  return refundShare(part, shipping, o.handling_cents as number);
 }
 
 // ── Tier names ───────────────────────────────────────────────────────────────

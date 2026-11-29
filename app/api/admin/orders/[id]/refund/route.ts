@@ -24,6 +24,8 @@ const Body = z.object({
   reasonCode: z.enum(REFUND_REASON_CODES).optional(),
   reasonText: z.string().max(MAX_REASON_TEXT).optional(),
   note: z.string().max(500).optional(),
+  // What the page showed as refunded: the amounts are relative to it (lib/refunds.ts)
+  seenRefundedCents: z.number().int().min(0).optional(),
 });
 
 // The order page's "Refund or cancel" panel (lib/refund-action.ts), and the
@@ -60,6 +62,7 @@ export async function POST(
       reasonText: data.reasonText,
       note: data.note,
       sendEmail: data.sendEmail ?? true,
+      seenRefundedCents: data.seenRefundedCents,
     }, adminSession.username, { requestId: data.requestId ?? `cancel-${crypto.randomUUID()}` });
     if (!result.ok) {
       return Response.json({

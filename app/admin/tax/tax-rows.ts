@@ -9,8 +9,9 @@ import { etDateOf, etDayStart, isPrepKey, loadReport, refundPartShare, refundSha
  * refund gives back the same share of each part of its order: half the total
  * refunded takes half the subtotal, half the shipping and half the tax. One
  * that recorded its shipping part ("minus shipping & handling", a card's
- * refund: none) books that part as shipping and the rest across the subtotal
- * and tax (refundPartShare).
+ * refund: none) books the shipping's share of that part as shipping (as sales
+ * do, without the signature fee and insurance: refundShippingShare) and the
+ * rest across the subtotal and tax (refundPartShare).
  */
 export const NJ_TAX_RATE = 0.06625;
 

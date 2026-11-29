@@ -170,6 +170,8 @@ export function RefundPanel(props: RefundPanelProps) {
       ...(kind !== "none" ? { expectedCents: amountCents, reasonCode, ...(reasonCode === "other" ? { reasonText: reasonText.trim() } : {}) } : {}),
       sendEmail: sendEmail && !!props.customerEmail,
       note: note.trim() || undefined,
+      // The amounts above are relative to this (the server refuses if the order changed otherwise)
+      seenRefundedCents: facts.refundedCents,
       requestId,
     };
     const url = target.kind === "order" ? `/api/admin/orders/${target.orderId}/refund` : `/api/admin/refund-requests/${target.requestId}`;
@@ -188,6 +190,7 @@ export function RefundPanel(props: RefundPanelProps) {
         reasonText: body.reasonText,
         sendEmail: body.sendEmail,
         note: body.note,
+        seenRefundedCents: body.seenRefundedCents,
       };
     let res: Response;
     try {
@@ -199,17 +202,21 @@ export function RefundPanel(props: RefundPanelProps) {
       return;
     }
     const json = await res.json().catch(() => null);
-    const data = (json ?? {}) as { error?: string; amountCents?: number; emailFailed?: boolean; failed?: string[]; cancelled?: boolean };
-    // A success, or a refusal made before anything was refunded, ends this attempt. A server
-    // error may have refunded some of it: keep the id, so trying again finishes that refund
-    if (res.ok || (res.status < 500 && json)) setRequestId(crypto.randomUUID());
+    const data = (json ?? {}) as { error?: string; amountCents?: number; emailFailed?: boolean; failed?: string[]; cancelled?: boolean; partial?: boolean };
+    // A success, or an answer saying nothing was refunded, ends this attempt (a fresh id: an
+    // error Stripe saved under the old one can't come back). Part refunded: keep the id, so
+    // Confirm again finishes that same refund and the customer hears about all of it. No
+    // answer at all (a dropped connection): keep it too, it may have gone through
+    if (res.ok || (json && !data.partial)) setRequestId(crypto.randomUUID());
     setBusy(false);
     if (!res.ok) {
       setError(data.error ?? "The refund failed. Check the Stripe dashboard before trying again.");
       return;
     }
+    // What did happen (a cancel that didn't go through isn't reported as done)
     const parts = [
-      kind === "none" ? "Order cancelled." : `Refunded ${usd(data.amountCents ?? amountCents)}${willCancel ? " and cancelled the order" : ""}.`,
+      kind === "none" ? "Order cancelled." : `Refunded ${usd(data.amountCents ?? amountCents)}${data.cancelled && !cancelled ? " and cancelled the order" : ""}.`,
+      willCancel && !data.cancelled && kind !== "none" ? "The order was not cancelled: check it and cancel it again." : null,
       data.failed?.length ? `Not refunded: ${data.failed.join(" · ")}` : null,
       data.emailFailed ? "The email to the customer failed: tell them another way." : null,
     ].filter(Boolean);

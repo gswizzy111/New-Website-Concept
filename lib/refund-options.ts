@@ -68,7 +68,10 @@ export type ChargeOrder = {
   add_signature_confirmation?: boolean | null;
   insurance_declared_value_cents?: number | null;
   insurance_type?: string | null;
+  restoration_tier?: string | null;
 };
+
+const isPrepTier = (tier: string | null | undefined) => tier === "prep" || tier === "prep_standard";
 
 /** One line of what the customer signed for (AuthorizedOrder.order_lines, lib/checkout-signing.ts). */
 export type SignedLine = { name?: unknown; cents?: unknown };
@@ -95,11 +98,34 @@ export function signedLines(snapshot: unknown): SignedLine[] | null {
   return Array.isArray(lines) ? (lines as SignedLine[]) : null;
 }
 
-/** Shipping insurance as checkout prices it (1.5% of the amount insured, at least $2.50, plus 10%; twice for a round trip). */
+/**
+ * The order lines the customer signed at the order's own checkout, from its
+ * master signatures oldest first. That checkout always lists how the cards
+ * come in ("Prepaid shipping label…" or "Shipping to us…", restoration and
+ * prep alike); an add-cards checkout never does, and it signs before payment,
+ * so on an order placed before Terms v1.0 (no checkout signature) even an
+ * abandoned one would otherwise be read as the order's charges. Null when no
+ * signature is the checkout's: the order's columns are read instead.
+ */
+export function checkoutLines(snapshots: readonly unknown[]): SignedLine[] | null {
+  for (const snap of snapshots) {
+    const lines = signedLines(snap);
+    if (lines?.some((l) => typeof l.name === "string" && (l.name.startsWith("Prepaid shipping label") || l.name.startsWith("Shipping to us")))) return lines;
+  }
+  return null;
+}
+
+/**
+ * Shipping insurance as the order's checkout priced it, for orders whose
+ * signed lines don't say: restoration 1.5% of the amount insured, at least
+ * $2.50, plus 10% (twice for a round trip); PSA Prep 1.5%, at least $1.00
+ * (app/api/prep/checkout, its insurance_type "SHIPPO").
+ */
 export function insuranceFromColumns(order: ChargeOrder): number {
   const declared = whole(order.insurance_declared_value_cents);
   const type = (order.insurance_type ?? "").trim();
   if (declared <= 0 || !type || type === "none") return 0;
+  if (type === "SHIPPO" || isPrepTier(order.restoration_tier)) return Math.max(100, Math.round(declared * 0.015));
   const perTrip = Math.round(Math.max(Math.round(declared * 0.015), 250) * 1.1);
   return type === "round_trip" ? perTrip * 2 : perTrip;
 }
@@ -120,6 +146,8 @@ export function orderCharges(order: ChargeOrder, lines: SignedLine[] | null, pac
 
 /** Shipping and handling: everything "minus shipping & handling" can keep but the tip. */
 export const handlingCents = (c: OrderCharges) => c.shippingCents + c.packagesCents + c.signatureCents + c.insuranceCents;
+/** Of it, the shipping itself (what the reports' shipping column holds on sales): the order's shipping and packages back. */
+export const shippingOnlyCents = (c: OrderCharges) => c.shippingCents + c.packagesCents;
 
 // ── The order's money so far ─────────────────────────────────────────────────
 
@@ -283,8 +311,15 @@ export type RefundCardRow = {
   cleaning_started_at?: string | null;
 };
 
-export type RefundCardOrder = { restoration_tier?: string | null; subtotal_cents?: number | null; discount_cents?: number | null };
+export type RefundCardOrder = { restoration_tier?: string | null; subtotal_cents?: number | null; discount_cents?: number | null; discount_percent?: number | null };
 export type RefundServiceLine = { service_id?: string | null; price_cents?: number | null; quantity?: number | null };
+/** A card's add-on prices as signed (lib/refund-facts.ts signedAddOns), and PSA Prep's price settings. */
+export type CardAddOnPrices = {
+  /** By card id: the slab removal and pregrade the customer signed for on that card. */
+  signed?: ReadonlyMap<string, { slabCents?: number; pregradeCents?: number }>;
+  /** PSA Prep's settings (store_config prep_slab_crack_price_cents, prep_pre_grade_price_cents). */
+  prep?: { slabCents: number; pregradeCents: number };
+};
 
 export type CardRefundAmount = {
   id: string;
@@ -307,21 +342,42 @@ export type CardRefundAmount = {
 
 const PREGRADE_IDS = ["pregrade", "pre_grade_assessment"];
 
+/** PSA Prep's defaults when its settings can't be read (app/api/prep/checkout getPrepPrices). */
+export const PREP_ADD_ON_DEFAULTS = { slabCents: 700, pregradeCents: 500 };
+
 /**
  * Each card's whole price, for a partial refund of chosen cards: its own fee
  * (service price less its discount, plus its tax, as the checkout saved them,
- * lib/work-gates.ts) plus its slab removal and pregrade. Cards saved without
- * their own prices (older checkouts, the old site) get the order's price for
- * their tier when it has one price for it, its share of the order discount
- * and the tax on that; otherwise their fee is unknown.
+ * lib/work-gates.ts) plus its slab removal and pregrade, at the prices the
+ * customer signed for (else the order's price lines, or PSA Prep's settings).
+ * On a PSA Prep order the add-ons were taxed too, and a creator or coupon
+ * code took its percent off them (a bulk discount never did), so their share
+ * of both is in. Cards saved without their own prices (older checkouts, the
+ * old site) get the order's price for their tier when it has one price for
+ * it, its share of the order discount and the tax on that; otherwise their
+ * fee is unknown.
  */
-export function cardRefundAmounts(cards: readonly RefundCardRow[], order: RefundCardOrder, services: readonly RefundServiceLine[]): CardRefundAmount[] {
+export function cardRefundAmounts(cards: readonly RefundCardRow[], order: RefundCardOrder, services: readonly RefundServiceLine[], prices: CardAddOnPrices = {}): CardRefundAmount[] {
+  const prep = isPrepTier(order.restoration_tier);
   const pregradeLine = services.find((s) => PREGRADE_IDS.includes(s.service_id ?? ""));
-  const pregradeFee = pregradeLine?.price_cents != null && pregradeLine.price_cents > 0 ? pregradeLine.price_cents : PREGRADE_CENTS;
+  const pregradeFee = prep
+    ? (prices.prep ?? PREP_ADD_ON_DEFAULTS).pregradeCents
+    : pregradeLine?.price_cents != null && pregradeLine.price_cents > 0 ? pregradeLine.price_cents : PREGRADE_CENTS;
+  const slabFee = prep ? (prices.prep ?? PREP_ADD_ON_DEFAULTS).slabCents : SLAB_CRACK_CENTS;
   const subtotal = whole(order.subtotal_cents);
   const orderDiscount = whole(order.discount_cents);
+  const pct = whole(order.discount_percent);
+  // PSA Prep: a code's percent came off the whole service subtotal, add-ons included (a bulk
+  // discount only off the prep fees, so it is the smaller figure whenever there are add-ons)
+  const codeOnAddOns = prep && pct > 0 && orderDiscount > 0 && orderDiscount === Math.round((subtotal * pct) / 100);
   return cards.map((c) => {
-    const addOns = (c.slab_removal_selected ? SLAB_CRACK_CENTS : 0) + (c.pregrade_selected ? pregradeFee : 0);
+    const signed = prices.signed?.get(c.id);
+    const addOnList = (c.slab_removal_selected ? signed?.slabCents ?? slabFee : 0) + (c.pregrade_selected ? signed?.pregradeCents ?? pregradeFee : 0);
+    let addOns = addOnList;
+    if (prep && addOnList > 0) {
+      const off = codeOnAddOns ? Math.round((addOnList * pct) / 100) : 0;
+      addOns = addOnList - off + Math.round((addOnList - off) * TAX_RATE);
+    }
     let fee: number | null = null;
     let estimated = false;
     if (c.service_price_cents != null) {

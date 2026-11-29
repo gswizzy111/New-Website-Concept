@@ -33,7 +33,9 @@ const pis = new Map<string, FakePi>();
 const stripeRefunds: Stripe.Refund[] = [];
 const byKey = new Map<string, Stripe.Refund>();
 const creates: { params: Stripe.RefundCreateParams & { metadata?: Record<string, string> }; key?: string }[] = [];
-const hooks = { failOn: null as string | null, failOnce: false };
+const hooks = { failOn: null as string | null, failOnce: false, saveErrors: false };
+// Stripe keeps a failed request's error under its idempotency key: the same key answers it again
+const errorsByKey = new Map<string, string>();
 const sessions = new Map<string, string>([["cs_original", "pi_original"]]);
 
 /** Something `for await` and `await` both work on, like the SDK's list results. */
@@ -94,9 +96,11 @@ before(async () => {
     const key = options?.idempotencyKey;
     creates.push({ params: params as Stripe.RefundCreateParams & { metadata?: Record<string, string> }, key });
     if (key && byKey.has(key)) return byKey.get(key)!;
+    if (key && errorsByKey.has(key)) throw new Error(errorsByKey.get(key));
     const p = pis.get(String(params.payment_intent));
     if (hooks.failOn && hooks.failOn === params.payment_intent) {
       if (hooks.failOnce) hooks.failOn = null;
+      if (key && hooks.saveErrors) errorsByKey.set(key, "Stripe is having trouble");
       throw new Error("Stripe is having trouble");
     }
     if (!p || p.amount - p.refunded < (params.amount ?? 0)) throw new Error("Refund is greater than the unrefunded amount");
@@ -154,6 +158,8 @@ function load(tables: Record<string, Row[]> = {}, payments: FakePi[] = [{ id: "p
   emails.length = 0;
   hooks.failOn = null;
   hooks.failOnce = false;
+  hooks.saveErrors = false;
+  errorsByKey.clear();
   columnMissing = false;
   mock.store.load({
     tables: {
@@ -180,7 +186,7 @@ test("minus shipping & handling, order kept going: one Stripe refund with no shi
   // Stripe: the order's payment, $223.25, its shipping part 0, the reason, the tap's key
   assert.equal(creates.length, 1);
   assert.equal(creates[0].params.amount, 22325);
-  assert.equal(creates[0].key, "admin-refund:tap-00000001:pi_original:22325");
+  assert.match(creates[0].key ?? "", /^admin-refund:tap-00000001:pi_original:22325:[0-9a-f]{12}$/);
   assert.deepEqual(
     [creates[0].params.metadata?.shipping_cents, creates[0].params.metadata?.refund_kind, creates[0].params.metadata?.refund_reason, creates[0].params.metadata?.customer_reason, creates[0].params.metadata?.request_id, creates[0].params.metadata?.admin_reason],
     ["0", "minus_shipping", "no_improvement", NO_IMPROVEMENT, "tap-00000001", "Didn't make good improvements · card came back the same"],
@@ -276,7 +282,7 @@ test("partial for chosen cards: each card its own refund; a card is refunded onl
     cards: [{ cardId: CARD_A, amountCents: 11363 }, { cardId: CARD_B, amountCents: 2500 }],
   }, "gavin", { requestId: "tap-00000031" });
   assert.ok(r.ok, r.ok ? "" : r.error);
-  assert.deepEqual(creates.map((c) => [c.params.amount, c.params.metadata?.card_id, c.params.metadata?.shipping_cents, c.key]), [
+  assert.deepEqual(creates.map((c) => [c.params.amount, c.params.metadata?.card_id, c.params.metadata?.shipping_cents, c.key?.replace(/:[0-9a-f]{12}$/, "")]), [
     [11363, CARD_A, "0", `admin-refund:tap-00000031-${CARD_A}:pi_original:11363`],
     [2500, CARD_B, "0", `admin-refund:tap-00000031-${CARD_B}:pi_original:2500`],
   ]);
@@ -317,13 +323,15 @@ test("Stripe fails part way: 502 with what went, nobody told; the same tap again
   }, [{ id: "pi_original", created: 1_795_000_000, amount: 26875, refunded: 0 }, { id: "pi_add", created: 1_795_100_000, amount: 6380, refunded: 0 }]);
   hooks.failOn = "pi_add";
   hooks.failOnce = true;
-  const input = { kind: "full" as const, outcome: "cancel" as const, expectedCents: 33255, reasonCode: "customer_cancel" as const, sendEmail: true };
+  // The same page both times: it showed $0.00 refunded
+  const input = { kind: "full" as const, outcome: "cancel" as const, expectedCents: 33255, reasonCode: "customer_cancel" as const, sendEmail: true, seenRefundedCents: 0 };
   const first = await action.runRefundAction(admin, ORDER, input, "gavin", { requestId: "tap-00000041" });
   assert.equal(first.ok, false);
   if (first.ok) return;
   assert.equal(first.status, 502);
   assert.deepEqual(first.partial?.amountCents, 26875);
-  assert.match(first.error, /^Refunded \$268\.75 of \$332\.55\. The rest failed: Stripe is having trouble\./);
+  // #6: finish it with the same tap, without reloading
+  assert.equal(first.error, "Refunded $268.75 of $332.55. The rest failed: Stripe is having trouble. Press Confirm again without reloading the page: that finishes this same refund (what went back isn't refunded again) and the customer is told about all of it.");
   assert.deepEqual([row().refunded_cents, row().status], [26875, "in_progress"], "recorded, not cancelled while part is missing");
   assert.deepEqual([events("refund_explained").length, emails.length], [0, 0]);
 
@@ -397,4 +405,160 @@ test("the older Refund button's request (no choice) works as before: a full refu
   mock.store.table("cards").find((x) => x.id === CARD_A)!.slab_removal_selected = false;
   const none = await refunds.refundCard(admin, CARD_A, { requestId: "card-0003" }, "gavin");
   assert.deepEqual(none.ok ? null : [none.status, none.error], [409, "Non-refundable per Section 11.3."]);
+});
+
+// ── The review's findings ────────────────────────────────────────────────────
+
+const ADD_ON_EVENT = { id: "e-add", order_id: ORDER, event_type: "cards_added", description: "Customer added 1 card — additional payment of $63.80 received", created_at: "2026-11-22T15:00:00+00:00", metadata: { stripe_session_id: "cs_add", stripe_payment_intent_id: "pi_add", amount_cents: 6380, return_shipping_cents: 950 } };
+const twoPayments = (originalRefunded = 0) => [{ id: "pi_original", created: 1_795_000_000, amount: 26875, refunded: originalRefunded }, { id: "pi_add", created: 1_795_100_000, amount: 6380, refunded: 0 }];
+/** What the panel shows as refunded when it loads (lib/refund-facts.ts: the order's figure or the ledger's). */
+const seenNow = () => Math.max(Number(row().refunded_cents ?? 0), ledger().reduce((s, l) => s + Number(l.amount_cents), 0));
+const REQUEST_KEYS = { requestId: "refund-request-r1", cardKey: (c: string) => `refund-request-r1-${c}` };
+
+test("#1 a refund request approved again after a reload finishes the refund it started; the customer hears the whole amount once", async () => {
+  for (const second of ["full", "partial"] as const) {
+    load({ orders: [order({ total_cents: 33255, subtotal_cents: 24500 })], order_events: [ADD_ON_EVENT] }, twoPayments());
+    hooks.failOn = "pi_add";
+    hooks.failOnce = true;
+    const first = await action.runRefundAction(admin, ORDER, { kind: "full", outcome: "cancel", expectedCents: 33255, reasonCode: "customer_cancel", sendEmail: true, seenRefundedCents: 0 }, "gavin", REQUEST_KEYS);
+    assert.equal(first.ok ? 0 : first.partial?.amountCents, 26875);
+    // The tab reloads: it shows $268.75 refunded, $63.80 left; the admin picks the full refund (or $63.80)
+    assert.equal(seenNow(), 26875);
+    const r = await action.runRefundAction(admin, ORDER, {
+      kind: second, outcome: "cancel", expectedCents: 6380, reasonCode: "customer_cancel", sendEmail: true, seenRefundedCents: 26875,
+      ...(second === "partial" ? { amountCents: 6380 } : {}),
+    }, "gavin", REQUEST_KEYS);
+    assert.ok(r.ok, r.ok ? "" : `${second}: ${r.error}`);
+    assert.deepEqual(stripeRefunds.map((x) => [x.payment_intent, x.amount]), [["pi_original", 26875], ["pi_add", 6380]], second);
+    assert.deepEqual([row().refunded_cents, row().status, row().payment_status], [33255, "cancelled", "refunded"], second);
+    assert.deepEqual(events("refund_explained").map((e) => e.description), [`Refunded $332.55 for your order: ${CANCEL_ASKED}`], second);
+    assert.equal(emails.length, 1, second);
+    assert.ok(emails[0].html.includes("We&#39;ve refunded $332.55 for your order CD-8001."), second);
+  }
+});
+
+test("#1 a page that missed someone else's refund is refused before anything is refunded", async () => {
+  load({ refunds: [{ id: "00000000-0000-4000-8000-00000000f511", stripe_refund_id: "re_other", order_id: ORDER, amount_cents: 5000, status: "succeeded", kind: "restoration", refunded_at: "2026-11-28T15:00:00+00:00" }], orders: [order({ refunded_cents: 5000 })] },
+    [{ id: "pi_original", created: 1_795_000_000, amount: 26875, refunded: 5000 }]);
+  stripeRefunds.push({ id: "re_other", amount: 5000, payment_intent: "pi_original", status: "succeeded", metadata: {} } as unknown as Stripe.Refund);
+  const stale = { reasonCode: "adjustment" as const, sendEmail: true, seenRefundedCents: 0 };
+  const msg = "This order's refunds changed since the page loaded: $50.00 has gone back, the page showed $0.00. Nothing was refunded. Reload the page and check before refunding.";
+  assert.deepEqual(await action.runRefundAction(admin, ORDER, { ...stale, kind: "full", outcome: "cancel", expectedCents: 26875 }, "gavin", { requestId: "tap-00000071" }), { ok: false, status: 409, error: msg });
+  assert.deepEqual(await action.runRefundAction(admin, ORDER, { ...stale, kind: "partial", outcome: "keep", cards: [{ cardId: CARD_B, amountCents: 1000 }] }, "gavin", { requestId: "tap-00000072" }), { ok: false, status: 409, error: msg });
+  assert.equal(creates.length, 0);
+});
+
+test("#1 a card refund started, stopped and finished: after a reload the amount comes on top; the same page sends the whole", async () => {
+  for (const reload of [true, false]) {
+    // $260.00 of the checkout went back earlier; Blastoise's $50.00 needs the last $8.75 of it and $41.25 of the added cards' payment
+    load({
+      orders: [order({ total_cents: 33255, subtotal_cents: 24500, refunded_cents: 26000 })], order_events: [ADD_ON_EVENT],
+      refunds: [{ id: "00000000-0000-4000-8000-00000000f521", stripe_refund_id: "re_old", order_id: ORDER, amount_cents: 26000, status: "succeeded", kind: "restoration", refunded_at: "2026-11-23T15:00:00+00:00" }],
+    }, twoPayments(26000));
+    stripeRefunds.push({ id: "re_old", amount: 26000, payment_intent: "pi_original", status: "succeeded", metadata: {} } as unknown as Stripe.Refund);
+    hooks.failOn = "pi_add";
+    hooks.failOnce = true;
+    const keys = { requestId: "tap-00000081" };
+    const first = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "too_risky", sendEmail: true, seenRefundedCents: 26000, cards: [{ cardId: CARD_B, amountCents: 5000 }] }, "gavin", keys);
+    assert.equal(first.ok ? 0 : first.status, 502);
+    assert.equal(first.ok ? 0 : first.partial?.amountCents, 875);
+    // Reloaded: the page shows $8.75 more refunded and $41.25 of Blastoise's $50.00 to go; or the same page sends $50.00 again
+    const again = reload
+      ? { seenRefundedCents: seenNow(), cards: [{ cardId: CARD_B, amountCents: 4125 }] }
+      : { seenRefundedCents: 26000, cards: [{ cardId: CARD_B, amountCents: 5000 }] };
+    assert.equal(seenNow(), 26875);
+    const r = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "too_risky", sendEmail: true, ...again }, "gavin", keys);
+    assert.ok(r.ok, r.ok ? "" : r.error);
+    assert.deepEqual(stripeRefunds.slice(1).map((x) => [x.payment_intent, x.amount]), [["pi_original", 875], ["pi_add", 4125]], `reload ${reload}`);
+    assert.equal(mock.store.table("cards").find((c) => c.id === CARD_B)!.refunded_cents, 5000);
+    assert.deepEqual(events("refund_explained").map((e) => e.description), [`Refunded $50.00 for Blastoise: ${reasonSentence("too_risky")}`]);
+    assert.equal(emails.length, 1);
+  }
+});
+
+test("#7 a card refund on a stale page, or one the order can't cover any more, is refused, never quietly cut", async () => {
+  // Someone refunded minus shipping & handling: $45.50 is left, all of it the shipping the shop keeps
+  const m = await action.runRefundAction(admin, ORDER, { kind: "minus_shipping", outcome: "keep", reasonCode: "no_improvement", sendEmail: false, seenRefundedCents: 0, expectedCents: 22325 }, "gavin", { requestId: "tap-00000091" });
+  assert.ok(m.ok);
+  // A page from before it: refused
+  const stale = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: true, seenRefundedCents: 0, cards: [{ cardId: CARD_A, amountCents: 5000 }] }, "gavin", { requestId: "tap-00000092" });
+  assert.deepEqual([stale.ok, stale.ok ? 0 : stale.status], [false, 409]);
+  // Without the page's view: more than the order has left is refused, not cut to $45.50
+  const capped = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: true, cards: [{ cardId: CARD_A, amountCents: 5000 }] }, "gavin", { requestId: "tap-00000093" });
+  assert.deepEqual(capped, { ok: false, status: 400, error: "Charizard: Only $45.50 is left to refund on this order, less than the $50.00 asked for Charizard: it changed since the page loaded. Nothing more was refunded. Reload the page and check before refunding." });
+  assert.deepEqual([stripeRefunds.length, row().refunded_cents], [1, 22325]);
+});
+
+test("#3 a cancelled order refunded in full is marked refunded, whichever refund finishes it", async () => {
+  // Cancelled after a refund minus shipping & handling; the panel keeps a cancelled order cancelled ("keep")
+  load({
+    orders: [order({ status: "cancelled", refunded_cents: 22325 })],
+    refunds: [{ id: "00000000-0000-4000-8000-00000000f531", stripe_refund_id: "re_minus", order_id: ORDER, amount_cents: 22325, shipping_cents: 0, status: "succeeded", kind: "restoration", refunded_at: "2026-11-23T15:00:00+00:00" }],
+  }, [{ id: "pi_original", created: 1_795_000_000, amount: 26875, refunded: 22325 }]);
+  stripeRefunds.push({ id: "re_minus", amount: 22325, payment_intent: "pi_original", status: "succeeded", metadata: { shipping_cents: "0" } } as unknown as Stripe.Refund);
+  const r = await action.runRefundAction(admin, ORDER, { kind: "full", outcome: "keep", expectedCents: 4550, reasonCode: "adjustment", sendEmail: true, seenRefundedCents: 22325 }, "gavin", { requestId: "tap-00000101" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.deepEqual([row().status, row().payment_status, row().refunded_cents], ["cancelled", "refunded", 26875]);
+  assert.equal(r.ok && r.cancelled, false, "it was cancelled before: this refund didn't cancel it");
+  assert.ok(!emails[0].html.includes("still in progress") && !emails[0].html.includes("has been cancelled"), "a cancelled order that stays cancelled: no line about it");
+
+  // The same by a card's refund
+  load({
+    orders: [order({ status: "cancelled", refunded_cents: 26875 - 11363 })],
+    refunds: [{ id: "00000000-0000-4000-8000-00000000f532", stripe_refund_id: "re_most", order_id: ORDER, amount_cents: 26875 - 11363, status: "succeeded", kind: "restoration", refunded_at: "2026-11-23T15:00:00+00:00" }],
+  }, [{ id: "pi_original", created: 1_795_000_000, amount: 26875, refunded: 26875 - 11363 }]);
+  stripeRefunds.push({ id: "re_most", amount: 26875 - 11363, payment_intent: "pi_original", status: "succeeded", metadata: {} } as unknown as Stripe.Refund);
+  const c = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "no_improvement", sendEmail: false, seenRefundedCents: 26875 - 11363, cards: [{ cardId: CARD_A, amountCents: 11363 }] }, "gavin", { requestId: "tap-00000102" });
+  assert.ok(c.ok, c.ok ? "" : c.error);
+  assert.deepEqual([row().status, row().payment_status], ["cancelled", "refunded"]);
+});
+
+test("#4 a cancel that didn't happen isn't announced: the email and history say the order goes on", async () => {
+  // Cancel asked, but Blastoise is refused (more than its price): no cancel
+  const r = await action.runRefundAction(admin, ORDER, {
+    kind: "partial", outcome: "cancel", reasonCode: "customer_cancel", sendEmail: true, seenRefundedCents: 0,
+    cards: [{ cardId: CARD_A, amountCents: 11363 }, { cardId: CARD_B, amountCents: 20000 }],
+  }, "gavin", { requestId: "tap-00000111" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.deepEqual([r.ok && r.cancelled, r.ok && r.failed], [false, ["Blastoise: At most $106.62 can go back for Blastoise."]]);
+  assert.equal(row().status, "in_progress");
+  const line = events("refund_explained")[0];
+  assert.deepEqual([(line.metadata as Row).outcome, (line.metadata as Row).outcome_asked], ["keep", "cancel"]);
+  assert.ok(emails[0].html.includes("The rest of your order is still in progress."));
+  assert.ok(!emails[0].html.includes("has been cancelled"));
+});
+
+test("#5 the same tap again after a full refund and cancel whose answer was lost: no 'not paid', nothing refunded twice, told once", async () => {
+  const input = { kind: "full" as const, outcome: "cancel" as const, expectedCents: 26875, reasonCode: "customer_cancel" as const, sendEmail: true, seenRefundedCents: 0 };
+  const first = await action.runRefundAction(admin, ORDER, input, "gavin", { requestId: "tap-00000121" });
+  assert.ok(first.ok);
+  assert.deepEqual([row().status, row().payment_status], ["cancelled", "refunded"]);
+  // The answer never reached the page, and (say) the customer was never told: the same tap finishes it
+  mock.store.load({ tables: { ...Object.fromEntries(["orders", "cards", "order_services", "signatures", "refunds", "backlog_events", "refund_requests", "gift_cards"].map((t) => [t, mock.store.table(t)])), order_events: mock.store.table("order_events").filter((e) => e.event_type !== "refund_explained") } });
+  emails.length = 0;
+  const again = await action.runRefundAction(admin, ORDER, input, "gavin", { requestId: "tap-00000121" });
+  assert.ok(again.ok, again.ok ? "" : again.error);
+  assert.deepEqual([stripeRefunds.length, again.ok && again.amountCents], [1, 26875]);
+  assert.deepEqual(events("refund_explained").map((e) => e.description), [`Refunded $268.75 for your order: ${CANCEL_ASKED}`]);
+  assert.equal(emails.length, 1);
+  // A third time: nothing more
+  const third = await action.runRefundAction(admin, ORDER, input, "gavin", { requestId: "tap-00000121" });
+  assert.ok(third.ok);
+  assert.deepEqual([stripeRefunds.length, events("refund_explained").length, emails.length], [1, 1, 1]);
+});
+
+test("#10 an error Stripe keeps under a refund's key: nothing refunded says so (no partial); a changed reason isn't stuck behind it", async () => {
+  hooks.failOn = "pi_original";
+  hooks.failOnce = true;
+  hooks.saveErrors = true;
+  const input = { kind: "full" as const, outcome: "keep" as const, expectedCents: 26875, reasonCode: "adjustment" as const, sendEmail: false, seenRefundedCents: 0 };
+  const first = await action.runRefundAction(admin, ORDER, input, "gavin", { requestId: "tap-00000131" });
+  assert.deepEqual(first, { ok: false, status: 502, error: "Stripe is having trouble" }, "no partial: the panel starts a fresh tap");
+  // The same parameters under the same key: Stripe answers the same error
+  const same = await action.runRefundAction(admin, ORDER, input, "gavin", { requestId: "tap-00000131" });
+  assert.equal(same.ok, false);
+  // The reason picked again: other parameters, its own key, and it goes through
+  const changed = await action.runRefundAction(admin, ORDER, { ...input, reasonCode: "no_improvement" }, "gavin", { requestId: "tap-00000131" });
+  assert.ok(changed.ok, changed.ok ? "" : changed.error);
+  assert.equal(stripeRefunds.length, 1);
 });

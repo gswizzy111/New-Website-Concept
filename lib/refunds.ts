@@ -111,6 +111,32 @@ function kindOf(tier: string | null) {
 const caughtUpError = (total: number) =>
   `This order has ${dollars(total)} refunded in all, more than was recorded here. It's recorded now. Reload the page and check the balance before refunding again.`;
 
+/** The admin's page showed a different refunded total than the records now hold. */
+const staleText = (nowCents: number, seenCents: number) =>
+  `This order's refunds changed since the page loaded: ${dollars(nowCents)} has gone back, the page showed ${dollars(seenCents)}. Nothing was refunded. Reload the page and check before refunding.`;
+
+/** After part of a refund went through: finish it with the same tap, so nothing goes back twice and the customer hears about all of it. */
+const finishText = (made: number, asked: number, why: string) =>
+  `Refunded ${dollars(made)} of ${dollars(asked)}. The rest failed: ${why}. Press Confirm again without reloading the page: that finishes this same refund (what went back isn't refunded again) and the customer is told about all of it.`;
+
+/**
+ * A cancelled order whose money has all gone back is marked refunded (the
+ * payment status payment links and tier slots read), whichever refund got it
+ * there: a refund that keeps a cancelled order cancelled, a card's.
+ */
+export async function markRefundedIfCancelled(admin: Admin, orderId: string): Promise<void> {
+  const { data: order, error } = await admin.from("orders").select("status, payment_status, total_cents, refunded_cents").eq("id", orderId).single();
+  if (error || !order) {
+    console.error("[refund] could not check the payment status:", error?.message, "order:", orderId);
+    return;
+  }
+  if (order.status !== "cancelled" || order.payment_status !== "paid" || (order.total_cents ?? 0) <= 0) return;
+  const refunded = await refundedSoFar(admin, orderId, order.refunded_cents as number | null);
+  if (refunded < (order.total_cents ?? 0)) return;
+  const { error: payErr } = await admin.from("orders").update({ payment_status: "refunded" }).eq("id", orderId).eq("status", "cancelled");
+  if (payErr) console.error("[refund] payment status not set to refunded:", payErr.message, "order:", orderId);
+}
+
 /** Sends the refund email; true when it failed. */
 async function sendRefundEmail(to: string, orderNumber: unknown, html: string, tag: string): Promise<boolean> {
   try {
@@ -154,6 +180,13 @@ export async function refundOrder(
     outcome?: OrderOutcome;
     /** The reason the customer is told. */
     why?: RefundWhy;
+    /**
+     * What the admin's page showed as refunded (RefundFacts.refundedCents).
+     * Amounts are read relative to it: a page loaded after an earlier,
+     * unfinished try of this same request counts that try's refunds as
+     * refunded, one that wasn't reloaded doesn't. Anything else changed: 409.
+     */
+    seenRefundedCents?: number;
   },
   by: string,
 ): Promise<RefundResult> {
@@ -167,7 +200,10 @@ export async function refundOrder(
     console.error("[refund] order lookup failed:", orderErr?.message, "id:", orderId);
     return fail(`Order not found (${orderErr?.message ?? "no data"})`, 404);
   }
-  if (order.payment_status !== "paid" && order.payment_status !== "partially_refunded") {
+  // A retried request may already have refunded (and cancelled) it all: its refund history decides
+  const paid = order.payment_status === "paid" || order.payment_status === "partially_refunded"
+    || (!!opts.requestId && order.payment_status === "refunded");
+  if (!paid) {
     return fail("Order has not been paid", 400);
   }
   if (!order.stripe_session_id) return fail("No Stripe session on this order", 400);
@@ -206,26 +242,40 @@ export async function refundOrder(
   const maxRefundable = (order.total_cents as number) - alreadyRefunded;
   if (maxRefundable <= 0) return fail("Order is already fully refunded", 400);
 
-  // The panel's choice: its amount and shipping part, from what was refunded before this request
-  let refundAmount = opts.amountCents ?? maxRefundable;
+  // The admin's view: before this request (the same page, retried), or with this request's
+  // recorded earlier refunds in it (a page loaded after them). Anything else: it changed
+  let seenPrior = 0;
+  if (opts.seenRefundedCents != null && opts.seenRefundedCents !== alreadyRefunded) {
+    if (history.priorInOrderCents > 0 && opts.seenRefundedCents === alreadyRefunded + history.priorInOrderCents) seenPrior = history.priorInOrderCents;
+    else return fail(staleText(alreadyRefunded + history.priorInOrderCents, opts.seenRefundedCents), 409);
+  }
+
+  // The panel's choice: its amount and shipping part, from what the admin's page showed as refunded.
+  // This request's whole amount adds the earlier refunds that page already counted
+  let refundAmount = opts.amountCents != null ? opts.amountCents + seenPrior : maxRefundable;
   let shippingPart: number | null = null;
   let keptCents = 0;
   if (opts.choice) {
     let facts;
     try {
-      facts = await loadRefundFacts(admin, order, { exclude: new Set(history.prior.map((r) => r.id)), refundedCents: alreadyRefunded });
+      facts = await loadRefundFacts(admin, order, {
+        exclude: seenPrior > 0 ? new Set<string>() : new Set(history.prior.map((r) => r.id)),
+        refundedCents: alreadyRefunded + seenPrior,
+      });
     } catch (e) {
       console.error("[refund] order charges unreadable:", e instanceof Error ? e.message : e, "order:", orderId);
       return fail("Could not read the order's charges. Nothing was refunded. Try again.", 502);
     }
     const quote = quoteRefund(facts, opts.choice);
     if (quote.problem) return fail(quote.problem, 400);
-    refundAmount = quote.amountCents;
+    if (opts.expectedCents != null && opts.expectedCents !== quote.amountCents) {
+      return fail(`The refund is now ${dollars(quote.amountCents)} (it was ${dollars(opts.expectedCents)} when you checked it): the order changed. Nothing was refunded. Reload the page and check it again.`, 409);
+    }
+    refundAmount = seenPrior + quote.amountCents;
     shippingPart = quote.shippingPartCents;
     keptCents = quote.keptCents;
-  }
-  if (opts.expectedCents != null && opts.expectedCents !== refundAmount) {
-    return fail(`The refund is now ${dollars(refundAmount)} (it was ${dollars(opts.expectedCents)} when you checked it): the order changed. Nothing was refunded. Reload the page and check it again.`, 409);
+  } else if (opts.expectedCents != null && opts.expectedCents !== refundAmount - seenPrior) {
+    return fail(`The refund is now ${dollars(refundAmount - seenPrior)} (it was ${dollars(opts.expectedCents)} when you checked it): the order changed. Nothing was refunded. Reload the page and check it again.`, 409);
   }
   if (refundAmount > maxRefundable) {
     return fail(`Cannot refund more than ${maxRefundable / 100} (remaining balance)`, 400);
@@ -240,9 +290,10 @@ export async function refundOrder(
       400,
     );
   }
-  // Each Stripe refund carries its share of the shipping part (an earlier try's refunds carry theirs)
+  // Each Stripe refund carries its share of the shipping part. The quote's part is the new amount's
+  // when the page counted the earlier try's refunds; otherwise the whole request's, less theirs
   const steps = shippingPart == null ? plan : (() => {
-    const priorShipping = history.prior.reduce((s, r) => s + (shippingPartOf(r) ?? 0), 0);
+    const priorShipping = seenPrior > 0 ? 0 : history.prior.reduce((s, r) => s + (shippingPartOf(r) ?? 0), 0);
     const parts = splitShippingPart(plan.map((p) => p.amountCents), Math.max(0, shippingPart - priorShipping));
     return plan.map((p, i) => ({ ...p, metadata: { shipping_cents: String(parts[i]) } }));
   })();
@@ -290,6 +341,8 @@ export async function refundOrder(
     if (c.ok) cancelled = true;
     else console.error("[refund] the order was refunded but not cancelled:", c.error, "order:", orderId);
   }
+  // A cancelled order whose money has all gone back is refunded, whatever the outcome picked
+  if (opts.outcome && isFullRefund) await markRefundedIfCancelled(admin, orderId);
 
   // Logged and emailed once: a retry adds only refunds its earlier try didn't log
   const fresh = await unloggedRefunds(admin, orderId, history.prior, made);
@@ -334,7 +387,7 @@ export async function refundOrder(
   if (stripeError) {
     return {
       ok: false,
-      error: `Refunded ${dollars(totalThisRequest)} of ${dollars(refundAmount)}. The rest failed: ${stripeError}. Reload to see the new balance before trying again.`,
+      error: finishText(totalThisRequest, refundAmount, stripeError),
       status: 502,
       partial: { amountCents: totalThisRequest, refundIds },
     };
@@ -360,13 +413,27 @@ export async function refundOrder(
 export async function refundCard(
   admin: Admin,
   cardId: string,
-  opts: { sendEmail?: boolean; requestId?: string | null; amountCents?: number; outcome?: OrderOutcome; why?: RefundWhy; reason?: string },
+  opts: {
+    sendEmail?: boolean;
+    requestId?: string | null;
+    amountCents?: number;
+    outcome?: OrderOutcome;
+    why?: RefundWhy;
+    reason?: string;
+    /**
+     * `amountCents` comes on top of this request's earlier refunds of the card
+     * that the records show (the admin's page was loaded after them). Without
+     * it, `amountCents` is the request's whole amount for the card (the same
+     * page, retried). lib/refund-action.ts decides which from what the page saw.
+     */
+    onTopOfRecorded?: boolean;
+  },
   by: string,
 ): Promise<RefundResult> {
   const { data: card } = await admin.from("cards").select("*").eq("id", cardId).single();
   if (!card) return fail("Card not found", 404);
   const { data: order } = await admin.from("orders")
-    .select("id, order_number, total_cents, refunded_cents, payment_status, restoration_tier, subtotal_cents, discount_cents, stripe_session_id, stripe_payment_intent_id, customer_name, customer_email, created_at")
+    .select("id, order_number, status, total_cents, refunded_cents, payment_status, restoration_tier, subtotal_cents, discount_cents, discount_percent, stripe_session_id, stripe_payment_intent_id, customer_name, customer_email, created_at")
     .eq("id", card.order_id).single();
   if (!order) return fail("Order not found", 404);
   const chosen = opts.amountCents != null;
@@ -435,18 +502,27 @@ export async function refundCard(
     if (!retried && card.status === "refunded") return fail(`${card.card_name} is already refunded.`, 409);
     let full: number | null;
     try {
-      const [a] = await loadCardAmounts(admin, order, { cards: [{ ...card, refunded_cents: history.cardRefundedBefore, status: retried ? null : card.status }] });
-      full = a?.fullCents ?? null;
+      // All the order's cards (their signed add-on prices are matched by name), this one as before this request
+      const all = await loadCardAmounts(admin, order, { patch: { [card.id]: { refunded_cents: history.cardRefundedBefore, status: retried ? null : card.status } } });
+      full = all.find((a) => a.id === card.id)?.fullCents ?? null;
     } catch (e) {
       console.error("[card refund] card price unreadable:", e instanceof Error ? e.message : e, "card:", cardId);
       return fail("Could not read the card's price. Nothing was refunded.", 502);
     }
     cardFullCents = full;
+    // The request's whole amount for the card: the page's amount, plus its earlier refunds that page counted
+    const seenPrior = opts.onTopOfRecorded ? history.priorInCardCents : 0;
+    const asked = (opts.amountCents ?? 0) + seenPrior;
     const cardLeft = full == null ? remaining : Math.max(0, full - history.cardRefundedBefore);
-    if ((opts.amountCents ?? 0) > cardLeft) {
-      return fail(cardLeft > 0 ? `At most ${dollars(cardLeft)} can go back for ${card.card_name}.` : `Nothing is left to refund for ${card.card_name}.`, 400);
+    if (asked > cardLeft) {
+      const shown = Math.max(0, cardLeft - seenPrior);
+      return fail(shown > 0 ? `At most ${dollars(shown)} can go back for ${card.card_name}.` : `Nothing is left to refund for ${card.card_name}.`, 400);
     }
-    amount = Math.min(opts.amountCents ?? 0, remaining);
+    // Never quietly less than asked: what's left on the order changed since the page loaded
+    if (asked > remaining) {
+      return fail(`Only ${dollars(Math.max(0, remaining - seenPrior))} is left to refund on this order, less than the ${dollars(asked - seenPrior)} asked for ${card.card_name}: it changed since the page loaded. Nothing more was refunded. Reload the page and check before refunding.`, 409);
+    }
+    amount = asked;
   } else {
     if (!retried) {
       if (gate.nonRefundableNote && gate.refundableCents === 0) return fail(nonRefundableText(), 409);
@@ -499,6 +575,8 @@ export async function refundCard(
     ...(legacyCancel ? { status: "cancelled", payment_status: "refunded" } : {}),
   }).eq("id", order.id);
   if (orderErr) console.error("[card refund] order update failed:", orderErr.message, "order:", order.id);
+  // A cancelled order whose money has all gone back is refunded
+  if (opts.outcome && full) await markRefundedIfCancelled(admin, order.id);
 
   // Logged and emailed once: a retry adds only refunds its earlier try didn't log
   const fresh = await unloggedRefunds(admin, order.id, history.prior, made);
@@ -515,7 +593,7 @@ export async function refundCard(
       ...(chosen ? {
         metadata: {
           request_id: requestId, refund_kind: "card", card_id: card.id, reason_code: opts.why?.code ?? null,
-          customer_reason: opts.why?.sentence ?? null, shipping_cents: 0, stripe_refund_ids: fresh.map((r) => r.id),
+          customer_reason: opts.why?.sentence ?? null, shipping_cents: 0, amount_cents: refundedNow, stripe_refund_ids: fresh.map((r) => r.id),
         },
       } : {}),
     });
@@ -544,7 +622,7 @@ export async function refundCard(
   if (stripeError) {
     return {
       ok: false,
-      error: `Refunded ${dollars(refundedThisRequest)} of ${dollars(amount)}. The rest failed: ${stripeError}. Reload to see the new balance before trying again.`,
+      error: finishText(refundedThisRequest, amount, stripeError),
       status: 502,
       partial: { amountCents: refundedThisRequest, refundIds },
     };
