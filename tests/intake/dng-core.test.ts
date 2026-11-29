@@ -520,3 +520,31 @@ test("service: an order whose every card is DNG ships its X bag as one package, 
   assert.ok(page.body.check.ready);
   assert.deepEqual(page.body.packages.map((p) => p.bagCode), ["CD-7002-X"]);
 });
+
+// ─── The printed bag label ──────────────────────────────────────────────────
+
+test("the bag label: a DNG bag says DNG with a black DO NOT WORK pill, and NO WORK where the due date goes", async () => {
+  const { DNG_MARK, dueParts, planBagLabel } = await import("@/lib/intake/labels/layout");
+  const { fullWidthPoints, stockPoints } = await import("@/lib/intake/labels/stock");
+  const label = {
+    bagCode: "CD-2549-X", tierName: "DNG", orderNumber: "CD-2549", customerName: "Pat Reyes", receivedOn: "2026-11-16", dueDate: null, dueStatus: "pending", dng: true,
+    cards: [{ seq: 2, code: "CD-2549-02", name: "Charizard", year: "1999", set: "Base Set", number: "4" }],
+  };
+  assert.equal(DNG_MARK, "DO NOT WORK");
+  assert.deepEqual(dueParts(label), { weekday: "", date: "NO WORK", year: "" });
+  for (const [name, stock] of [["4x6", stockPoints("4x6", 3.2)], ["4x3", stockPoints("4x3", 4)], ["50x80mm", fullWidthPoints("50x80mm")]] as const) {
+    const { page, fit } = planBagLabel(label, stock);
+    const texts = page.elements.filter((e): e is Extract<typeof e, { kind: "text" }> => e.kind === "text");
+    const word = texts.find((t) => t.text === "DO NOT WORK");
+    assert.ok(word, `${name}: the DO NOT WORK mark is printed`);
+    assert.equal(word.color, "paper", "white on its pill");
+    assert.ok(page.elements.some((e) => e.kind === "rect" && e.fill === "ink" && e.x <= word.x && e.x + e.w >= word.x + word.width), "on a black pill");
+    assert.ok(texts.some((t) => t.text === "NO WORK"), `${name}: NO WORK in the due block`);
+    assert.ok(fit.refundedMark === "beside" || fit.refundedMark === "below");
+    assert.ok(texts.some((t) => t.text === "Charizard"), "its card is listed");
+    assert.ok(texts.some((t) => t.text === "DNG"), "the tier prints DNG");
+  }
+  // An ordinary bag has neither
+  const gold = planBagLabel({ ...label, bagCode: "CD-2549-G", tierName: "Gold", dng: undefined, dueDate: "2026-12-14", dueStatus: "calculated" }, stockPoints("4x6", 3.2));
+  assert.ok(!gold.page.elements.some((e) => e.kind === "text" && (e.text === "DO NOT WORK" || e.text === "NO WORK")));
+});
