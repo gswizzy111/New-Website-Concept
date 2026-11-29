@@ -1,11 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { addonReturnShipping, type PendingReturnShipping } from "@/lib/sales-report";
+import { addonCents, addonReturnShipping, type PendingReturnShipping } from "@/lib/sales-report";
+import { RESTORATION_TIERS, applyDbOverride, getCardPriceCents, type RestorationTier, type TierDbOverride } from "@/lib/restoration-tiers";
+import { INSTAGRAM_FEATURE_CENTS } from "@/lib/order-totals";
 import { isMissingColumnError } from "@/lib/return-shipping";
 import { ORDER_STATUSES } from "@/lib/constants";
 import { orderLabel } from "@/lib/card-inquiries";
 import {
   PREP_ADD_ON_DEFAULTS, cardRefundAmounts, checkoutLines, handlingCents, handlingRefundedEstimate, orderCharges,
-  type CardRefundAmount, type ChargeOrder, type RefundCardRow, type RefundFacts,
+  type CardMoney, type CardRefundAmount, type ChargeOrder, type RefundCardRow, type RefundFacts,
 } from "@/lib/refund-options";
 
 /**
@@ -52,6 +54,22 @@ export function addedPackagesCents(events: readonly HistoryEvent[]): number {
   return [...addonReturnShipping(addons, pendings).values()].reduce((s, c) => s + c, 0);
 }
 
+/** The order's history entries about money paid later: added cards (and their checkouts), payment links. */
+export async function moneyEvents(admin: SupabaseClient, orderId: string): Promise<HistoryEvent[]> {
+  const { data, error } = await admin.from("order_events").select("id, order_id, created_at, event_type, description, metadata")
+    .eq("order_id", orderId).in("event_type", ["cards_added", "add_cards_pending", "payment_link_paid"]);
+  if (error) throw new Error(`order history: ${error.message}`);
+  return (data ?? []) as HistoryEvent[];
+}
+
+/** What payment links brought back to the order after a refund: in its total, not more of what it bought. */
+export function repaidCents(events: readonly HistoryEvent[]): number {
+  return events.filter((e) => e.event_type === "payment_link_paid").reduce((s, e) => {
+    const m = (e.metadata ?? null) as { amount_cents?: unknown } | null;
+    return s + (typeof m?.amount_cents === "number" && m.amount_cents > 0 ? m.amount_cents : addonCents(e.description));
+  }, 0);
+}
+
 /** Every master signature's card_snapshot on the order, oldest first (the checkout's, then any add-cards ones). */
 export async function signedSnapshots(admin: SupabaseClient, orderId: string): Promise<unknown[]> {
   const { data, error } = await admin.from("signatures").select("card_snapshot, signed_at").eq("order_id", orderId).eq("type", "master_terms")
@@ -72,14 +90,7 @@ export async function loadRefundFacts(
   opts: { events?: readonly HistoryEvent[]; exclude?: ReadonlySet<string>; refundedCents?: number; snapshots?: readonly unknown[] } = {},
 ): Promise<RefundFacts> {
   const [events, snapshots, ledger] = await Promise.all([
-    opts.events
-      ? Promise.resolve(opts.events)
-      : admin.from("order_events").select("id, order_id, created_at, event_type, description, metadata")
-        .eq("order_id", order.id).in("event_type", ["cards_added", "add_cards_pending"])
-        .then(({ data, error }) => {
-          if (error) throw new Error(`order history: ${error.message}`);
-          return (data ?? []) as HistoryEvent[];
-        }),
+    opts.events ? Promise.resolve(opts.events) : moneyEvents(admin, order.id),
     // What the customer signed at the order's checkout: its lines hold the exact tip, signature fee and insurance
     opts.snapshots ? Promise.resolve(opts.snapshots) : signedSnapshots(admin, order.id),
     ledgerRefundsOf(admin, order.id),
@@ -98,17 +109,19 @@ export async function loadRefundFacts(
   };
 }
 
-const CARD_COLUMNS = "id, card_name, status, tier, service_price_cents, discount_cents, tax_cents, slab_removal_selected, pregrade_selected, refunded_cents, cleaning_started_at, created_at";
+const CARD_COLUMNS = "id, card_name, status, tier, estimated_value_cents, service_price_cents, discount_cents, tax_cents, slab_removal_selected, pregrade_selected, refunded_cents, cleaning_started_at, created_at";
 
 type SignedCard = { card_name?: unknown; services?: { name?: unknown; cents?: unknown }[] };
+export type SignedCardPrices = { feeCents?: number; slabCents?: number; pregradeCents?: number };
 
 /**
- * The slab removal and pregrade each card was signed for, from the order's
- * master signatures (the checkout's cards, then each add-cards checkout's),
- * matched to the order's cards by name, oldest first.
+ * What each card was signed for, from the order's master signatures (the
+ * checkout's cards, then each add-cards checkout's), matched to the order's
+ * cards by name, oldest first: its fee (the service line) and its slab
+ * removal and pregrade.
  */
-export function signedAddOns(snapshots: readonly unknown[], cards: readonly (RefundCardRow & { created_at?: string | null })[]): Map<string, { slabCents?: number; pregradeCents?: number }> {
-  const out = new Map<string, { slabCents?: number; pregradeCents?: number }>();
+export function signedAddOns(snapshots: readonly unknown[], cards: readonly RefundCardRow[]): Map<string, SignedCardPrices> {
+  const out = new Map<string, SignedCardPrices>();
   const pool = [...cards].sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")));
   const used = new Set<string>();
   const cents = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
@@ -122,40 +135,139 @@ export function signedAddOns(snapshots: readonly unknown[], cards: readonly (Ref
       used.add(match.id);
       const lines = Array.isArray(sc.services) ? sc.services : [];
       const sum = (test: (n: string) => boolean) => lines.reduce((s, l) => (typeof l.name === "string" && test(l.name) ? s + cents(l.cents) : s), 0);
-      const slab = sum((n) => n.startsWith("Slab removal"));
-      const pregrade = sum((n) => n === "Pregrade" || n === "Pre-Grade Assessment");
-      out.set(match.id, { ...(slab > 0 ? { slabCents: slab } : {}), ...(pregrade > 0 ? { pregradeCents: pregrade } : {}) });
+      const isSlab = (n: string) => n.startsWith("Slab removal");
+      const isPregrade = (n: string) => n === "Pregrade" || n === "Pre-Grade Assessment";
+      const slab = sum(isSlab);
+      const pregrade = sum(isPregrade);
+      const fee = sum((n) => !isSlab(n) && !isPregrade(n));
+      out.set(match.id, { ...(fee > 0 ? { feeCents: fee } : {}), ...(slab > 0 ? { slabCents: slab } : {}), ...(pregrade > 0 ? { pregradeCents: pregrade } : {}) });
     }
   }
   return out;
 }
 
-/** PSA Prep's add-on prices now (store_config, as app/api/prep/checkout reads them). */
-async function prepAddOnPrices(admin: SupabaseClient): Promise<{ slabCents: number; pregradeCents: number }> {
-  const { data, error } = await admin.from("store_config").select("key, value").in("key", ["prep_pre_grade_price_cents", "prep_slab_crack_price_cents"]);
-  if (error) return PREP_ADD_ON_DEFAULTS;
+/**
+ * One slab removal's and one pregrade's price as the customer signed for them
+ * on the order: any card's own line, else the checkout's "Pregrade x N" line.
+ */
+export function signedUnits(snapshots: readonly unknown[], signed: ReadonlyMap<string, SignedCardPrices>): { slabCents?: number; pregradeCents?: number } {
+  const per = [...signed.values()];
+  const slab = per.find((p) => p.slabCents)?.slabCents;
+  let pregrade = per.find((p) => p.pregradeCents)?.pregradeCents;
+  if (!pregrade) {
+    for (const l of checkoutLines(snapshots) ?? []) {
+      const n = typeof l.name === "string" ? parseInt(/^Pregrade x (\d+)$/.exec(l.name)?.[1] ?? "", 10) : NaN;
+      if (Number.isInteger(n) && n > 0 && typeof l.cents === "number" && l.cents > 0) { pregrade = Math.round(l.cents / n); break; }
+    }
+  }
+  return { ...(slab ? { slabCents: slab } : {}), ...(pregrade ? { pregradeCents: pregrade } : {}) };
+}
+
+type PrepPrices = { standardCents: number; slabCents: number; pregradeCents: number };
+
+/** PSA Prep's prices now (store_config, as app/api/prep/checkout reads them). */
+async function prepPrices(admin: SupabaseClient): Promise<PrepPrices> {
+  const fallback = { standardCents: 2500, ...PREP_ADD_ON_DEFAULTS };
+  const { data, error } = await admin.from("store_config").select("key, value").in("key", ["prep_standard_price_cents", "prep_pre_grade_price_cents", "prep_slab_crack_price_cents"]);
+  if (error) return fallback;
   const map = Object.fromEntries((data ?? []).map((r) => [r.key as string, r.value as string]));
   const n = (v: string | undefined, d: number) => (v != null && /^\d+$/.test(String(v)) ? parseInt(String(v), 10) : d);
-  return { slabCents: n(map.prep_slab_crack_price_cents, PREP_ADD_ON_DEFAULTS.slabCents), pregradeCents: n(map.prep_pre_grade_price_cents, PREP_ADD_ON_DEFAULTS.pregradeCents) };
+  return {
+    standardCents: n(map.prep_standard_price_cents, fallback.standardCents),
+    slabCents: n(map.prep_slab_crack_price_cents, fallback.slabCents),
+    pregradeCents: n(map.prep_pre_grade_price_cents, fallback.pregradeCents),
+  };
+}
+
+/** The restoration tiers at the admin's prices (restoration_settings, as getLiveTiers reads them; the defaults when unreadable). */
+async function liveTiers(admin: SupabaseClient): Promise<Map<string, RestorationTier>> {
+  const { data, error } = await admin.from("restoration_settings")
+    .select("tier, display_name, price_cents, pricing_rate, min_card_value_cents, turnaround_min_days, turnaround_max_days, description, includes_notes, includes_video, badge");
+  const rows = new Map(((error ? [] : data) ?? []).map((r) => [r.tier as string, r as unknown as TierDbOverride]));
+  return new Map(Object.entries(RESTORATION_TIERS).map(([id, tier]) => {
+    const t = applyDbOverride(tier, rows.get(id));
+    return [id, { ...t, pricing_rate: t.pricing_rate != null ? Number(t.pricing_rate) : t.pricing_rate }];
+  }));
+}
+
+/** A card's price at today's prices: its tier's (by its declared value), PSA Prep's ($1,500 and up: 2% of value), or null. */
+export function tierPriceOf(card: RefundCardRow, orderTier: string | null | undefined, tiers: ReadonlyMap<string, RestorationTier>, prep: PrepPrices): number | null {
+  const tier = card.tier ?? orderTier ?? null;
+  const value = Math.max(0, card.estimated_value_cents ?? 0);
+  if (tier === "prep" || tier === "prep_standard") return value >= 150000 ? Math.round(value * 0.02) : prep.standardCents;
+  const t = tier ? tiers.get(tier) : undefined;
+  return t ? getCardPriceCents(t, value) || null : null;
+}
+
+export type CardAmountsOrder = RefundFactsOrder & {
+  slab_crack_count?: number | null;
+  restoration_tier?: string | null;
+  subtotal_cents?: number | null;
+  discount_cents?: number | null;
+  discount_percent?: number | null;
+  payment_status?: string | null;
+  instagram_feature?: boolean | null;
+};
+
+/**
+ * What the order paid for its cards (lib/refund-options.ts CardMoney): what
+ * it was paid, less payment links' repayments, shipping and handling, the tip
+ * and the Instagram feature. And each add-cards payment whose cards are
+ * known (the cards saved, as many as it added, in the minutes before its
+ * history entry): that payment less its package back.
+ */
+export function cardMoney(
+  order: CardAmountsOrder,
+  facts: RefundFacts,
+  events: readonly HistoryEvent[],
+  cards: readonly RefundCardRow[],
+  services: readonly { service_id?: string | null; price_cents?: number | null; quantity?: number | null }[],
+): CardMoney {
+  const instagram = order.instagram_feature
+    ? services.find((l) => l.service_id === "instagram_feature")?.price_cents ?? INSTAGRAM_FEATURE_CENTS
+    : 0;
+  const cardsCents = facts.paidCents - repaidCents(events) - handlingCents(facts.charges) - facts.charges.tipCents - instagram;
+  const addons = events.filter((e) => e.event_type === "cards_added");
+  const pendings: PendingReturnShipping[] = events.filter((e) => e.event_type === "add_cards_pending").map((e) => {
+    const m = (e.metadata ?? null) as { return_shipping_cents?: unknown; total_cents?: unknown } | null;
+    return { id: e.id, order_id: e.order_id, created_at: e.created_at, return_shipping_cents: m?.return_shipping_cents, total_cents: m?.total_cents };
+  });
+  const packages = addons.length ? addonReturnShipping(addons, pendings) : new Map<string, number>();
+  const groups: { cardIds: string[]; cardsCents: number }[] = [];
+  const taken = new Set<string>();
+  for (const e of addons) {
+    const n = parseInt(/added (\d+) card/.exec(e.description ?? "")?.[1] ?? "", 10);
+    const at = Date.parse(e.created_at);
+    if (!Number.isInteger(n) || n <= 0 || Number.isNaN(at)) continue;
+    const near = cards.filter((c) => {
+      const t = Date.parse(c.created_at ?? "");
+      return !taken.has(c.id) && !Number.isNaN(t) && t >= at - 15 * 60_000 && t <= at + 2 * 60_000;
+    });
+    if (near.length !== n) continue;
+    near.forEach((c) => taken.add(c.id));
+    groups.push({ cardIds: near.map((c) => c.id), cardsCents: Math.max(0, addonCents(e.description) - (packages.get(e.id) ?? 0)) });
+  }
+  return { cardsCents: Math.max(0, cardsCents), groups };
 }
 
 /**
- * Each card's whole price and what's left of it (lib/refund-options.ts
+ * What the customer paid for each card and what's left of it (lib/refund-options.ts
  * cardRefundAmounts). `patch`: figures to use instead of a card's saved ones
  * (a retried card refund is judged as before its earlier try).
  */
 export async function loadCardAmounts(
   admin: SupabaseClient,
-  order: { id: string; restoration_tier?: string | null; subtotal_cents?: number | null; discount_cents?: number | null; discount_percent?: number | null },
+  order: CardAmountsOrder,
   given?: {
     cards?: readonly RefundCardRow[];
     services?: readonly { service_id?: string | null; price_cents?: number | null; quantity?: number | null }[];
     snapshots?: readonly unknown[];
+    events?: readonly HistoryEvent[];
+    facts?: RefundFacts;
     patch?: Record<string, Partial<RefundCardRow>>;
   },
 ): Promise<CardRefundAmount[]> {
-  const prep = order.restoration_tier === "prep" || order.restoration_tier === "prep_standard";
-  const [cards, services, snapshots, prepPrices] = await Promise.all([
+  const [cards, services, snapshots, events, prep, tiers] = await Promise.all([
     given?.cards
       ? Promise.resolve(given.cards)
       : admin.from("cards").select(CARD_COLUMNS).eq("order_id", order.id).order("id").then(({ data, error }) => {
@@ -169,10 +281,23 @@ export async function loadCardAmounts(
         return data ?? [];
       }),
     given?.snapshots ? Promise.resolve(given.snapshots) : signedSnapshots(admin, order.id),
-    prep ? prepAddOnPrices(admin) : Promise.resolve(undefined),
+    given?.events ? Promise.resolve(given.events) : moneyEvents(admin, order.id),
+    prepPrices(admin),
+    liveTiers(admin),
   ]);
+  const facts = given?.facts ?? await loadRefundFacts(admin, order, { events, snapshots });
   const rows = given?.patch ? cards.map((c) => ({ ...c, ...(given.patch?.[c.id] ?? {}) })) : cards;
-  return cardRefundAmounts(rows, order, services, { signed: signedAddOns(snapshots, cards), prep: prepPrices });
+  const signed = signedAddOns(snapshots, cards);
+  const paid = ["paid", "refunded", "partially_refunded"].includes(order.payment_status ?? "paid");
+  return cardRefundAmounts(rows, order, services, {
+    signed,
+    prep: { slabCents: prep.slabCents, pregradeCents: prep.pregradeCents },
+    units: signedUnits(snapshots, signed),
+    signedFees: new Map([...signed].flatMap(([id, p]) => (p.feeCents ? [[id, p.feeCents] as const] : []))),
+    tierPrice: (c) => tierPriceOf(c, order.restoration_tier, tiers, prep),
+    money: cardMoney(order, facts, events, cards, services),
+    nothingPaid: !paid,
+  });
 }
 
 /** What the panel shows for an order: everything but where it posts (components/admin-ui/refund-panel.tsx). */
@@ -189,7 +314,7 @@ export type RefundPanelData = {
   noRefundReason: string | null;
 };
 
-export type RefundPanelOrder = RefundFactsOrder & {
+export type RefundPanelOrder = CardAmountsOrder & {
   order_number: string | number | null;
   status: string;
   payment_status: string | null;
@@ -215,11 +340,12 @@ export async function loadRefundPanel(
   order: RefundPanelOrder,
   given: { events?: readonly HistoryEvent[]; cards?: readonly RefundCardRow[]; services?: readonly { service_id?: string | null; price_cents?: number | null; quantity?: number | null }[] } = {},
 ): Promise<RefundPanelData> {
-  const snapshots = await signedSnapshots(admin, order.id);
-  const [facts, cards] = await Promise.all([
-    loadRefundFacts(admin, order, { events: given.events, snapshots }),
-    loadCardAmounts(admin, order, { cards: given.cards, services: given.services, snapshots }),
+  const [snapshots, events] = await Promise.all([
+    signedSnapshots(admin, order.id),
+    given.events ? Promise.resolve(given.events) : moneyEvents(admin, order.id),
   ]);
+  const facts = await loadRefundFacts(admin, order, { events, snapshots });
+  const cards = await loadCardAmounts(admin, order, { cards: given.cards, services: given.services, snapshots, events, facts });
   const paid = order.payment_status === "paid" || order.payment_status === "partially_refunded";
   const viaStripe = !!order.stripe_session_id;
   return {
@@ -233,7 +359,7 @@ export async function loadRefundPanel(
     cards,
     canRefund: paid && viaStripe,
     noRefundReason: paid && !viaStripe
-      ? "Paid outside Stripe (a show drop-off, or an order entered by hand): give money back the way it was paid. You can still cancel the order here."
+      ? "No refund can go through Stripe here: this order wasn't paid through Stripe (a show drop-off, or an order entered by hand). Give money back the way it was paid. You can still cancel the order here."
       : null,
   };
 }

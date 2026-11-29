@@ -84,6 +84,8 @@ export function RefundPanel(props: RefundPanelProps) {
   const [picked, setPicked] = useState<Record<string, string>>(() =>
     Object.fromEntries(cards.filter((c) => requestedCards.includes(c.id) && !c.refunded && (c.leftCents ?? 0) > 0)
       .map((c) => [c.id, dollars(Math.min(c.leftCents ?? 0, left))])));
+  // The add-ons tapped onto each card's amount (slab cracking, pre-grade): a second tap takes it off again
+  const [addedOns, setAddedOns] = useState<Record<string, { slab?: boolean; pregrade?: boolean }>>({});
   const [reasonCode, setReasonCode] = useState<RefundReasonCode | "">("");
   const [reasonText, setReasonText] = useState("");
   const [note, setNote] = useState("");
@@ -125,15 +127,25 @@ export function RefundPanel(props: RefundPanelProps) {
   }, [facts, kind, keepInsurance, keepTip, orderAmount, forCards]);
 
   const cardsTotal = cardLines.reduce((s, l) => s + (l.cents ?? 0), 0);
+  // Any amount for a card, up to what's left on the order (more than its figure comes off the rest of the order)
   const cardsProblem = !forCards ? null : (() => {
     for (const { card, cents } of cardLines) {
       if (cents == null || cents <= 0) return `Enter the amount for ${card.name}.`;
-      const most = Math.min(card.leftCents ?? left, left);
-      if (cents > most) return `At most ${usd(most)} can go back for ${card.name}.`;
+      if (cents > left) return `At most ${usd(left)} can be refunded on this order.`;
     }
     if (cardsTotal > left) return `At most ${usd(left)} can be refunded on this order.`;
     return null;
   })();
+
+  /** One tap adds an add-on's price to the card's amount, the next takes it off (the box stays editable). */
+  function toggleAddOn(cardId: string, which: "slab" | "pregrade", cents: number) {
+    const on = !!addedOns[cardId]?.[which];
+    setAddedOns((t) => ({ ...t, [cardId]: { ...t[cardId], [which]: !on } }));
+    setPicked((p) => {
+      const now = toCents(p[cardId] ?? "") ?? 0;
+      return { ...p, [cardId]: dollars(Math.max(0, now + (on ? -cents : cents))) };
+    });
+  }
 
   const amountCents = kind === "none" || !kind ? 0 : forCards ? cardsTotal : quote?.amountCents ?? 0;
   const amountProblem = kind === "none" || !kind ? null : forCards ? cardsProblem : quote?.problem ?? null;
@@ -253,12 +265,15 @@ export function RefundPanel(props: RefundPanelProps) {
       </div>
 
       <p className="mt-1 text-sm text-muted-foreground">
-        {paid
-          ? <>Paid {usd(facts.paidCents)} · refunded {usd(facts.refundedCents)} · <span className="font-semibold text-foreground">{usd(left)} can still go back</span></>
-          : <>Not paid ({usd(facts.paidCents)} due).</>}
+        {!paid
+          ? <>Not paid ({usd(facts.paidCents)} due).</>
+          : props.noRefundReason
+            // Paid in person (a show drop-off, an order entered by hand): nothing can go back through Stripe
+            ? <>Paid {usd(facts.paidCents)} outside Stripe · refunded {usd(facts.refundedCents)}</>
+            : <>Paid {usd(facts.paidCents)} · refunded {usd(facts.refundedCents)} · <span className="font-semibold text-foreground">{usd(left)} can still go back</span></>}
         {" · "}Status: <span className="font-semibold text-foreground">{props.statusLabel}</span>
       </p>
-      {!canRefund && props.noRefundReason && <p className="mt-1 text-xs text-muted-foreground">{props.noRefundReason}</p>}
+      {!canRefund && props.noRefundReason && <p className="mt-1 text-sm font-semibold text-foreground">{props.noRefundReason}</p>}
       {done && <p role="status" className="mt-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm font-semibold text-green-800">{done}</p>}
 
       {open && step === "choose" && (
@@ -327,10 +342,16 @@ export function RefundPanel(props: RefundPanelProps) {
                       <fieldset className="flex flex-col gap-2">
                         <legend className="mb-1 text-xs font-bold text-foreground">Which card is it for? (optional)</legend>
                         {cards.map((c) => {
+                          // The card's own figure starts the amount; any amount up to the order's left is allowed
                           const most = c.leftCents == null ? left : Math.min(c.leftCents, left);
-                          const disabled = c.refunded || most <= 0;
+                          const disabled = c.refunded || left <= 0;
                           const on = picked[c.id] !== undefined;
                           const inputId = `${panelId}-card-${c.id}`;
+                          const typed = on ? toCents(picked[c.id] ?? "") : null;
+                          const above = on && typed != null && c.leftCents != null && typed > c.leftCents && typed <= left;
+                          const offers = ([["slab", "Slab cracking"], ["pregrade", "Pre-grade"]] as const)
+                            .map(([key, label]) => ({ key, label, offer: c.addOnOffers?.[key] }))
+                            .filter((o) => o.offer && o.offer.cents > 0);
                           return (
                             <div key={c.id} className="flex flex-wrap items-start gap-x-3 gap-y-1.5">
                               <label className={`flex min-w-0 flex-1 items-start gap-2 ${disabled ? "text-muted-foreground" : "cursor-pointer"}`}>
@@ -339,12 +360,15 @@ export function RefundPanel(props: RefundPanelProps) {
                                   className="mt-1 accent-foreground"
                                   disabled={disabled}
                                   checked={on}
-                                  onChange={(e) => setPicked((p) => {
-                                    const next = { ...p };
-                                    if (e.target.checked) next[c.id] = c.leftCents != null ? dollars(most) : "";
-                                    else delete next[c.id];
-                                    return next;
-                                  })}
+                                  onChange={(e) => {
+                                    setPicked((p) => {
+                                      const next = { ...p };
+                                      if (e.target.checked) next[c.id] = c.leftCents != null ? dollars(most) : "";
+                                      else delete next[c.id];
+                                      return next;
+                                    });
+                                    setAddedOns((t) => ({ ...t, [c.id]: {} }));
+                                  }}
                                 />
                                 <span className="flex min-w-0 flex-col">
                                   <span className="break-words font-semibold">
@@ -352,22 +376,52 @@ export function RefundPanel(props: RefundPanelProps) {
                                     {requestedCards.includes(c.id) && <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 align-middle text-[10px] font-bold text-amber-800">requested</span>}
                                   </span>
                                   <span className="text-xs text-muted-foreground">
-                                    {c.refunded ? "Refunded" : c.leftCents == null ? "Price not on record: type the amount" : `${usd(most)} left${c.estimated ? " (estimated)" : ""}${c.workStarted ? " · work started" : ""}`}
+                                    {c.refunded
+                                      ? "Refunded"
+                                      : c.fullCents == null || c.leftCents == null
+                                        ? "Price not on record: type the amount"
+                                        : `Paid ${usd(c.fullCents)} · ${usd(c.leftCents)} left${c.estimated ? " (estimated)" : ""}${c.workStarted ? " · work started" : ""}`}
                                   </span>
                                 </span>
                               </label>
                               {on && (
-                                <span className="flex w-full items-center gap-2 pl-6 sm:w-auto sm:pl-0">
-                                  <label htmlFor={inputId} className="sr-only">Amount for {c.name}</label>
-                                  <span className="text-muted-foreground">$</span>
-                                  <input
-                                    id={inputId}
-                                    inputMode="decimal"
-                                    className={`${INPUT} sm:w-28`}
-                                    value={picked[c.id]}
-                                    placeholder="0.00"
-                                    onChange={(e) => setPicked((p) => ({ ...p, [c.id]: e.target.value }))}
-                                  />
+                                <span className="flex w-full flex-col gap-1.5 pl-6">
+                                  <span className="flex flex-wrap items-center gap-2">
+                                    <label htmlFor={inputId} className="sr-only">Amount for {c.name}</label>
+                                    {/* "$" and its box stay together; the quick-adds wrap beside or under them */}
+                                    <span className="inline-flex items-center gap-2">
+                                      <span className="text-muted-foreground">$</span>
+                                      <input
+                                        id={inputId}
+                                        inputMode="decimal"
+                                        aria-describedby={above ? `${inputId}-above` : undefined}
+                                        className={INPUT.replace("w-full", "w-28")}
+                                        value={picked[c.id]}
+                                        placeholder="0.00"
+                                        onChange={(e) => setPicked((p) => ({ ...p, [c.id]: e.target.value }))}
+                                      />
+                                    </span>
+                                    {offers.map(({ key, label, offer }) => offer!.included ? (
+                                      <span key={key} className="rounded-full border border-border bg-white px-2.5 py-1 text-xs text-muted-foreground">
+                                        {label} {usd(offer!.cents)} included
+                                      </span>
+                                    ) : (
+                                      <button
+                                        key={key}
+                                        type="button"
+                                        aria-pressed={!!addedOns[c.id]?.[key]}
+                                        onClick={() => toggleAddOn(c.id, key, offer!.cents)}
+                                        className={`h-8 rounded-full border px-3 text-xs font-semibold transition-colors ${addedOns[c.id]?.[key] ? "border-foreground bg-foreground text-background" : "border-foreground/40 bg-white text-foreground hover:border-foreground"}`}
+                                      >
+                                        {addedOns[c.id]?.[key] ? "✓ " : "+ "}{label} {usd(offer!.cents)}
+                                      </button>
+                                    ))}
+                                  </span>
+                                  {above && (
+                                    <span id={`${inputId}-above`} className="text-xs font-semibold text-amber-800">
+                                      More than this card&apos;s {usd(c.leftCents!)}: the extra comes off the rest of the order.
+                                    </span>
+                                  )}
                                 </span>
                               )}
                             </div>
@@ -375,7 +429,7 @@ export function RefundPanel(props: RefundPanelProps) {
                         })}
                         {pickedCards.length > 0 && (
                           <p className="text-xs text-muted-foreground">
-                            Each card&apos;s amount starts at its whole price (fee, its tax, slab removal, pregrade) less what went back already; lower it to refund part. A card counts as refunded only when all of it went back.
+                            Each amount starts at what the customer paid for that card (its fee and tax, and any slab cracking or pre-grade it carries), less what went back for it. Change it as you like: lower to refund part, or higher, up to the {usd(left)} left on the order. A card counts as refunded once what went back for it reaches what it was paid.
                           </p>
                         )}
                       </fieldset>

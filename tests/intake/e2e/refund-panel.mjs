@@ -41,6 +41,11 @@ const CHARIZARD = "0f000cc1-0000-4000-8000-000000000001";
 const BLASTOISE = "0f000cc1-0000-4000-8000-000000000002";
 const TERMS = "0f000dd1-0000-4000-8000-000000000001";
 const REQUEST = "0f000ee1-0000-4000-8000-000000000001";
+// CD-2954: CD-2054's shape (before Terms v1.0, paid through Stripe; one line for the whole subtotal;
+// slab cracking counted on the order, not the cards). CD-2959: CD-2609's shape (a show drop-off, no Stripe)
+const PRE_TERMS = "0f000aa1-0000-4000-8000-000000000005";
+const DROPOFF = "0f000aa1-0000-4000-8000-000000000006";
+const NAMI = "0f000cc1-0000-4000-8000-000000000013";
 const created = "2026-11-20T15:00:00.000Z";
 
 const address = (name) => ({ name, street1: "100 Test Street", city: "Newark", state: "NJ", zip: "07102", country: "US" });
@@ -90,6 +95,23 @@ async function seed() {
     signed_pdf_url: null, card_snapshot: SNAPSHOT,
   });
   await insertRows("signatures", [sig(PAID), sig(PARTLY)]);
+  await insertRows("orders", [
+    order({ id: PRE_TERMS, order_number: "CD-2954", status: "in_progress", restoration_tier: null, terms_version_id: null, subtotal_cents: 44498, shipping_cents: 2696, total_cents: 80542, insurance_declared_value_cents: 800000, slab_crack_count: 5 }),
+    order({ id: DROPOFF, order_number: "CD-2959", status: "received", inbound_method: "dropoff", restoration_tier: "premium", terms_version_id: null, subtotal_cents: 35997, shipping_cents: 0, total_cents: 35997, add_signature_confirmation: false, insurance_election: "declined", insurance_declared_value_cents: null, insurance_type: null, slab_crack_count: 0, stripe_session_id: null, stripe_payment_intent_id: null }),
+  ]);
+  const plain = (id, orderId, name, tier, value) => card({ id, order_id: orderId, card_name: name, tier, estimated_value_cents: value, service_price_cents: null, discount_cents: null, tax_cents: null });
+  await insertRows("cards", [
+    plain("0f000cc1-0000-4000-8000-000000000010", PRE_TERMS, "Test Lugia", "premium", 300000),
+    plain("0f000cc1-0000-4000-8000-000000000011", PRE_TERMS, "Test Luffy", "expedited", 150000),
+    plain("0f000cc1-0000-4000-8000-000000000012", PRE_TERMS, "Test Straw Hat", "regular", 50000),
+    plain(NAMI, PRE_TERMS, "Test Nami", "regular", 100000),
+    plain("0f000cc1-0000-4000-8000-000000000014", PRE_TERMS, "Test Zoro", "regular", 50000),
+    ...[1, 2, 3].map((i) => plain(`0f000cc1-0000-4000-8000-00000000002${i}`, DROPOFF, `Test Drop-off Gold ${i}`, "premium", 20000)),
+  ]);
+  await insertRows("order_services", [
+    { id: crypto.randomUUID(), order_id: PRE_TERMS, service_id: "", service_name: "Bronze + Silver + Gold - Full Restoration & PSA Prep", price_cents: 44498, quantity: 1 },
+    { id: crypto.randomUUID(), order_id: DROPOFF, service_id: null, service_name: "Gold Restoration", price_cents: 11999, quantity: 3 },
+  ]);
   await insertRows("refunds", [
     { id: crypto.randomUUID(), source: "stripe", stripe_refund_id: "re_harness_full", amount_cents: 26875, currency: "usd", status: "succeeded", refunded_at: "2026-11-26T15:00:00.000Z", order_id: REFUNDED, kind: "restoration", synced_at: created },
     { id: crypto.randomUUID(), source: "stripe", stripe_refund_id: "re_harness_part", amount_cents: 5000, currency: "usd", status: "succeeded", refunded_at: "2026-11-26T15:00:00.000Z", order_id: PARTLY, kind: "restoration", shipping_cents: 0, synced_at: created },
@@ -106,7 +128,12 @@ try {
 
   /** Opens the order page; returns the panel. */
   async function openOrder(page, id) {
-    await page.goto(`/admin/orders/${id}`, { waitUntil: "load", timeout: 240_000 });
+    // next dev can answer a route's first requests, while it is still compiling it, with a 404: wait and try again
+    for (let tries = 0; ; tries++) {
+      const res = await page.goto(`/admin/orders/${id}`, { waitUntil: "load", timeout: 240_000 });
+      if (res?.status() !== 404 || tries >= 6) break;
+      await page.waitForTimeout(5_000);
+    }
     await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => {});
     const panel = page.locator("#refund-or-cancel");
     await panel.waitFor({ timeout: 60_000 });
@@ -352,6 +379,54 @@ try {
         // The page re-renders after a refund: let it finish before the tab closes
         await page.waitForLoadState("networkidle", { timeout: 20_000 }).catch(() => {});
         check("1440 requests tab: approving posts the same choices to the request, with the refunded total it showed", sent?.action === "approve" && sent?.mode === "cards" && JSON.stringify(sent?.cards) === JSON.stringify([{ cardId: CHARIZARD, amountCents: 11363 }]) && sent?.reasonCode === "no_improvement" && sent?.outcome === "keep" && sent?.seenRefundedCents === 0, JSON.stringify(sent));
+      }
+      await ctx.close();
+    }
+  }
+
+  // ── refund-panel-card-paid: a card starts at what the customer paid for it; raise it, add its slab cracking ──
+  if (wanted("refund-panel-card-paid")) {
+    for (const phone of [false, true]) {
+      const label = phone ? "390" : "1440";
+      const ctx = await newAdminContext(browser, { phone, appUrl: h.appUrl });
+      const page = await ctx.newPage();
+      const panel = await openOrder(page, PRE_TERMS);
+      await panel.getByRole("button", { name: "Refund or cancel…" }).click();
+      await panel.getByLabel(/^Partial refund/).check();
+      const list = flat(await panel.innerText());
+      // $805.42 paid less shipping, signature, insurance and the 5 slab crackings: $474.46 for the cards,
+      // shared by today's tier prices: Bronze $79.96
+      check(`${label} card-paid: every card shows what was paid for it, estimated`, ["Test Nami", "Paid $79.96 · $79.96 left (estimated)", "Paid $127.95 · $127.95 left (estimated)"].every((t) => list.includes(t)), list.slice(0, 400));
+      await panel.getByRole("checkbox", { name: /Test Nami/ }).check();
+      const box = panel.getByLabel("Amount for Test Nami");
+      check(`${label} card-paid: ticking Nami fills $79.96`, (await box.inputValue()) === "79.96", await box.inputValue());
+      const slab = panel.getByRole("button", { name: /Slab cracking \$7\.00/ });
+      check(`${label} card-paid: '+ Slab cracking $7.00' is offered (the order paid for slab cracking)`, (await slab.count()) === 1 && (await slab.innerText()).startsWith("+"));
+      await slab.click();
+      check(`${label} card-paid: one tap adds it`, (await box.inputValue()) === "86.96" && (await slab.getAttribute("aria-pressed")) === "true", await box.inputValue());
+      check(`${label} card-paid: more than the card's figure says the extra comes off the order`, flat(await panel.innerText()).includes("More than this card's $79.96: the extra comes off the rest of the order."));
+      await slab.click();
+      check(`${label} card-paid: a second tap takes it off`, (await box.inputValue()) === "79.96" && (await slab.getAttribute("aria-pressed")) === "false");
+      await box.fill("127");
+      check(`${label} card-paid: the box stays editable; above the figure, the note`, flat(await panel.innerText()).includes("More than this card's $79.96: the extra comes off the rest of the order."));
+      check(`${label} card-paid: no sideways scroll`, (await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)) <= 1);
+      await panel.screenshot({ path: path.join(OUT, `refund-panel-card-paid-${phone ? "phone" : "desktop"}.png`) });
+      if (!phone) {
+        await panel.getByLabel("Reason (required)").selectOption("other");
+        await panel.getByLabel("What the customer reads").fill("Not worth the time or money to crack.");
+        await panel.getByRole("button", { name: "Review" }).click();
+        check("1440 card-paid: the check step: $127.00 for Nami", flat(await panel.innerText()).includes("$127.00 to their card, through Stripe, for Test Nami"));
+        const sent = await answerRefund(page, PRE_TERMS, { ok: true, amountCents: 12700, emailed: true, cancelled: false });
+        await panel.getByRole("button", { name: "Refund $127.00", exact: true }).click();
+        await panel.getByText("Refunded $127.00.").waitFor({ timeout: 30_000 });
+        check("1440 card-paid: it sends $127.00 for Nami", JSON.stringify(sent[0]?.cards) === JSON.stringify([{ cardId: NAMI, amountCents: 12700 }]) && sent[0]?.expectedCents === 12700, JSON.stringify(sent[0]));
+
+        // A show drop-off: nothing can go back through Stripe, and it says so
+        const drop = await openOrder(page, DROPOFF);
+        const d = flat(await drop.innerText());
+        check("1440 card-paid: a drop-off (no Stripe) says no refund can go through Stripe, and offers only cancelling",
+          d.includes("Paid $359.97 outside Stripe") && d.includes("No refund can go through Stripe here") && (await drop.getByRole("button", { name: "Cancel the order…" }).count()) === 1 && (await drop.getByRole("button", { name: "Refund or cancel…" }).count()) === 0, d.slice(0, 300));
+        await drop.screenshot({ path: path.join(OUT, "refund-panel-dropoff-desktop.png") });
       }
       await ctx.close();
     }

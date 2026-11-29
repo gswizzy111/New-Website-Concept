@@ -149,7 +149,8 @@ test("each card's whole price: its fee, tax, slab removal and pregrade; estimate
   assert.deepEqual(amounts.map((a) => [a.name, a.fullCents, a.leftCents, a.estimated, a.refunded, a.workStarted]), [
     ["Charizard", 10000 - 1000 + 596 + 700, 10000 - 1000 + 596 + 700 - 2000, false, false, true],
     ["Blastoise", 10000 - 1000 + Math.round(9000 * 0.06625) + 2500, 10000 - 1000 + Math.round(9000 * 0.06625) + 2500, true, false, false],
-    ["Venusaur", null, null, false, false, false],
+    // No order money given and no line for its tier: no figure (the loader always gives the money)
+    ["Venusaur", null, null, true, false, false],
     ["Pikachu", 5331, 0, false, true, false],
   ]);
 });
@@ -220,7 +221,7 @@ test("#9 PSA Prep: its insurance (1.5%, at least $1.00), its add-on prices, the 
     [{ cards: [{ card_name: "Prep p1", services: [{ name: "Grading prep", cents: 2500 }, { name: "Pre-Grade Assessment", cents: 400 }, { name: "Slab removal (signed authorization)", cents: 600 }] }] }],
     [card("p1")],
   );
-  assert.deepEqual(signed.get("p1"), { slabCents: 600, pregradeCents: 400 });
+  assert.deepEqual(signed.get("p1"), { feeCents: 2500, slabCents: 600, pregradeCents: 400 });
   const [c] = cardRefundAmounts([card("p1")], order, [], { prep, signed });
   assert.equal(c.addOnsCents, 1000 - 100 + Math.round(900 * 0.06625));
   // Restoration add-ons stay untaxed and undiscounted ($7.00 slab, the order's pregrade line)
