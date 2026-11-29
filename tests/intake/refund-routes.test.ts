@@ -12,7 +12,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type Stripe from "stripe";
-import { reasonSentence } from "@/lib/refund-options";
+import { reasonSentence, shareOut } from "@/lib/refund-options";
 
 type Row = Record<string, unknown>;
 type Mock = { url: string; store: { table(name: string): Row[]; load(seed: { tables: Record<string, Row[]> }): void }; close(): Promise<void> };
@@ -298,17 +298,19 @@ test("partial for chosen cards: each card its own refund; a card is refunded onl
     "Refund of $25.00 for Blastoise by gavin — Didn't crack the slab (not worth it).",
   ]);
 
-  // More than is left on a card: refused for that card, nothing refunded
+  // More than what's left of a card's figure ($81.62): accepted (the extra comes off the rest of the
+  // order), and the card then counts as refunded
   const over = await action.runRefundAction(admin, ORDER, {
     kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: true, cards: [{ cardId: CARD_B, amountCents: 10000 }],
   }, "gavin", { requestId: "tap-00000032" });
-  assert.deepEqual(over, { ok: false, status: 400, error: "Blastoise: At most $81.62 can go back for Blastoise." });
+  assert.ok(over.ok, over.ok ? "" : over.error);
+  assert.deepEqual(mock.store.table("cards").map((x) => [x.card_name, x.status, x.refunded_cents]), [["Charizard", "refunded", 11363], ["Blastoise", "refunded", 12500]]);
   // Charizard is refunded in full: nothing more for it
   const done = await action.runRefundAction(admin, ORDER, {
     kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: true, cards: [{ cardId: CARD_A, amountCents: 100 }],
   }, "gavin", { requestId: "tap-00000033" });
   assert.deepEqual(done, { ok: false, status: 400, error: "Charizard: Charizard is already refunded." });
-  assert.deepEqual([stripeRefunds.length, emails.length], [2, 1]);
+  assert.deepEqual([stripeRefunds.length, emails.length], [3, 2]);
   // A card from another order is refused
   const stranger = await action.runRefundAction(admin, ORDER, {
     kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: true, cards: [{ cardId: "00000000-0000-4000-8000-00000000c599", amountCents: 100 }],
@@ -514,13 +516,13 @@ test("#3 a cancelled order refunded in full is marked refunded, whichever refund
 });
 
 test("#4 a cancel that didn't happen isn't announced: the email and history say the order goes on", async () => {
-  // Cancel asked, but Blastoise is refused (more than its price): no cancel
+  // Cancel asked, but Blastoise is refused (more than the order has left): no cancel
   const r = await action.runRefundAction(admin, ORDER, {
     kind: "partial", outcome: "cancel", reasonCode: "customer_cancel", sendEmail: true, seenRefundedCents: 0,
     cards: [{ cardId: CARD_A, amountCents: 11363 }, { cardId: CARD_B, amountCents: 20000 }],
   }, "gavin", { requestId: "tap-00000111" });
   assert.ok(r.ok, r.ok ? "" : r.error);
-  assert.deepEqual([r.ok && r.cancelled, r.ok && r.failed], [false, ["Blastoise: At most $106.62 can go back for Blastoise."]]);
+  assert.deepEqual([r.ok && r.cancelled, r.ok && r.failed], [false, ["Blastoise: Only $155.12 is left to refund on this order, less than the $200.00 asked for Blastoise: it changed since the page loaded. Nothing more was refunded. Reload the page and check before refunding."]]);
   assert.equal(row().status, "in_progress");
   const line = events("refund_explained")[0];
   assert.deepEqual([(line.metadata as Row).outcome, (line.metadata as Row).outcome_asked], ["keep", "cancel"]);
@@ -561,4 +563,85 @@ test("#10 an error Stripe keeps under a refund's key: nothing refunded says so (
   const changed = await action.runRefundAction(admin, ORDER, { ...input, reasonCode: "no_improvement" }, "gavin", { requestId: "tap-00000131" });
   assert.ok(changed.ok, changed.ok ? "" : changed.error);
   assert.equal(stripeRefunds.length, 1);
+});
+
+// ── A card's amount: what the customer paid for it, editable up to what's left on the order ──
+
+const LIVE_TIERS = [
+  { tier: "regular", price_cents: 7499 }, { tier: "expedited", price_cents: 9999 }, { tier: "premium", price_cents: 11999 }, { tier: "ultra_premium", price_cents: 14999 },
+];
+
+test("a card's amount above its figure is accepted up to what's left on the order, refused above it", async () => {
+  // Blastoise paid $106.62; the order has $268.75 left
+  const r = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: false, seenRefundedCents: 0, expectedCents: 15000, cards: [{ cardId: CARD_B, amountCents: 15000 }] }, "gavin", { requestId: "tap-00000201" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.deepEqual([creates[0].params.amount, creates[0].params.metadata?.shipping_cents], [15000, "0"], "the extra is still none of the shipping");
+  const b = mock.store.table("cards").find((c) => c.id === CARD_B)!;
+  assert.deepEqual([b.refunded_cents, b.status], [15000, "refunded"], "past its figure: refunded");
+  // Its next figure: nothing left on it (never below $0)
+  const { loadCardAmounts } = await import("@/lib/refund-facts");
+  const amounts = await loadCardAmounts(admin, row() as never);
+  assert.deepEqual(amounts.find((a) => a.id === CARD_B)!.leftCents, 0);
+  // $118.75 left on the order: $200.00 for Charizard is refused, nothing refunded
+  const over = await action.runRefundAction(admin, ORDER, { kind: "partial", outcome: "keep", reasonCode: "adjustment", sendEmail: false, seenRefundedCents: 15000, cards: [{ cardId: CARD_A, amountCents: 20000 }] }, "gavin", { requestId: "tap-00000202" });
+  assert.deepEqual(over, { ok: false, status: 400, error: "Charizard: Only $118.75 is left to refund on this order, less than the $200.00 asked for Charizard: it changed since the page loaded. Nothing more was refunded. Reload the page and check before refunding." });
+  assert.equal(stripeRefunds.length, 1);
+});
+
+test("CD-2054's shape: a Bronze card on an order before Terms v1.0 (one line for the subtotal, slab cracking on the order) autofills its share, offers + Slab cracking, and takes $127.00", async () => {
+  const id = (n: number) => `00000000-0000-4000-8000-00000000c6${String(n).padStart(2, "0")}`;
+  const base = cards()[1];
+  const at = "2026-10-01T15:00:00+00:00";
+  load({
+    orders: [order({
+      order_number: "CD-8054", restoration_tier: null, terms_version_id: null, subtotal_cents: 44498, shipping_cents: 2696, total_cents: 80542,
+      add_signature_confirmation: true, insurance_declared_value_cents: 800000, insurance_type: "round_trip", slab_crack_count: 5, created_at: at,
+    })],
+    cards: [
+      ["Lugia", "premium", 300000], ["Luffy", "expedited", 150000], ["Straw Hat", "regular", 50000], ["Nami", "regular", 100000], ["Zoro", "regular", 50000],
+    ].map(([name, tier, value], i) => ({ ...base, id: id(i), card_name: name, tier, estimated_value_cents: value, service_price_cents: null, discount_cents: null, tax_cents: null, created_at: at })),
+    order_services: [{ id: "s54", order_id: ORDER, service_id: "", service_name: "Bronze + Silver + Gold - Full Restoration & PSA Prep", price_cents: 44498, quantity: 1 }],
+    signatures: [],
+    restoration_settings: LIVE_TIERS,
+  }, [{ id: "pi_original", created: 1_795_000_000, amount: 80542, refunded: 0 }]);
+  const { loadRefundPanel } = await import("@/lib/refund-facts");
+  const panel = await loadRefundPanel(admin, row() as never);
+  const nami = panel.cards.find((c) => c.name === "Nami")!;
+  const shares = shareOut(80542 - 2696 - 500 - 26400 - 5 * 700, [11999, 9999, 7499, 7499, 7499]);
+  assert.deepEqual([nami.fullCents, nami.leftCents, nami.source, nami.estimated, nami.addOnOffers], [shares[3], shares[3], "share", true, { slab: { cents: 700, included: false } }]);
+  assert.equal(panel.canRefund, true);
+  // Staff typed $127.00 (more than its figure: the slab cracking and more)
+  const r = await action.runRefundAction(admin, ORDER, {
+    kind: "partial", outcome: "keep", reasonCode: "other", reasonText: "Not worth the time or money to crack.", sendEmail: true,
+    seenRefundedCents: 0, expectedCents: 12700, cards: [{ cardId: id(3), amountCents: 12700 }],
+  }, "gavin", { requestId: "tap-00000211" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  assert.deepEqual([stripeRefunds[0].amount, row().refunded_cents], [12700, 12700]);
+  const card = mock.store.table("cards").find((c) => c.id === id(3))!;
+  assert.deepEqual([card.refunded_cents, card.status], [12700, "refunded"]);
+  assert.equal(events("refund_explained")[0].description, "Refunded $127.00 for Nami: Not worth the time or money to crack.");
+});
+
+test("CD-2609's shape: a show drop-off (no Stripe) shows each card at $119.99 and says no refund can go through Stripe; a Stripe order with no lines shares its money", async () => {
+  const gold = (i: number) => ({ ...cards()[1], id: `00000000-0000-4000-8000-00000000c7${String(i).padStart(2, "0")}`, card_name: `Gold ${i}`, tier: "premium", service_price_cents: null, discount_cents: null, tax_cents: null });
+  load({
+    orders: [order({ order_number: "CD-8609", inbound_method: "dropoff", subtotal_cents: 131989, shipping_cents: 0, total_cents: 131989, add_signature_confirmation: false, insurance_declared_value_cents: null, insurance_type: null, stripe_session_id: null, stripe_payment_intent_id: null, slab_crack_count: 0 })],
+    cards: Array.from({ length: 11 }, (_, i) => gold(i + 1)),
+    order_services: [{ id: "s09", order_id: ORDER, service_id: null, service_name: "Gold Restoration", price_cents: 11999, quantity: 11 }],
+    signatures: [],
+  });
+  const { loadRefundPanel } = await import("@/lib/refund-facts");
+  const panel = await loadRefundPanel(admin, row() as never);
+  assert.deepEqual([...new Set(panel.cards.map((c) => `${c.fullCents} ${c.source} ${c.estimated}`))], ["11999 lines true"]);
+  assert.deepEqual([panel.canRefund, panel.noRefundReason], [false, "No refund can go through Stripe here: this order wasn't paid through Stripe (a show drop-off, or an order entered by hand). Give money back the way it was paid. You can still cancel the order here."]);
+
+  // CD-2386's shape: old-site PSA Prep, 10 cards, no lines, $266.56 paid through Stripe
+  load({
+    orders: [order({ order_number: "CD-8386", restoration_tier: "prep", inbound_method: "self_ship", subtotal_cents: 25000, shipping_cents: 0, total_cents: 26656, add_signature_confirmation: false, insurance_declared_value_cents: null, insurance_type: null, slab_crack_count: 0 })],
+    cards: Array.from({ length: 10 }, (_, i) => ({ ...gold(i + 1), card_name: `Prep ${i + 1}`, tier: "prep", estimated_value_cents: 500 })),
+    order_services: [], signatures: [],
+  }, [{ id: "pi_original", created: 1_795_000_000, amount: 26656, refunded: 0 }]);
+  const prep = await loadRefundPanel(admin, row() as never);
+  assert.deepEqual(prep.cards.map((c) => c.fullCents), shareOut(26656, Array(10).fill(2500)));
+  assert.deepEqual([prep.canRefund, prep.noRefundReason], [true, null]);
 });

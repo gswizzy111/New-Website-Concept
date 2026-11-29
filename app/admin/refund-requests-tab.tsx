@@ -7,7 +7,7 @@ import { RefundRequestReview } from "./refund-request-review";
 import { DashboardLink } from "./dashboard-link";
 
 // What the Refund or cancel panel reads of an order (lib/refund-facts.ts)
-const PANEL_ORDER_COLUMNS = "id, order_number, status, payment_status, customer_email, stripe_session_id, total_cents, refunded_cents, shipping_cents, inbound_method, add_signature_confirmation, insurance_declared_value_cents, insurance_type, restoration_tier, subtotal_cents, discount_cents, discount_percent";
+const PANEL_ORDER_COLUMNS = "id, order_number, status, payment_status, customer_email, stripe_session_id, total_cents, refunded_cents, shipping_cents, inbound_method, add_signature_confirmation, insurance_declared_value_cents, insurance_type, restoration_tier, subtotal_cents, discount_cents, discount_percent, instagram_feature, slab_crack_count";
 
 const et = (iso: string) =>
   new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
