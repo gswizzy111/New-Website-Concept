@@ -34,7 +34,8 @@ export type RefundBadgeInput = {
 export const REFUND_BADGE_CLASSES: Record<RefundBadgeTone, string> = {
   refunded: "bg-red-100 text-red-700 ring-1 ring-inset ring-red-200",
   partial: "bg-amber-100 text-amber-800 ring-1 ring-inset ring-amber-200",
-  cancelled: "bg-gray-100 text-gray-700 ring-1 ring-inset ring-gray-200",
+  // a shade darker than the grey tier and payment pills beside it (Silver, "stripe")
+  cancelled: "bg-gray-200 text-gray-800 ring-1 ring-inset ring-gray-300",
 };
 
 const cents = (n: number | null | undefined) => (typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0);

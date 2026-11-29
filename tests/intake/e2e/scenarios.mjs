@@ -11172,6 +11172,123 @@ const RF_SCENARIOS = {
 };
 Object.assign(SCENARIOS, RF_SCENARIOS);
 
+// ─── Refund badges in the admin order lists (owner, Nov 29: "make it show on the orders page
+// when looking through that they have been refunded"; lib/order-refund-badge.ts) ──────────────
+// CD-2400 refunded in full (payment_status refunded + its ledger row), CD-2450 partly refunded
+// in the Stripe Dashboard (a ledger row only; a failed refund beside it doesn't count), CD-2550
+// partly refunded before the ledger (refunded_cents only), CD-2460 cancelled with nothing back.
+const RB = {
+  full: { id: IDS.deliveredOrder, num: ORDER_NUMBERS.deliveredOrder, label: "Refunded", tone: "refunded" },
+  partial: { id: IDS.inProgressOrder, num: ORDER_NUMBERS.inProgressOrder, label: "Partly refunded $25.00", tone: "partial" },
+  recorded: { id: IDS.dropoffOrder, num: ORDER_NUMBERS.dropoffOrder, label: "Partly refunded $50.00", tone: "partial" },
+  cancelled: { id: IDS.noDateOrder, num: ORDER_NUMBERS.noDateOrder, label: "Cancelled", tone: "cancelled" },
+  none: { id: IDS.mailOrder, num: ORDER_NUMBERS.mailOrder },
+};
+const rbRow = (page, id) => page.locator(`a[href="/admin/orders/${id}"]`).first();
+/** Each listed order's row shows its badge (one), the untouched order none, a cancelled order "Cancelled" once. */
+async function rbCheckRows(page, where) {
+  const out = [];
+  for (const k of ["full", "partial", "recorded", "cancelled"]) {
+    const { id, num, label, tone } = RB[k];
+    const row = rbRow(page, id);
+    await row.waitFor({ timeout: 60_000 });
+    const badges = row.locator("[data-refund-badge]");
+    eq(await badges.count(), 1, `${where} ${num}: refund badges`);
+    eq([flat(await badges.innerText()), await badges.getAttribute("data-refund-badge")], [label, tone], `${where} ${num}: badge text, tone`);
+    out.push(`${num} ${label}`);
+  }
+  const cancelledText = flat(await rbRow(page, RB.cancelled.id).innerText());
+  eq((cancelledText.match(/\bCancelled\b/g) ?? []).length, 1, `${where} ${RB.cancelled.num}: "Cancelled" shown once ("${cancelledText.slice(0, 120)}")`);
+  const none = rbRow(page, RB.none.id);
+  await none.waitFor({ timeout: 60_000 });
+  eq(await none.locator("[data-refund-badge]").count(), 0, `${where} ${RB.none.num}: no badge`);
+  return out.join(" · ");
+}
+
+const RB_SCENARIOS = {
+  async "refund-badges-list"({ page, s, browser, appUrl, mockUrl }) {
+    await s.step("setup: CD-2400 refunded in full, CD-2450 $25 refunded in Stripe (+ a failed $10), CD-2550 $50 refunded before the ledger, CD-2460 cancelled with nothing refunded", async () => {
+      const t = await tables();
+      const total = (id) => t.orders.find((o) => o.id === id).total_cents;
+      await mockUpdate(mockUrl, "orders", { payment_status: "refunded", refunded_cents: total(RB.full.id) }, "id", RB.full.id);
+      await mockUpdate(mockUrl, "orders", { refunded_cents: 5000 }, "id", RB.recorded.id);
+      await mockUpdate(mockUrl, "orders", { status: "cancelled" }, "id", RB.cancelled.id);
+      const ledger = (n, orderId, amount, status) => ({
+        id: `0f0f0f0f-0000-4000-8000-00000000000${n}`, source: "stripe", stripe_refund_id: `re_rb_${n}`, amount_cents: amount, currency: "usd",
+        status, refunded_at: "2026-11-20T15:00:00.000Z", order_id: orderId, shop_order_id: null, card_id: null, kind: "restoration",
+        match_method: "metadata", reason: null, note: null, created_by: null, synced_at: "2026-11-20T15:00:00.000Z",
+      });
+      await insertRows("refunds", [
+        ledger(1, RB.full.id, total(RB.full.id), "succeeded"),
+        ledger(2, RB.partial.id, 2500, "succeeded"),
+        ledger(3, RB.partial.id, 1000, "failed"),
+      ]);
+      return `CD-2400 $${(total(RB.full.id) / 100).toFixed(2)} back`;
+    }, { critical: true, shot: false });
+
+    await s.step("1440: the dashboard's All Orders lists show each order's badge (Refunded, Partly refunded $25.00 / $50.00, Cancelled in place of the status pill), none on an untouched order", async () => {
+      await goto(page, "/admin");
+      return rbCheckRows(page, "/admin");
+    }, { critical: true });
+
+    await s.step("1440: the refunded order is under Past Orders with its badge; the cancelled one stays in the active list", async () => {
+      const past = page.locator("h2", { hasText: "Past Orders" }).locator("xpath=..");
+      await past.waitFor({ timeout: 30_000 });
+      eq(await past.locator(`a[href="/admin/orders/${RB.full.id}"] [data-refund-badge="refunded"]`).count(), 1, "Past Orders: CD-2400's Refunded badge");
+      eq(await past.locator(`a[href="/admin/orders/${RB.cancelled.id}"]`).count(), 0, "the cancelled order isn't a past order");
+      return "Past Orders: CD-2400 Refunded";
+    }, { shot: false });
+
+    await s.step("1440: search (\"Test Customer\") shows the same badges", async () => {
+      await goto(page, `/admin?q=${encodeURIComponent("Test Customer")}`);
+      return rbCheckRows(page, "search");
+    });
+
+    await s.step("1440: search by the refunded order's number shows it with its badge", async () => {
+      await goto(page, `/admin?q=${encodeURIComponent(RB.full.num)}`);
+      const badge = rbRow(page, RB.full.id).locator("[data-refund-badge]");
+      await badge.waitFor({ timeout: 60_000 });
+      eq(flat(await badge.innerText()), "Refunded", "badge");
+      return "Refunded";
+    });
+
+    await s.step("1440: the Fulfillment Queue shows the partly refunded order's badge in its Status column", async () => {
+      await goto(page, "/admin?tab=fulfillment");
+      const row = page.locator("tr", { has: page.locator(`a[href="/admin/orders/${RB.partial.id}"]`) }).first();
+      await row.waitFor({ timeout: 60_000 });
+      eq(flat(await row.locator("[data-refund-badge]").innerText()), RB.partial.label, "badge");
+      return RB.partial.label;
+    });
+
+    await s.step("390: the dashboard and search fit (no sideways scroll); each badge is one line, inside the screen", async () => {
+      const ctx = await newAdminContext(browser, { phone: true, appUrl });
+      const p = await ctx.newPage();
+      const out = [];
+      try {
+        for (const url of ["/admin", `/admin?q=${encodeURIComponent("Test Customer")}`]) {
+          await goto(p, url);
+          await p.screenshot({ path: path.join(OUT, `refund-badges-list-phone-${url === "/admin" ? "dashboard" : "search"}.png`), fullPage: true });
+          const overflow = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+          assert(overflow <= 1, `${url}: the page scrolls sideways by ${overflow}px`);
+          const width = p.viewportSize().width;
+          for (const k of ["full", "partial", "recorded", "cancelled"]) {
+            const badge = rbRow(p, RB[k].id).locator("[data-refund-badge]");
+            await badge.waitFor({ timeout: 60_000 });
+            const box = await badge.boundingBox();
+            assert(box && box.x >= 0 && box.x + box.width <= width + 0.5, `${url} ${RB[k].num}: badge outside the screen (${JSON.stringify(box)})`);
+            assert(box.height <= 26, `${url} ${RB[k].num}: badge wraps (${box.height}px tall)`);
+          }
+          out.push(`${url} fits`);
+        }
+      } finally {
+        await ctx.close();
+      }
+      return out.join(", ");
+    }, { shot: false });
+  },
+};
+Object.assign(SCENARIOS, RB_SCENARIOS);
+
 // Setup helpers for scripts that reuse a running harness (screenshots of a page in a given state)
 export { deskReceive, bulkSlots, assignOk, cardIdOf, scanType, typeCode, PLAIN, PLAIN_NOTES };
 

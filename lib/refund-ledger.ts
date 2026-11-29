@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { stripe } from "@/lib/stripe";
+import { isMissingColumnError } from "@/lib/return-shipping";
 
 /**
  * The refund ledger (table `refunds`): one row per Stripe refund, dated when
@@ -85,7 +86,21 @@ export async function matchRefund(admin: SupabaseClient, r: Stripe.Refund, opts:
   return { order_id: null, shop_order_id: null, card_id: null, kind: "unmatched", match_method: "none" };
 }
 
+/**
+ * The shipping and handling inside a refund, as the site stamped it on the
+ * Stripe refund (metadata.shipping_cents, lib/refunds.ts): 0 for a refund
+ * "minus shipping & handling" and for a card's refund. Null when it wasn't
+ * stamped (a refund made in the Stripe Dashboard, or before): the reports
+ * then split it across the order's parts in proportion.
+ */
+export function shippingPartOf(r: Pick<Stripe.Refund, "amount" | "metadata">): number | null {
+  const v = r.metadata?.shipping_cents;
+  if (typeof v !== "string" || !/^\d{1,9}$/.test(v)) return null;
+  return Math.min(parseInt(v, 10), r.amount);
+}
+
 function ledgerRow(r: Stripe.Refund) {
+  const shipping = shippingPartOf(r);
   return {
     source: "stripe",
     stripe_refund_id: r.id,
@@ -97,7 +112,21 @@ function ledgerRow(r: Stripe.Refund) {
     refunded_at: new Date(r.created * 1000).toISOString(),
     reason: r.metadata?.admin_reason || r.reason || null,
     synced_at: new Date().toISOString(),
+    // Only when stamped, so a sync never blanks one the site saved
+    ...(shipping != null ? { shipping_cents: shipping } : {}),
   };
+}
+
+/**
+ * Upsert a ledger row; before supabase/migrations/20261129_refund_shipping_part.sql
+ * (no refunds.shipping_cents yet) it is saved without its shipping part.
+ */
+async function upsertLedger(admin: SupabaseClient, row: Record<string, unknown>) {
+  const first = await admin.from("refunds").upsert(row, { onConflict: "stripe_refund_id" });
+  if (!first.error || !("shipping_cents" in row) || !isMissingColumnError(first.error, "shipping_cents")) return first;
+  const rest = { ...row };
+  delete rest.shipping_cents;
+  return admin.from("refunds").upsert(rest, { onConflict: "stripe_refund_id" });
 }
 
 /** Save a refund the site just made (the link is known), with who made it. */
@@ -107,7 +136,7 @@ export async function recordRefund(
   link: { orderId?: string; shopOrderId?: string; cardId?: string; kind: RefundKind },
   createdBy?: string | null,
 ) {
-  const { error } = await admin.from("refunds").upsert({
+  const { error } = await upsertLedger(admin, {
     ...ledgerRow(r),
     order_id: link.orderId ?? null,
     shop_order_id: link.shopOrderId ?? null,
@@ -115,7 +144,7 @@ export async function recordRefund(
     kind: link.kind,
     match_method: "admin_route",
     created_by: createdBy ?? null,
-  }, { onConflict: "stripe_refund_id" });
+  });
   if (error) console.error("[refund ledger] could not record", r.id, error.message);
 }
 
@@ -126,7 +155,7 @@ export async function upsertStripeRefund(admin: SupabaseClient, r: Stripe.Refund
   // A known refund keeps its match (order, card, method); `kind` is sent again because an
   // upsert is an INSERT first, and kind is NOT NULL (without it every update failed)
   const link = existing && existing.kind !== "unmatched" ? { kind: existing.kind as RefundKind } : await matchRefund(admin, r, opts);
-  const { error } = await admin.from("refunds").upsert({ ...ledgerRow(r), ...link }, { onConflict: "stripe_refund_id" });
+  const { error } = await upsertLedger(admin, { ...ledgerRow(r), ...link });
   if (error) throw new Error(`refund ${r.id}: ${error.message}`);
 }
 

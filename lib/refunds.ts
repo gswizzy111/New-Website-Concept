@@ -4,11 +4,14 @@ import { resend, fromEmail, businessName } from "@/lib/resend";
 import { refundEmailHtml } from "@/lib/refund-email";
 import { escapeHtml } from "@/lib/card-inquiries";
 import { cardGate, gateFacts, nonRefundableText, type GateCard } from "@/lib/work-gates";
-import { recordRefund } from "@/lib/refund-ledger";
+import { recordRefund, refundedSoFar, shippingPartOf } from "@/lib/refund-ledger";
 import {
   catchUpRefunds, orderPayments, planRefund, refundAcrossPayments, refundableCents, refundHistory, unloggedRefunds,
   type OrderPayment, type RefundHistory,
 } from "@/lib/order-payments";
+import { loadCardAmounts, loadRefundFacts } from "@/lib/refund-facts";
+import { quoteRefund, reasonLabel, splitShippingPart, usd, type OrderOutcome, type RefundChoice } from "@/lib/refund-options";
+import { setOrderStatus } from "@/lib/order-status";
 
 /**
  * Restoration and prep refunds through Stripe: the order Refund button
@@ -39,6 +42,10 @@ export type RefundResult =
     isFullRefund: boolean;
     /** The customer email was asked for and Resend refused it. */
     emailFailed: boolean;
+    /** Refunded by this call and logged now (a retry's earlier refunds were logged by its earlier try). */
+    freshCents: number;
+    /** The order was cancelled by this refund (its outcome "cancel", or a full refund before outcomes). */
+    cancelled: boolean;
   }
   | {
     ok: false;
@@ -49,6 +56,51 @@ export type RefundResult =
   };
 
 const fail = (error: string, status: number): RefundResult => ({ ok: false, error, status });
+
+/** The reason the customer is told (lib/refund-options.ts REFUND_REASONS), stamped on the Stripe refunds. */
+export type RefundWhy = { code: string; sentence: string };
+
+// Stripe allows 500 characters in a metadata value
+const metaText = (s: string) => (s.length > 480 ? `${s.slice(0, 479)}…` : s);
+
+/** The Stripe metadata naming the reason: its code and the sentence the customer read. */
+function whyMetadata(why: RefundWhy | undefined): Record<string, string> {
+  return why ? { refund_reason: why.code, customer_reason: metaText(why.sentence) } : {};
+}
+
+/** The staff-side reason on the refund: the reason picked, then the staff note. */
+const staffReason = (why: RefundWhy | undefined, note: string | undefined) =>
+  [why ? reasonLabel(why.code) : null, note?.trim() || null].filter(Boolean).join(" · ");
+
+/**
+ * Cancel an order after (or without) a refund, as the status buttons do
+ * (lib/order-status.ts: the order, the customer-visible "Status updated to:
+ * Cancelled" line, the customer email only when asked). An order whose money
+ * has all gone back is marked refunded too (payment links can then bring it
+ * back, lib/payment-links.ts); one with money still paid stays paid.
+ */
+export async function cancelOrderAfterRefund(
+  admin: Admin,
+  orderId: string,
+  { emailCustomer = false }: { emailCustomer?: boolean } = {},
+): Promise<{ ok: true; changed: boolean; emailFailed: boolean } | { ok: false; error: string; status: number }> {
+  const { data: order, error } = await admin.from("orders").select("id, status, payment_status, total_cents, refunded_cents").eq("id", orderId).single();
+  if (error || !order) return { ok: false, error: `Couldn't read the order (${error?.message ?? "no data"}).`, status: 502 };
+  let changed = false;
+  let emailFailed = false;
+  if (order.status !== "cancelled") {
+    const r = await setOrderStatus({ orderId, status: "cancelled", ...(emailCustomer ? {} : { customerEmail: false as const }) }, admin);
+    if (!r.ok) return { ok: false, error: r.error, status: r.httpStatus };
+    changed = true;
+    emailFailed = !!r.emailFailed;
+  }
+  const refunded = await refundedSoFar(admin, orderId, order.refunded_cents as number | null);
+  if (order.payment_status === "paid" && (order.total_cents ?? 0) > 0 && refunded >= (order.total_cents ?? 0)) {
+    const { error: payErr } = await admin.from("orders").update({ payment_status: "refunded" }).eq("id", orderId);
+    if (payErr) console.error("[refund] payment status not set to refunded:", payErr.message, "order:", orderId);
+  }
+  return { ok: true, changed, emailFailed };
+}
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
@@ -83,12 +135,31 @@ async function sendRefundEmail(to: string, orderNumber: unknown, html: string, t
 export async function refundOrder(
   admin: Admin,
   orderId: string,
-  opts: { amountCents?: number; reason?: string; sendEmail?: boolean; customerMessage?: string; requestId?: string | null },
+  opts: {
+    amountCents?: number;
+    reason?: string;
+    sendEmail?: boolean;
+    customerMessage?: string;
+    requestId?: string | null;
+    /**
+     * The "Refund or cancel" panel's choice (lib/refund-options.ts): the server
+     * works out the amount (full, minus shipping & handling, or a custom one)
+     * and the shipping part stamped on each refund. Without it, `amountCents`
+     * (or everything left), as before.
+     */
+    choice?: RefundChoice & { kind: "full" | "minus_shipping" | "partial" };
+    /** The amount the admin confirmed: refused (nothing refunded) when it is no longer what the choice gives. */
+    expectedCents?: number;
+    /** cancel: the order is cancelled once the refund went through; keep: only the money. Without it, a full refund cancels (as before). */
+    outcome?: OrderOutcome;
+    /** The reason the customer is told. */
+    why?: RefundWhy;
+  },
   by: string,
 ): Promise<RefundResult> {
   const { data: order, error: orderErr } = await admin
     .from("orders")
-    .select("id, order_number, total_cents, stripe_session_id, stripe_payment_intent_id, payment_status, refunded_cents, restoration_tier, customer_name, customer_email, created_at")
+    .select("id, order_number, status, total_cents, stripe_session_id, stripe_payment_intent_id, payment_status, refunded_cents, restoration_tier, customer_name, customer_email, created_at, shipping_cents, inbound_method, add_signature_confirmation, insurance_declared_value_cents, insurance_type")
     .eq("id", orderId)
     .single();
 
@@ -135,7 +206,27 @@ export async function refundOrder(
   const maxRefundable = (order.total_cents as number) - alreadyRefunded;
   if (maxRefundable <= 0) return fail("Order is already fully refunded", 400);
 
-  const refundAmount = opts.amountCents ?? maxRefundable;
+  // The panel's choice: its amount and shipping part, from what was refunded before this request
+  let refundAmount = opts.amountCents ?? maxRefundable;
+  let shippingPart: number | null = null;
+  let keptCents = 0;
+  if (opts.choice) {
+    let facts;
+    try {
+      facts = await loadRefundFacts(admin, order, { exclude: new Set(history.prior.map((r) => r.id)), refundedCents: alreadyRefunded });
+    } catch (e) {
+      console.error("[refund] order charges unreadable:", e instanceof Error ? e.message : e, "order:", orderId);
+      return fail("Could not read the order's charges. Nothing was refunded. Try again.", 502);
+    }
+    const quote = quoteRefund(facts, opts.choice);
+    if (quote.problem) return fail(quote.problem, 400);
+    refundAmount = quote.amountCents;
+    shippingPart = quote.shippingPartCents;
+    keptCents = quote.keptCents;
+  }
+  if (opts.expectedCents != null && opts.expectedCents !== refundAmount) {
+    return fail(`The refund is now ${dollars(refundAmount)} (it was ${dollars(opts.expectedCents)} when you checked it): the order changed. Nothing was refunded. Reload the page and check it again.`, 409);
+  }
   if (refundAmount > maxRefundable) {
     return fail(`Cannot refund more than ${maxRefundable / 100} (remaining balance)`, 400);
   }
@@ -149,13 +240,21 @@ export async function refundOrder(
       400,
     );
   }
+  // Each Stripe refund carries its share of the shipping part (an earlier try's refunds carry theirs)
+  const steps = shippingPart == null ? plan : (() => {
+    const priorShipping = history.prior.reduce((s, r) => s + (shippingPartOf(r) ?? 0), 0);
+    const parts = splitShippingPart(plan.map((p) => p.amountCents), Math.max(0, shippingPart - priorShipping));
+    return plan.map((p, i) => ({ ...p, metadata: { shipping_cents: String(parts[i]) } }));
+  })();
 
-  const { refunds: made, error: stripeError } = plan.length
-    ? await refundAcrossPayments(plan, {
+  const { refunds: made, error: stripeError } = steps.length
+    ? await refundAcrossPayments(steps, {
       metadata: {
         order_id: orderId,
         order_number: String(order.order_number),
-        admin_reason: opts.reason ?? "",
+        admin_reason: opts.choice || opts.why ? staffReason(opts.why, opts.reason) : opts.reason ?? "",
+        ...(opts.choice ? { refund_kind: opts.choice.kind } : {}),
+        ...whyMetadata(opts.why),
       },
       requestKey: requestId,
     })
@@ -172,25 +271,46 @@ export async function refundOrder(
   const newRefundedCents = alreadyRefunded + totalThisRequest;
   const isFullRefund = newRefundedCents >= (order.total_cents as number);
 
-  // A partial refund leaves the order paid (payment_status allows only pending/paid/refunded/failed)
+  // A partial refund leaves the order paid (payment_status allows only pending/paid/refunded/failed).
+  // Without an outcome a full refund cancels, as before; with one, the outcome decides (below)
+  const legacyCancel = !opts.outcome && isFullRefund;
   const { error: updateErr } = await admin
     .from("orders")
     .update({
       refunded_cents: newRefundedCents,
-      ...(isFullRefund ? { status: "cancelled", payment_status: "refunded" } : {}),
+      ...(legacyCancel ? { status: "cancelled", payment_status: "refunded" } : {}),
     })
     .eq("id", orderId);
   if (updateErr) console.error("[refund] order update failed:", updateErr.message, "order:", orderId);
+
+  // Cancelled once the whole refund went through (a part that failed is retried first)
+  let cancelled = legacyCancel;
+  if (opts.outcome === "cancel" && !stripeError) {
+    const c = await cancelOrderAfterRefund(admin, orderId);
+    if (c.ok) cancelled = true;
+    else console.error("[refund] the order was refunded but not cancelled:", c.error, "order:", orderId);
+  }
 
   // Logged and emailed once: a retry adds only refunds its earlier try didn't log
   const fresh = await unloggedRefunds(admin, orderId, history.prior, made);
   const refundedNow = fresh.reduce((s, r) => s + r.amount, 0);
   if (fresh.length) {
+    const kindNote = opts.choice?.kind === "full" ? " (full refund)"
+      : opts.choice?.kind === "minus_shipping" ? ` (minus shipping & handling: ${usd(keptCents)} kept)`
+      : opts.choice?.kind === "partial" ? " (partial refund)" : "";
+    const note = opts.choice || opts.why ? staffReason(opts.why, opts.reason) : opts.reason ?? "";
     const { error: eventErr } = await admin.from("order_events").insert({
       order_id: orderId,
       event_type: "refund_issued",
-      description: `Refund of $${(refundedNow / 100).toFixed(2)} issued${opts.reason ? ` — ${opts.reason}` : ""}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
+      description: `Refund of $${(refundedNow / 100).toFixed(2)} issued${kindNote}${note ? ` — ${note}` : ""}${cancelled && opts.outcome === "cancel" ? ". Order cancelled" : ""}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
       is_customer_visible: false,
+      ...(opts.choice ? {
+        metadata: {
+          request_id: requestId, refund_kind: opts.choice.kind, outcome: opts.outcome ?? null, kept_cents: keptCents,
+          shipping_cents: shippingPart, reason_code: opts.why?.code ?? null, customer_reason: opts.why?.sentence ?? null,
+          stripe_refund_ids: fresh.map((r) => r.id),
+        },
+      } : {}),
     });
     if (eventErr) console.error("[refund] event insert failed:", eventErr.message, "order:", orderId);
   }
@@ -220,7 +340,7 @@ export async function refundOrder(
     };
   }
 
-  return { ok: true, refundId: refundIds.join(", "), refundIds, amountCents: totalThisRequest, newRefundedCents, isFullRefund, emailFailed };
+  return { ok: true, refundId: refundIds.join(", "), refundIds, amountCents: totalThisRequest, newRefundedCents, isFullRefund, emailFailed, freshCents: refundedNow, cancelled };
 }
 
 /**

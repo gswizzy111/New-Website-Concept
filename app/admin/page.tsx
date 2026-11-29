@@ -717,6 +717,12 @@ export default async function AdminPage({
   const updateOrderMap = new Map(updateOrders.map((o) => [String(o.order_number), o]));
   const updateKitMap = new Map(updateKits.map((o) => [`K${o.order_number}`, o]));
 
+  // Open orders still owing pre-grades, oldest first (Pre-Grades tab and its badge)
+  const pregradeOrders = openOrders.filter((o) => {
+    const c = pregradesByOrder.get(o.id);
+    return !!c && c.done < c.owed;
+  });
+
   // What was refunded on each order the open tab lists (the refund ledger,
   // lib/order-refund-totals.ts), for its refund badge; read while the
   // Shipped Out tab's tracking loads
@@ -727,7 +733,7 @@ export default async function AdminPage({
       : activeTab === "shipped" ? shippedRaw
       : activeTab === "insured" ? insuredOrders
       : activeTab === "videos" ? videoOrders
-      : activeTab === "pregrades" ? openOrders.filter((o) => { const c = pregradesByOrder.get(o.id); return !!c && c.done < c.owed; })
+      : activeTab === "pregrades" ? pregradeOrders
       : activeTab === "updates" ? updateOrders
       : []
   );
@@ -779,12 +785,6 @@ export default async function AdminPage({
   }
   const filteredShippedOrders = filterByPeriod(shippedOrders, activePeriod);
   const refundedByOrder = await refundedLoad;
-
-  // Open orders still owing pre-grades, oldest first (Pre-Grades tab and its badge)
-  const pregradeOrders = openOrders.filter((o) => {
-    const c = pregradesByOrder.get(o.id);
-    return !!c && c.done < c.owed;
-  });
 
   // All Orders: each listed order's card names and photos (from the embedded cards)
   const pastOrders = past.rows;
@@ -1855,7 +1855,7 @@ export default async function AdminPage({
                   const isKit = /^K\d+$/.test(ref);
                   const order = isKit ? updateKitMap.get(ref) : updateOrderMap.get(ref);
                   // A restoration order's refund badge; a cancelled one's says "Cancelled" in place of the status
-                  const restorationOrder = !isKit && order && "payment_status" in order ? order : null;
+                  const restorationOrder = isKit ? null : updateOrderMap.get(ref) ?? null;
                   const statusLabel = order && !(restorationOrder && refundBadgeShowsStatus(order.status))
                     ? isKit ? order.status : ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status
                     : null;

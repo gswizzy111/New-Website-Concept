@@ -154,15 +154,16 @@ export function planRefund(payments: OrderPayment[], amountCents: number): { pay
  * idempotency key, so two sends of the same request make one refund.
  */
 export async function refundAcrossPayments(
-  plan: { paymentIntentId: string; amountCents: number }[],
+  plan: { paymentIntentId: string; amountCents: number; metadata?: Record<string, string> }[],
   { metadata, requestKey }: { metadata: Record<string, string>; requestKey?: string | null },
 ): Promise<{ refunds: Stripe.Refund[]; error: string | null }> {
   const refunds: Stripe.Refund[] = [];
   const meta = requestKey ? { ...metadata, request_id: requestKey } : metadata;
   for (const step of plan) {
     try {
+      // A step's own metadata (its shipping part, lib/refunds.ts) goes with the request's
       const refund = await stripe.refunds.create(
-        { payment_intent: step.paymentIntentId, amount: step.amountCents, reason: "requested_by_customer", metadata: meta },
+        { payment_intent: step.paymentIntentId, amount: step.amountCents, reason: "requested_by_customer", metadata: step.metadata ? { ...meta, ...step.metadata } : meta },
         requestKey ? { idempotencyKey: `admin-refund:${requestKey}:${step.paymentIntentId}:${step.amountCents}` } : undefined,
       );
       refunds.push(refund);
