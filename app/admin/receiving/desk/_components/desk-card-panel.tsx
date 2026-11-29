@@ -7,6 +7,8 @@ import { PhotoGrid } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import type { DeskPanelCard } from "../_lib/view";
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
+import { DNG_NOTE } from "@/lib/intake/no-work";
+import { DngBadge } from "@/components/intake/dng-badge";
 
 /**
  * One card on the desk: its photos (tap for full screen), what it is, whose
@@ -67,11 +69,12 @@ function Note({ title, tone, children }: { title: string; tone: "amber" | "gray"
 export function DeskCardPanel({ card, now, selected, busy, confirmingDone, eager, onToggle, onPut, onDone, onConfirmDone, onCancelDone, onTakeOut }: Props) {
   const since = sinceText(card.onDeskSince, now);
   const headingId = `desk-card-${card.id}`;
-  const canWork = !card.refunded;
+  // Refunded or DO NOT WORK / DNG: not worked on (no holder, no Done; Take out puts it back in its bag)
+  const canWork = !card.refunded && !card.dng;
   return (
     <li
       aria-labelledby={headingId}
-      className={`flex min-w-0 flex-col rounded-2xl border p-3 sm:p-4 transition-shadow ${selected ? "border-primary ring-2 ring-primary/40" : "border-border"} ${card.refunded ? "bg-gray-50" : "bg-white"}`}
+      className={`flex min-w-0 flex-col rounded-2xl border p-3 sm:p-4 transition-shadow ${selected ? "border-primary ring-2 ring-primary/40" : "border-border"} ${card.refunded ? "bg-gray-50" : card.dng ? "border-2 border-red-700 bg-red-50" : "bg-white"}`}
     >
       {/* Name first: what the card is */}
       <div className="flex items-start gap-2">
@@ -89,7 +92,13 @@ export function DeskCardPanel({ card, now, selected, busy, confirmingDone, eager
             <AdminLink href={card.cardUrl} className={`inline-flex items-center rounded font-mono text-sm font-black text-foreground hover:text-primary hover:underline ${focusRing}`}>
               {card.code ?? "No Card ID"}
             </AdminLink>
-            {card.tier ? <TierBadge tier={card.tier} name={card.tierName} /> : <span className="text-xs font-bold text-muted-foreground">{card.tierName}</span>}
+            {card.dng ? (
+              <DngBadge size="lg" />
+            ) : card.tier ? (
+              <TierBadge tier={card.tier} name={card.tierName} />
+            ) : (
+              <span className="text-xs font-bold text-muted-foreground">{card.tierName}</span>
+            )}
             {card.refunded && <span className="rounded-full bg-gray-900 px-2 py-0.5 text-xs font-bold text-white">Refunded</span>}
             {card.step.done && (
               <span className="inline-flex items-center gap-0.5 rounded-full bg-green-100 px-2 py-0.5 text-xs font-bold text-green-800">
@@ -179,6 +188,8 @@ export function DeskCardPanel({ card, now, selected, busy, confirmingDone, eager
 
       {/* Refunded: not worked on, but it goes back to the customer in its bag (Take out puts it back in the bag) */}
       {card.refunded && <p className="mt-3 text-xs font-semibold text-muted-foreground">{REFUNDED_CARD_NOTE} Tap Take out, then put it in its bag.</p>}
+      {/* DO NOT WORK / DNG: the same, in red and its own words */}
+      {card.dng && <p data-dng-note className="mt-3 text-sm font-bold text-red-800">{DNG_NOTE} Tap Take out, then put it in its bag.</p>}
 
       {/* What to do with it next */}
       <div className="mt-auto pt-4">

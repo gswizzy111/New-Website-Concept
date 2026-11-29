@@ -11,6 +11,9 @@ import { uploadPhotos } from "../[id]/upload-photos";
 import type { DropoffPrefill } from "@/lib/show-dropoff-prefill";
 import { ShowDropoffStarter } from "./show-dropoff-starter";
 import { SMS_MANUAL_CONSENT_TEXT } from "@/lib/sms/consent-text";
+import { DNG_TIER, DNG_TIER_NAME, isDngTier } from "@/lib/intake/codes";
+import { DNG_OPTION_CLASSES, dngSelectClasses } from "@/lib/staff-tiers";
+import { manualFormCardCents } from "@/lib/manual-order-pricing";
 
 /** Today's date in New York (the business's day), as YYYY-MM-DD for the date picker. */
 function newYorkToday(): string {
@@ -20,9 +23,11 @@ function newYorkToday(): string {
 /**
  * A card's service: a restoration tier, "custom" (the custom price), "prep"
  * (PSA Prep at the custom price, saved as tier 'prep': its own Prep bag and
- * label, never the order's restoration tier) or "" (the order's).
+ * label, never the order's restoration tier), "dng" (DO NOT WORK / DNG: a
+ * card that isn't worked on, $0, its own bag; set card by card, never the
+ * order's tier) or "" (the order's).
  */
-type TierOrCustom = RestorationTierId | "custom" | "prep" | "";
+type TierOrCustom = RestorationTierId | "custom" | "prep" | typeof DNG_TIER | "";
 type CardRow = {
   id: string;
   name: string;
@@ -40,8 +45,12 @@ function emptyCard(defaultTier: TierOrCustom): CardRow {
   return { id: crypto.randomUUID(), name: "", tier: defaultTier };
 }
 
-/** A tier's per-card price as the admin set it, priced as /api/admin/orders prices it (no declared value, so Diamond is $0). Custom and PSA Prep: the custom price. */
+/**
+ * A tier's per-card price as the admin set it, priced as /api/admin/orders prices it (no declared value, so Diamond is $0).
+ * DO NOT WORK / DNG: $0. Custom and PSA Prep: null (the custom price).
+ */
 function tierPrice(tiers: RestorationTier[], tier: TierOrCustom): number | null {
+  if (isDngTier(tier)) return 0;
   if (!tier || tier === "custom" || tier === "prep") return null;
   const t = tiers.find((x) => x.id === tier);
   return t ? getCardPriceCents(t) : null;
@@ -87,6 +96,10 @@ const TIER_NAME_MAP: Record<string, TierOrCustom> = {
   "fast pass": "fast_pass",
   fast_pass: "fast_pass",
   fastpass: "fast_pass",
+  dng: DNG_TIER,
+  "do not work": DNG_TIER,
+  "do not work/dng": DNG_TIER,
+  "do not work / dng": DNG_TIER,
 };
 
 function mapTierString(raw: string): TierOrCustom {
@@ -344,13 +357,13 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
   const filledCards = cards.filter((c) => c.name.trim());
   const customPriceCents = Math.round((parseFloat(customPricePerCard.replace(/[^0-9.]/g, "")) || 0) * 100);
 
+  // A tier's price, DO NOT WORK / DNG $0, else the custom price (lib/manual-order-pricing.ts)
   function cardPriceCents(card: CardRow): number {
-    const tp = tierPrice(tiers, card.tier);
-    if (tp !== null) return tp;
-    return customPriceCents;
+    return manualFormCardCents(tiers, card.tier, customPriceCents);
   }
 
   const totalCents = filledCards.reduce((sum, c) => sum + cardPriceCents(c), 0);
+  const dngCount = filledCards.filter((c) => isDngTier(c.tier)).length;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -750,7 +763,8 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
               </div>
               <div className="flex items-center gap-2 pl-8">
                 <select
-                  className="flex-1 h-8 border border-border rounded-lg px-2 text-xs focus:outline-none focus:border-primary transition-colors bg-white cursor-pointer"
+                  aria-label={`Card ${i + 1} tier`}
+                  className={`flex-1 h-8 border rounded-lg px-2 text-xs focus:outline-none focus:border-primary transition-colors cursor-pointer ${dngSelectClasses(card.tier) || "border-border bg-white"}`}
                   value={card.tier}
                   onChange={(e) => updateCardTier(card.id, e.target.value as TierOrCustom)}
                 >
@@ -762,8 +776,12 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                   ))}
                   <option value="prep">PSA Prep</option>
                   <option value="custom">Custom</option>
+                  {/* Staff only, last: a card that isn't worked on ($0, its own bag) */}
+                  <option value={DNG_TIER} className={DNG_OPTION_CLASSES}>{DNG_TIER_NAME} — {fmt(0)}</option>
                 </select>
-                {price > 0 && (
+                {isDngTier(card.tier) ? (
+                  <span className="text-xs font-black text-red-700 shrink-0">{fmt(0)}</span>
+                ) : price > 0 && (
                   <span className="text-xs font-semibold text-primary shrink-0">{fmt(price)}</span>
                 )}
               </div>
@@ -784,7 +802,10 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
             <span className="text-sm text-muted-foreground">
               {filledCards.length} card{filledCards.length !== 1 ? "s" : ""}
               {allSameTier && filledCards[0].tier && filledCards[0].tier !== "custom" && (
-                <span className="ml-1 text-xs">({filledCards[0].tier === "prep" ? "PSA Prep" : tiers.find((t) => t.id === filledCards[0].tier)?.name})</span>
+                <span className="ml-1 text-xs">({filledCards[0].tier === "prep" ? "PSA Prep" : isDngTier(filledCards[0].tier) ? DNG_TIER_NAME : tiers.find((t) => t.id === filledCards[0].tier)?.name})</span>
+              )}
+              {dngCount > 0 && !allSameTier && (
+                <span className="ml-1 text-xs font-bold text-red-700">({dngCount} {DNG_TIER_NAME}, {fmt(0)})</span>
               )}
             </span>
             <span className="text-xl font-black text-foreground">{totalCents > 0 ? fmt(totalCents) : "—"}</span>

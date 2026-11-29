@@ -333,8 +333,12 @@ export function qrSide(data: string, minIn: number): { size: number; module: num
 
 // ── Label blocks ─────────────────────────────────────────────────────────────
 
-/** What the banner's due block says: the weekday, the date, and the year when it isn't the bag's year. */
-export function dueParts(bag: Pick<LabelBag, "dueDate" | "dueStatus" | "receivedOn">): { weekday: string; date: string; year: string } {
+/**
+ * What the banner's due block says: the weekday, the date, and the year when
+ * it isn't the bag's year. A DO NOT WORK / DNG bag: "NO WORK" (it has no due date).
+ */
+export function dueParts(bag: Pick<LabelBag, "dueDate" | "dueStatus" | "receivedOn"> & { dng?: boolean }): { weekday: string; date: string; year: string } {
+  if (bag.dng) return { weekday: "", date: "NO WORK", year: "" };
   const p = parseDay(bag.dueDate);
   if (!p) return { weekday: "", date: bag.dueStatus === "missing_received_date" ? "SET DATE" : "—", year: "" };
   // "This year": the year the bag's cards arrived (else the printing year), so a reprint never changes it

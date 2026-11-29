@@ -69,6 +69,11 @@ export type LabelBag = {
    * REFUNDED by the tier. False or absent: an ordinary bag.
    */
   refunded?: boolean;
+  /**
+   * A DO NOT WORK / DNG bag (tier 'dng', lib/intake/no-work.ts): its tier
+   * prints "DO NOT WORK / DNG" and its due block "NO WORK" (no due date ever).
+   */
+  dng?: boolean;
 };
 
 /** The label stock loaded in the printer, and the printed content width. */

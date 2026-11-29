@@ -15,6 +15,8 @@ import type { IntakeCard, TierBagDueChange } from "@/lib/intake/types";
 import { StageTrack } from "@/components/intake/stage-track";
 import { DueDateEditor, MarkSeenButton, StepPicker } from "@/components/intake/tracking-actions";
 import { BagLabelPanel } from "@/components/intake/bag-label-panel";
+import { DngBadge } from "@/components/intake/dng-badge";
+import { DNG_NOTE } from "@/lib/intake/no-work";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Bag | Receiving", robots: { index: false } };
@@ -76,7 +78,7 @@ function CardRow({ card, orderId }: { card: IntakeCard; orderId: string }) {
           </div>
         </div>
       </AdminLink>
-      {!st.completed && !card.refunded && !card.awaitingArrival && (
+      {!st.completed && !card.refunded && !card.dng && !card.awaitingArrival && (
         <div className="sm:w-48 sm:shrink-0 sm:has-[details[open]]:w-full">
           <StepPicker
             orderId={orderId}
@@ -144,9 +146,14 @@ export default async function ReceivingBagPage({ params }: { params: Promise<{ b
 
   const { bag, order, cards, dueChanges } = result;
   const byId = new Map(cards.map((c) => [c.id, c]));
-  const live = cards.filter((c) => !c.refunded);
+  // Cards worked on; refunded and DO NOT WORK / DNG cards are listed apart (no step, no Done)
+  const live = cards.filter((c) => !c.refunded && !c.dng);
   const refunded = cards.filter((c) => c.refunded);
-  const pct = bag.cardCount ? Math.round((bag.completedCount / bag.cardCount) * 100) : 0;
+  const dngCards = cards.filter((c) => !c.refunded && c.dng);
+  // A DO NOT WORK bag (tier 'dng', letter X): nothing in it is worked on
+  const dngBag = !!bag.dng;
+  const workCount = dngBag ? 0 : bag.cardCount;
+  const pct = workCount ? Math.round((bag.completedCount / workCount) * 100) : 0;
   const overdue = (daysUntil(bag.dueDate) ?? 0) < 0 && !bag.complete;
   const isNewCompletion = !!bag.completedAt && !bag.completionSeenAt;
   // The bag's picker sets every card that arrived and isn't done yet
@@ -168,6 +175,7 @@ export default async function ReceivingBagPage({ params }: { params: Promise<{ b
         <header className="mt-1 mb-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-[#13224a] text-white">{bag.tierName} bag</span>
+            {dngBag && <DngBadge size="lg" />}
             {bag.complete && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-green-600 text-white">Completed</span>}
           </div>
           <h1 className="font-mono font-black text-3xl text-foreground mt-1">{bag.code}</h1>
@@ -190,13 +198,18 @@ export default async function ReceivingBagPage({ params }: { params: Promise<{ b
           <div className="flex flex-col gap-4 lg:order-1 order-2">
             {/* Cards grouped by the step they're at */}
             <section className={panel} aria-labelledby="cards-by-step">
+              {dngBag && (
+                <p data-dng-note role="status" className="mb-3 rounded-xl border-2 border-red-700 bg-red-50 p-3 text-base font-bold text-red-800">{DNG_NOTE}</p>
+              )}
               <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
                 <h2 id="cards-by-step" className="font-heading font-black text-lg text-foreground">Cards by step</h2>
-                <span className="text-sm font-bold tabular-nums text-foreground">{bag.completedCount} of {bag.cardCount} cards done</span>
+                {!dngBag && <span className="text-sm font-bold tabular-nums text-foreground">{bag.completedCount} of {bag.cardCount} cards done</span>}
               </div>
-              <div className="h-2 rounded-full bg-muted overflow-hidden mb-4" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Cards done">
-                <div className="h-full bg-green-600 rounded-full" style={{ width: `${pct}%` }} />
-              </div>
+              {!dngBag && (
+                <div className="h-2 rounded-full bg-muted overflow-hidden mb-4" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Cards done">
+                  <div className="h-full bg-green-600 rounded-full" style={{ width: `${pct}%` }} />
+                </div>
+              )}
 
               {unfinished > 0 && (
                 <div className="mb-4">
@@ -219,7 +232,7 @@ export default async function ReceivingBagPage({ params }: { params: Promise<{ b
                 </div>
               )}
 
-              {live.length === 0 && <p className="text-sm text-muted-foreground">No cards in this bag.</p>}
+              {live.length === 0 && dngCards.length === 0 && <p className="text-sm text-muted-foreground">No cards in this bag.</p>}
 
               <div className="flex flex-col gap-4">
                 {bag.stageGroups.map((g) => {
@@ -252,6 +265,27 @@ export default async function ReceivingBagPage({ params }: { params: Promise<{ b
                   );
                 })}
               </div>
+
+              {/* DO NOT WORK / DNG (owner, Nov 29 2026): kept and tracked in their bag, never worked on */}
+              {dngCards.length > 0 && (
+                <div data-dng-cards className={live.length > 0 ? "mt-4" : undefined}>
+                  <h3 className="flex flex-wrap items-center gap-2 text-xs font-bold uppercase tracking-wide text-red-800 mb-1">
+                    <DngBadge size="xs" /> Not worked on, goes back as is ({dngCards.length})
+                  </h3>
+                  {!dngBag && <p className="text-xs font-semibold text-red-800">{DNG_NOTE}</p>}
+                  <ul className="divide-y divide-border">
+                    {dngCards.map((c) => (
+                      <li key={c.id} className="py-2 flex items-center gap-3">
+                        <Thumb card={c} />
+                        <AdminLink href={`/admin/receiving/card/${c.id}`} className="min-w-0 flex-1 text-sm text-foreground hover:underline truncate">
+                          <span className="font-mono">{c.code ?? "—"}</span> · {c.name}
+                        </AdminLink>
+                        <DngBadge size="xs" />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {refunded.length > 0 && (
                 <div className="mt-4">

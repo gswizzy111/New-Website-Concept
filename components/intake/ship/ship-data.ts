@@ -60,6 +60,7 @@ export async function loadShipCheck(
       bagCode: card.bagCode,
       done: card.completed,
       refunded: card.refunded,
+      dng: card.dng,
       received,
       stageLabel: card.stage.currentLabel,
       atFinalDry: !card.completed && card.stage.current === "Final Dry",
@@ -69,7 +70,7 @@ export async function loadShipCheck(
       // Done and back in its bag (isBackInBag): a place no longer listed counts as out of the bag, as the Ready to ship bin reads it
       // (a refunded card that is here still goes back in its bag: out of it, it holds the package)
       status: shipCheckStatus({
-        refunded: card.refunded, done: card.completed, awaiting: card.awaitingArrival, received,
+        refunded: card.refunded, dng: card.dng, done: card.completed, awaiting: card.awaitingArrival, received,
         place: trackPlaces && at?.locationId ? (p ? { code: p.code, kind: p.kind } : { code: "", kind: "other" }) : null,
       }),
     };
@@ -86,7 +87,7 @@ export async function loadShipCheck(
   const loose = cards.filter((c) => !c.bagId || !bags.some((b) => b.id === c.bagId)).map(rowOf);
   if (loose.length) groups.push({ bag: null, rows: loose });
   // Refunded cards last within each group, otherwise by card number (as loaded)
-  for (const g of groups) g.rows.sort((a, b) => Number(a.refunded) - Number(b.refunded));
+  for (const g of groups) g.rows.sort((a, b) => Number(a.refunded || !!a.dng) - Number(b.refunded || !!b.dng));
 
   const statuses = groups.flatMap((g) => g.rows.map((r) => r.status));
   return {

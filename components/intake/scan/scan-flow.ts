@@ -14,6 +14,7 @@ import {
   cardLabel, didntMoveText, doneAlreadyTitle, doneRefusal, expiredSub, holderFullTitle, inItNowText, movedTitle, notReceivedRefusal,
   pendingDoneTitle, pendingMoveTitle, pickedTitle, refundedRefusal, savingTitle, scanAgainText, spotTakenSub, spotTakenTitle,
   STEP_NOT_NOW_TEXT, NOT_RECEIVED_GROUP, bagGroupTitle, stepLine, stepSetTitle, switchedOffText, takenOutText,
+  DNG_STEP_TEXT, DNG_TEXT, dngRefusal,
 } from "./flow-text";
 
 /**
@@ -202,9 +203,9 @@ export function pickedCard(state: FlowState): TrackCardSummary | null {
   return state.screen.kind === "card" ? state.screen.card : null;
 }
 
-/** Whether a card can go in a spot: not refunded, arrived. */
-export function canMove(card: Pick<TrackCardSummary, "refunded" | "received" | "awaiting">): boolean {
-  return !card.refunded && card.received && !card.awaiting;
+/** Whether a card can go in a spot: not refunded, not DO NOT WORK / DNG, arrived. */
+export function canMove(card: Pick<TrackCardSummary, "refunded" | "dng" | "received" | "awaiting">): boolean {
+  return !card.refunded && !card.dng && card.received && !card.awaiting;
 }
 
 /** In its bag: no place, or a place that holds bags (a shelf, the Open bags box, the Ready to ship bin). */
@@ -212,8 +213,8 @@ export function inItsBag(card: Pick<TrackCardSummary, "location">): boolean {
   return isBackInBag(card.location);
 }
 
-/** A card to work on: not done, not refunded, arrived (wherever it is). */
-export function toDo(card: Pick<TrackCardSummary, "refunded" | "received" | "awaiting" | "done">): boolean {
+/** A card to work on: not done, not refunded, not DO NOT WORK / DNG, arrived (wherever it is). */
+export function toDo(card: Pick<TrackCardSummary, "refunded" | "dng" | "received" | "awaiting" | "done">): boolean {
   return canMove(card) && !card.done;
 }
 
@@ -237,10 +238,11 @@ export function cardActions(card: TrackCardSummary): { done: boolean; takeout: b
 /**
  * A bag's or order's cards as the page lists them: every card, wherever it is
  * (in the bag, in a holder, on a desk, done, refunded, not arrived), in the
- * order given; `total` and `done` count the cards not refunded.
+ * order given; `total` and `done` count the cards worked on (not refunded,
+ * not DO NOT WORK / DNG).
  */
 export function bagCardList(source: "bag" | "order", code: string, customer: string | null, cards: readonly TrackCardSummary[]): CardList {
-  const live = cards.filter((c) => !c.refunded);
+  const live = cards.filter((c) => !c.refunded && !c.dng);
   return { source, code, title: code, customer, cards: [...cards], total: live.length, done: live.filter((c) => c.done).length };
 }
 
@@ -360,6 +362,7 @@ function pickedScreen(card: TrackCardSummary, from: CardList | null, off: boolea
 /** The card can't go in a spot: why, as the server would say it. */
 function moveRefusal(card: TrackCardSummary): string | null {
   if (card.refunded) return refundedRefusal(card);
+  if (card.dng) return dngRefusal(card);
   if (!canMove(card)) return notReceivedRefusal(card);
   return null;
 }
@@ -692,6 +695,7 @@ export function hideMessage(state: FlowState): FlowState {
 export function tapStep(state: FlowState, target: string, busy: boolean): { ok: true; save: Save } | { ok: false; text: string } {
   if (busy || state.saving) return { ok: false, text: SAVE_BUSY_TEXT };
   const card = pickedCard(state);
+  if (card?.dng && !card.refunded) return { ok: false, text: DNG_STEP_TEXT };
   if (!card || !cardActions(card).step) return { ok: false, text: STEP_NOT_NOW_TEXT };
   if (card.stage === target) return { ok: false, text: pickerNothingToMove(target) };
   return { ok: true, save: { kind: "step", card, target } };
@@ -737,7 +741,7 @@ export function panelOf(state: FlowState, listening = true): Panel {
   const card = pickedCard(state);
   if (card) {
     const off = state.screen.kind === "card" && !!state.screen.off;
-    const sub = card.refunded ? REFUNDED_TEXT : !canMove(card) ? NOT_RECEIVED_TEXT : off ? SWITCHED_OFF_TEXT : PICKED_SUB;
+    const sub = card.refunded ? REFUNDED_TEXT : card.dng ? DNG_TEXT : !canMove(card) ? NOT_RECEIVED_TEXT : off ? SWITCHED_OFF_TEXT : PICKED_SUB;
     return { kind: "picked", title: pickedTitle(card), sub, card };
   }
   return { kind: "ready", title: listening ? READY_TITLE : STARTING_TITLE, sub: READY_SUB };

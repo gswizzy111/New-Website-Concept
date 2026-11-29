@@ -9,6 +9,8 @@ import { productImage, thumbnail } from "@/lib/thumbnail";
 import { isCatalogImageUrl } from "@/lib/card-catalog";
 import { STAGES } from "@/lib/restoration-stages";
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
+import { DNG_LABEL, DNG_NOTE } from "@/lib/intake/no-work";
+import { DngBadge } from "@/components/intake/dng-badge";
 import { loadCard } from "@/lib/intake/data";
 import { isMissingIntakeSchema } from "@/lib/intake/completed";
 import { dayText, dueHint, daysUntil, nyDateTime } from "@/lib/intake/tracking-format";
@@ -160,9 +162,12 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
   const { card, order, bag } = result;
   const st = card.stage;
   // Any step, in any order; a done card is reopened from the order page (new round or the Done toggle)
-  const canMove = !card.refunded && !card.awaitingArrival && !st.completed;
+  // DO NOT WORK / DNG (lib/intake/no-work.ts): not worked on, as a refunded card (refunded wins when both)
+  const dng = !card.refunded && !!card.dng;
+  const noWork = card.refunded || dng;
+  const canMove = !noWork && !card.awaitingArrival && !st.completed;
   const due = bag?.dueDate ?? null;
-  const overdue = (daysUntil(due) ?? 0) < 0 && !st.completed && !card.refunded;
+  const overdue = (daysUntil(due) ?? 0) < 0 && !st.completed && !noWork;
 
   return (
     <div className="min-h-screen bg-secondary/30">
@@ -180,7 +185,7 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
         <header className="mt-1 mb-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono font-black text-xl text-foreground">{card.code ?? "No Card ID yet"}</span>
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">{card.tierName}</span>
+            {dng ? <DngBadge size="lg" /> : <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">{card.tierName}</span>}
             {card.refunded && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-gray-200 text-gray-700">Refunded</span>}
             {card.flags.missingImage && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Missing image</span>}
           </div>
@@ -213,13 +218,15 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
             {/* Where it is now, and every step to pick from */}
             <section className={panel} aria-labelledby="current-step">
               <p id="current-step" className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Current step</p>
-              {/* Refunded: no step (it isn't worked on), as a done card has none */}
-              <p className={`font-heading font-black text-3xl mt-0.5 ${card.refunded ? "text-muted-foreground" : st.completed ? "text-green-700" : "text-foreground"}`}>
-                {card.refunded ? "Refunded" : st.completed ? "Done ✓" : st.current ? `${st.currentIndex + 1}. ${st.currentLabel}` : "Not started"}
+              {/* Refunded or DO NOT WORK: no step (it isn't worked on), as a done card has none */}
+              <p data-current-step className={`font-heading font-black text-3xl mt-0.5 ${card.refunded ? "text-muted-foreground" : dng ? "text-red-700" : st.completed ? "text-green-700" : "text-foreground"}`}>
+                {card.refunded ? "Refunded" : dng ? DNG_LABEL : st.completed ? "Done ✓" : st.current ? `${st.currentIndex + 1}. ${st.currentLabel}` : "Not started"}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {card.refunded
                   ? "Not worked on: it goes back to the customer in its bag"
+                  : dng
+                  ? "Not worked on: it goes back to the customer as is"
                   : st.completed
                   ? `Finished ${nyDateTime(card.completedAt)}`
                   : st.current
@@ -236,8 +243,9 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
                   </Notice>
                 )}
                 {card.refunded && <Notice tone="amber">{REFUNDED_CARD_NOTE}</Notice>}
-                {/* A refunded card offers no step at all */}
-                {!card.refunded && (
+                {dng && <div data-dng-note role="status" className="rounded-xl border-2 border-red-700 bg-red-50 p-4 text-base font-bold text-red-800">{DNG_NOTE}</div>}
+                {/* A refunded or DO NOT WORK card offers no step at all */}
+                {!noWork && (
                   <div>
                     <p className="text-xs font-semibold text-muted-foreground mb-1.5">
                       {canMove ? "Tap any step to move the card there, in any order." : "The 8 steps"}
@@ -251,7 +259,7 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
                     />
                   </div>
                 )}
-                {st.completed && !card.refunded && (
+                {st.completed && !noWork && (
                   <p className="text-sm text-muted-foreground">
                     To rework it, start the next round from the{" "}
                     <AdminLink href={`/admin/orders/${order.id}`} className="font-semibold text-primary hover:underline">order page</AdminLink>.
@@ -279,7 +287,7 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
                 </div>
                 <div>
                   <dt className="text-xs font-semibold text-muted-foreground">Tier</dt>
-                  <dd className="font-semibold text-foreground">{card.tierName}</dd>
+                  <dd className={`font-semibold ${dng ? "text-red-700" : "text-foreground"}`}>{card.tierName}</dd>
                 </div>
                 <div>
                   <dt className="text-xs font-semibold text-muted-foreground">Received</dt>
@@ -302,7 +310,7 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
                   <dt className="text-xs font-semibold text-muted-foreground">Due date</dt>
                   <dd>
                     <span className={`text-lg font-black ${overdue ? "text-red-700" : "text-foreground"}`}>{dayText(due)}</span>
-                    {due && !st.completed && <span className={`ml-2 text-xs font-bold ${overdue ? "text-red-700" : "text-muted-foreground"}`}>{dueHint(due)}</span>}
+                    {due && !st.completed && !noWork && <span className={`ml-2 text-xs font-bold ${overdue ? "text-red-700" : "text-muted-foreground"}`}>{dueHint(due)}</span>}
                     {bag?.dueStatus === "needs_review" && <span className="block text-xs font-semibold text-amber-700">Due date needs review</span>}
                     {bag?.dueStatus === "missing_received_date" && <span className="block text-xs font-semibold text-amber-700">Missing receiving date</span>}
                   </dd>

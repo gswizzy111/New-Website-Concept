@@ -1,6 +1,7 @@
 import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import type { CardStageState } from "@/lib/intake/types";
 import { REFUNDED_LABEL } from "@/lib/intake/stage-plan";
+import { DNG_BADGE_CLASSES, DNG_LABEL, DNG_NOTE } from "@/lib/intake/no-work";
 
 type TrackState = Pick<CardStageState, "currentIndex" | "completed" | "round" | "currentLabel" | "doneStages">;
 
@@ -10,17 +11,20 @@ type TrackState = Pick<CardStageState, "currentIndex" | "completed" | "round" | 
  * (cardStageState() in lib/intake/stage-plan.ts). Steps are taken in any
  * order, so "done" is a step reached this round (doneStages), not every step
  * before the current one. "list" is the full track; "bar" is 8 small
- * segments for a row in a list.
+ * segments for a row in a list. A DO NOT WORK / DNG card (cardStageState's
+ * "DO NOT WORK") has no track: the bar is greyed and labelled DO NOT WORK,
+ * the list is the DO NOT WORK note instead of the 8 steps.
  */
 export function StageTrack({ state, variant = "list" }: { state: TrackState; variant?: "list" | "bar" }) {
+  const dng = state.currentLabel === DNG_LABEL;
   // currentIndex: -1 not started, 0-7 the current step, 8 (STAGES.length) done
   const status = (i: number) =>
-    i === state.currentIndex ? "current" : state.completed || state.doneStages.includes(STAGES[i]) ? "done" : "remaining";
+    dng ? "remaining" : i === state.currentIndex ? "current" : state.completed || state.doneStages.includes(STAGES[i]) ? "done" : "remaining";
 
   if (variant === "bar") {
-    // A refunded card is at no step (cardStageState's "Refunded")
-    const where = state.currentLabel === REFUNDED_LABEL
-      ? REFUNDED_LABEL
+    // A refunded or DO NOT WORK card is at no step (cardStageState's "Refunded" / "DO NOT WORK")
+    const where = state.currentLabel === REFUNDED_LABEL || dng
+      ? state.currentLabel
       : state.completed
       ? "Done"
       : state.currentIndex < 0
@@ -37,6 +41,15 @@ export function StageTrack({ state, variant = "list" }: { state: TrackState; var
             />
           );
         })}
+      </div>
+    );
+  }
+
+  if (dng) {
+    return (
+      <div data-dng-track className="flex flex-col items-start gap-1.5">
+        <span className={`inline-block rounded-full border px-3 py-1 text-sm font-black ${DNG_BADGE_CLASSES}`}>{DNG_LABEL}</span>
+        <p className="text-sm font-semibold text-red-800">{DNG_NOTE}</p>
       </div>
     );
   }

@@ -74,6 +74,8 @@ type BagRow = { id: string; order_id: string; bag_code: string; tier: string; ba
 type CardRow = {
   id: string; order_id: string; bag_id: string | null; card_name: string | null; card_set: string | null; card_year: string | null;
   card_seq: number | null; estimated_value_cents: number | null; completed: boolean | null; status: string | null; awaiting_arrival: boolean | null;
+  /** 'dng': DO NOT WORK / DNG (its bag never ships on its own: liveBags leaves it out). */
+  tier: string | null;
 };
 type ShipmentRow = {
   id: string; bag_id: string; order_id: string; status: string; tracking_number: string | null; label_url: string | null;
@@ -138,7 +140,7 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
     [cards, shipments] = await Promise.all([
       inChunks(bagOrderIds, (part) => fetchAll<CardRow>((from, to) =>
         admin.from("cards")
-          .select("id, order_id, bag_id, card_name, card_set, card_year, card_seq, estimated_value_cents, completed, status, awaiting_arrival")
+          .select("id, order_id, bag_id, card_name, card_set, card_year, card_seq, estimated_value_cents, completed, status, awaiting_arrival, tier")
           .in("order_id", part).order("id").range(from, to))),
       inChunks(bagOrderIds, (part) => fetchAll<ShipmentRow>((from, to) =>
         admin.from("bag_shipments").select("id, bag_id, order_id, status, tracking_number, label_url, order_label, claimed_at, purchased_at")

@@ -1,4 +1,5 @@
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
+import { DNG_LABEL, DNG_NOTE, DNG_NO_STEP_TEXT, dngPlaceText } from "@/lib/intake/no-work";
 import { isDay, nyToday } from "@/lib/intake/business-days";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import { doneCardPlaceText, nextStepAfter } from "@/lib/intake/stage-plan";
@@ -43,6 +44,14 @@ export const PICKED_SUB = "Scan an empty spot twice to move it there. Scan DONE 
  * 2026), so a refunded card in a holder is taken out, back into its bag.
  */
 export const REFUNDED_TEXT = REFUNDED_CARD_NOTE;
+/**
+ * Under "Picked: …" for a DO NOT WORK / DNG card (and the card view's note;
+ * owner, Nov 29 2026: "letting the restorer know they arent being worked
+ * on"): DNG_NOTE (lib/intake/no-work.ts).
+ */
+export const DNG_TEXT = DNG_NOTE;
+/** The DO NOT WORK / DNG card's pill on the Scan page's card view and rows. */
+export const DNG_PILL = DNG_LABEL;
 /** Under "Picked: …" for a card that hasn't arrived. */
 export const NOT_RECEIVED_TEXT = "It hasn't been received yet. Receive it first.";
 
@@ -93,6 +102,8 @@ export function stepSetTitle(card: Card, stageLabel: string): string {
 }
 /** A step tapped for a card that gets none (done, refunded, not arrived). */
 export const STEP_NOT_NOW_TEXT = "This card isn't at a step: it's done, refunded or not received yet.";
+/** A step tapped for a DO NOT WORK / DNG card: it gets none (the server's own 409 words). */
+export const DNG_STEP_TEXT = DNG_NO_STEP_TEXT;
 /** The picked card's step line: its button, and the group of the 8 steps it opens. */
 export const CHANGE_STEP_LABEL = "Change step";
 export const CLOSE_STEPS_LABEL = "Close";
@@ -173,6 +184,10 @@ export const DONE_ALREADY_SUB = "It's back in its bag.";
 /** A refunded or not-received card can't go in a spot (the server's own words). */
 export function refundedRefusal(card: Card): string {
   return `${cardLabel(card)} was refunded. Not moved.`;
+}
+/** A DO NOT WORK / DNG card can't go in a spot (the server's own words, lib/intake/no-work.ts). */
+export function dngRefusal(card: Card): string {
+  return dngPlaceText(cardLabel(card));
 }
 export function notReceivedRefusal(card: Card): string {
   return `${cardLabel(card)} hasn't been received yet. Receive it first.`;
@@ -366,12 +381,14 @@ const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
  * (not started), "No spot yet" (at a step, in no spot), "In HUMIDITY PRESS
  * 03", "On DESK GAVIN", "At BENCH 2", "Done, back in the bag", "Done · still
  * in CLAMP 07" (ticked done where the place wasn't cleared), "Refunded"
- * ("Refunded · still in CLAMP 07"), "Not received yet".
+ * ("Refunded · still in CLAMP 07"), "DO NOT WORK" ("DO NOT WORK · still in
+ * CLAMP 07"), "Not received yet".
  */
-export function placeLine(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "received" | "awaiting">): string {
+export function placeLine(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "dng" | "received" | "awaiting">): string {
   const loc = card.location;
   const out = loc && !isBackInBag(loc) ? cardOutPhrase(loc) : null;
   if (card.refunded) return out ? `Refunded · still ${out}` : "Refunded";
+  if (card.dng) return out ? `${DNG_LABEL} · still ${out}` : DNG_LABEL;
   if (!card.received || card.awaiting) return NOT_RECEIVED_ROW;
   if (card.done) return out ? `Done · still ${out}` : "Done, back in the bag";
   if (out) return upperFirst(out);
@@ -379,8 +396,8 @@ export function placeLine(card: Pick<TrackCardSummary, "location" | "stage" | "d
 }
 
 /** Its step from the website, for a card to work on: "Step: Humidity Press", "Step: Not started"; null otherwise. */
-export function rowStepLine(card: Pick<TrackCardSummary, "stageLabel" | "done" | "refunded" | "received" | "awaiting">): string | null {
-  if (card.done || card.refunded || !card.received || card.awaiting) return null;
+export function rowStepLine(card: Pick<TrackCardSummary, "stageLabel" | "done" | "refunded" | "dng" | "received" | "awaiting">): string | null {
+  if (card.done || card.refunded || card.dng || !card.received || card.awaiting) return null;
   return `Step: ${card.stageLabel}`;
 }
 
@@ -398,6 +415,7 @@ export const TAKE_OUT_HINT = "Back to the bag: tap Take out.";
 export const DONE_IN_BAG_HINT = "It's done and back in its bag. To work on it again, un-mark Done on its card page.";
 export const DONE_OUT_HINT = "It's done: put it back in its bag, then scan DONE twice or tap Done.";
 export const REFUNDED_IN_BAG_HINT = "It's refunded: it stays in its bag and goes back to the customer with it.";
+export const DNG_IN_BAG_HINT = "It's DO NOT WORK: it stays in its bag and goes back to the customer as is.";
 
 /**
  * The picked card's "Move to …" lines, in plain words, wherever it is: where
@@ -408,12 +426,14 @@ export const REFUNDED_IN_BAG_HINT = "It's refunded: it stays in its bag and goes
  * PRESS 03." / "It comes off DESK." when it is in one), then Take out (out of
  * its bag) and Done. A done card: that it stays in its bag (or goes back in
  * it); a refunded one: Take out when it is out, else that it stays in its
- * bag; not arrived: nothing.
+ * bag; a DO NOT WORK / DNG one the same, in its own words; not arrived:
+ * nothing.
  */
-export function moveHints(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "received" | "awaiting">): string[] {
+export function moveHints(card: Pick<TrackCardSummary, "location" | "stage" | "done" | "refunded" | "dng" | "received" | "awaiting">): string[] {
   const loc = card.location;
   const out = !!loc && !isBackInBag(loc);
   if (card.refunded) return [out ? TAKE_OUT_HINT : REFUNDED_IN_BAG_HINT];
+  if (card.dng) return [out ? TAKE_OUT_HINT : DNG_IN_BAG_HINT];
   if (!card.received || card.awaiting) return [];
   if (card.done) return [out ? DONE_OUT_HINT : DONE_IN_BAG_HINT];
   const leaves = !out ? "" : loc.kind === "other" && isDeskCode(loc.code) ? ` It comes off ${loc.name}.` : ` It comes out of ${loc.name}.`;
@@ -478,9 +498,20 @@ export function emptyListText(source: "bag" | "order" | "desk" | "holder" | "sea
   return "No cards here.";
 }
 
-/** A bag's or order's count under its heading (the scan landing's words): "4 cards", "1 of 4 done". */
-export function listCountText(done: number, total: number): string {
-  return doneCountText(done, total);
+/**
+ * A bag's or order's count under its heading (the scan landing's words): "4
+ * cards", "1 of 4 done"; its DO NOT WORK / DNG cards counted apart (`dng`):
+ * "1 of 4 done · 1 DO NOT WORK", a DO NOT WORK bag "2 DO NOT WORK".
+ */
+export function listCountText(done: number, total: number, dng = 0): string {
+  if (dng <= 0) return doneCountText(done, total);
+  const apart = `${dng} ${DNG_LABEL}`;
+  return total <= 0 ? apart : `${doneCountText(done, total)} · ${apart}`;
+}
+
+/** The DO NOT WORK / DNG cards of a list (not refunded: a refunded card is counted as refunded). */
+export function dngCount(cards: readonly Pick<TrackCardSummary, "refunded" | "dng">[]): number {
+  return cards.filter((c) => c.dng && !c.refunded).length;
 }
 
 /** Where a search's card is when it hasn't gone through Receiving yet (a drop-off entered as received). */

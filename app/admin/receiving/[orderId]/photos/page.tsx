@@ -14,6 +14,8 @@ import { statusLabel, tierLabel } from "@/lib/support-view";
 import { isMissingSchema, MIGRATION_NOTICE } from "../../_components/schema";
 import { paymentState } from "../../_components/payment";
 import { PhotoGrid, type GridPhoto, type PhotoGroup } from "./photo-grid";
+import { DNG_LABEL, DNG_NOTE, isDngCard } from "@/lib/intake/no-work";
+import { DngBadge } from "@/components/intake/dng-badge";
 
 /**
  * What a label's QR opens (/q/<code> sends signed-in staff here), for staff
@@ -59,6 +61,8 @@ type PhotoCard = {
   details: string;
   tierName: string;
   refunded: boolean;
+  /** DO NOT WORK / DNG (lib/intake/no-work.ts): photographed and kept like any card, never worked on. */
+  dng: boolean;
   awaiting: boolean;
   received: boolean;
   bag: { id: string; code: string; dueDate: string | null } | null;
@@ -143,6 +147,8 @@ function stepOf(c: IntakeCard): PhotoCard["step"] {
   const round = st.round > 1 ? `Round ${st.round}` : null;
   // Refunded: not worked on, at no step (it still goes back in its bag)
   if (c.refunded) return { label: "Refunded", detail: null, done: false };
+  // DO NOT WORK / DNG: at no step either (it goes back to the customer as is)
+  if (c.dng) return { label: DNG_LABEL, detail: null, done: false };
   if (st.completed || c.completed) return { label: "Done", detail: round, done: true };
   if (st.current) {
     return { label: st.currentLabel, detail: [`Step ${st.currentIndex + 1} of ${STAGES.length}`, round].filter(Boolean).join(" · "), done: false };
@@ -161,6 +167,7 @@ function fromIntake(c: IntakeCard, bags: Map<string, BagSummary>): PhotoCard {
     details: setDetails(c.set, c.number),
     tierName: c.tierName,
     refunded: c.refunded,
+    dng: !c.refunded && !!c.dng,
     awaiting: c.awaitingArrival && !c.refunded,
     received: !!c.receivedAt || !!c.bagId,
     bag: bag ? { id: bag.id, code: bag.code, dueDate: bag.dueDate } : null,
@@ -210,6 +217,7 @@ async function basicOrder(orderId: string) {
       details: setDetails(c.card_set, c.card_number),
       tierName: tierLabel(c.tier ?? (order.restoration_tier as string | null)),
       refunded: c.status === "refunded",
+      dng: c.status !== "refunded" && isDngCard(c),
       awaiting: false,
       received: false,
       bag: null,
@@ -587,7 +595,7 @@ function CardSection({ section, orderId, firstCardId }: { section: Section; orde
 function CardBlock({ card, orderId, showBag, eager }: { card: PhotoCard; orderId: string; showBag: boolean; eager: boolean }) {
   const label = cardLabel(card.code, card.name);
   const due = card.bag?.dueDate ?? null;
-  const overdue = showBag && !!due && !card.refunded && !card.step?.done && (daysUntil(due) ?? 0) < 0;
+  const overdue = showBag && !!due && !card.refunded && !card.dng && !card.step?.done && (daysUntil(due) ?? 0) < 0;
   const title = (
     <>
       <span className={`block font-mono text-sm font-black ${card.code ? "text-foreground" : "text-muted-foreground"}`}>{card.code ?? "No Card ID yet"}</span>
@@ -596,7 +604,7 @@ function CardBlock({ card, orderId, showBag, eager }: { card: PhotoCard; orderId
   );
   const facts = showBag || !!card.step;
   return (
-    <li id={`card-${card.id}`} className={`scroll-mt-20 lg:scroll-mt-6 bg-white rounded-xl border border-border p-3 sm:p-5 ${card.refunded ? "opacity-60" : ""}`}>
+    <li id={`card-${card.id}`} className={`scroll-mt-20 lg:scroll-mt-6 bg-white rounded-xl border p-3 sm:p-5 ${card.dng ? "border-2 border-red-700" : "border-border"} ${card.refunded ? "opacity-60" : ""}`}>
       <h3>
         {card.linkable ? (
           <AdminLink href={`/admin/receiving/card/${card.id}`} className={`group flex items-start gap-3 min-h-11 rounded-lg -m-1 p-1 hover:bg-secondary/50 ${focusRing}`}>
@@ -613,10 +621,12 @@ function CardBlock({ card, orderId, showBag, eager }: { card: PhotoCard; orderId
       <p className="mt-0.5 text-sm text-muted-foreground break-words">{card.details}</p>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${NAVY} text-white`}>{card.tierName}</span>
+        {card.dng ? <DngBadge size="lg" /> : <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${NAVY} text-white`}>{card.tierName}</span>}
         {card.refunded && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-gray-200 text-gray-700">Refunded</span>}
         {card.awaiting && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">Not arrived yet</span>}
       </div>
+
+      {card.dng && <p data-dng-note className="mt-2 text-sm font-bold text-red-800">{DNG_NOTE}</p>}
 
       {facts && (
         <dl className="mt-3 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-sm">
@@ -646,7 +656,7 @@ function CardBlock({ card, orderId, showBag, eager }: { card: PhotoCard; orderId
           {card.step && (
             <div className={`min-w-0 ${showBag ? "col-span-2 sm:col-span-1" : ""}`}>
               <dt className={`${eyebrow} text-muted-foreground`}>Step</dt>
-              <dd className={`font-semibold ${card.step.done ? "text-green-700" : "text-foreground"}`}>
+              <dd className={`font-semibold ${card.step.done ? "text-green-700" : card.dng ? "text-red-700" : "text-foreground"}`}>
                 <span className="inline-flex items-center gap-1">
                   {card.step.done && <Check className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />}
                   {card.step.label}

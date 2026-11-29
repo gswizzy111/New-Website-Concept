@@ -1,5 +1,5 @@
 import { catalogThumb, isCatalogImageUrl } from "@/lib/card-catalog";
-import { effectiveTier, orderPhotosPath, tierDisplayName, tierRank } from "@/lib/intake/codes";
+import { effectiveTier, isDngTier, orderPhotosPath, tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { cardStageState, isBagComplete } from "@/lib/intake/stage-plan";
 import { isBackInBag } from "@/lib/intake/tracking/bag-home";
 import type { StageEventRow } from "@/lib/intake/types";
@@ -93,6 +93,14 @@ export function isRefunded(c: Pick<TrackCardRow, "status">): boolean {
   return c.status === "refunded";
 }
 
+/**
+ * DO NOT WORK / DNG (lib/intake/no-work.ts): the card's own tier is 'dng'
+ * (or the order's, which is never 'dng'), and it isn't refunded.
+ */
+export function isDngRow(c: Pick<TrackCardRow, "status" | "tier">, orderTier?: string | null): boolean {
+  return !isRefunded(c) && isDngTier(effectiveTier(c.tier, orderTier));
+}
+
 /** Card number order (cards without a number last, then by id). */
 export function bySeq(a: Pick<TrackCardRow, "card_seq" | "id">, b: Pick<TrackCardRow, "card_seq" | "id">): number {
   const sa = a.card_seq ?? Number.MAX_SAFE_INTEGER;
@@ -170,12 +178,13 @@ export function cardNotes(
 export function cardSummary(card: TrackCardRow, ctx: SummaryContext): TrackCardSummary {
   const order = ctx.orders.get(card.order_id);
   const bag = card.bag_id ? ctx.bags.get(card.bag_id) ?? null : null;
-  // A refunded card is at no step: stage null, stageLabel "Refunded" (as a done card is "Done")
+  // A refunded or DO NOT WORK card is at no step: stage null, stageLabel "Refunded" / "DO NOT WORK" (as a done card is "Done")
+  const tier = effectiveTier(card.tier, order?.restoration_tier);
+  const dng = isDngRow(card, order?.restoration_tier);
   const st = cardStageState(
-    { id: card.id, completed: card.completed, completed_at: card.completed_at, current_round: card.current_round, status: card.status },
+    { id: card.id, completed: card.completed, completed_at: card.completed_at, current_round: card.current_round, status: card.status, tier: dng ? "dng" : card.tier },
     ctx.events.get(card.order_id) ?? [],
   );
-  const tier = effectiveTier(card.tier, order?.restoration_tier);
   return {
     id: card.id,
     code: card.card_code,
@@ -196,6 +205,7 @@ export function cardSummary(card: TrackCardRow, ctx: SummaryContext): TrackCardS
     round: st.round,
     done: st.completed,
     refunded: isRefunded(card),
+    dng,
     awaiting: !!card.awaiting_arrival,
     received: isReceived(card),
     location: card.location_id ? ctx.locations.get(card.location_id) ?? null : null,
@@ -214,7 +224,9 @@ export function bagSummary(bag: TrackBagRow, cards: readonly TrackCardRow[], ctx
   const order = ctx.orders.get(bag.order_id);
   const own = cards.filter((c) => c.bag_id === bag.id).sort((a, b) => Number(isRefunded(a)) - Number(isRefunded(b)) || bySeq(a, b));
   const views = own.map((c) => cardSummary(c, ctx));
-  const live = views.filter((c) => !c.refunded);
+  const dngBag = isDngTier(bag.tier);
+  // Cards worked on; a DO NOT WORK bag counts its DNG cards (none is ever done)
+  const live = views.filter((c) => !c.refunded && (dngBag || !c.dng));
   return {
     id: bag.id,
     code: bag.bag_code,
@@ -225,8 +237,9 @@ export function bagSummary(bag: TrackBagRow, cards: readonly TrackCardRow[], ctx
     customer: order?.customer_name ?? null,
     dueDate: bag.due_date,
     cardCount: live.length,
-    doneCount: live.filter((c) => c.done).length,
-    complete: !!bag.completed_at || isBagComplete(own),
+    doneCount: live.filter((c) => c.done && !c.dng).length,
+    complete: !dngBag && (!!bag.completed_at || isBagComplete(own)),
+    ...(dngBag ? { dng: true } : {}),
     location: bag.location_id ? ctx.locations.get(bag.location_id) ?? null : null,
     locatedAt: bag.located_at,
     photosUrl: orderPhotosPath(bag.order_id, bag.id),
@@ -247,21 +260,35 @@ export function bagSummary(bag: TrackBagRow, cards: readonly TrackCardRow[], ctx
  * holder, on a desk: refunded while it sat there) it is "in_slot", so its
  * bag doesn't ship without it. ShipCheckCard.refunded tells the two apart
  * from live cards.
+ *
+ * A DO NOT WORK / DNG card the same way (it goes back as it is): "dng" back
+ * in its bag, "in_slot" while it is still out (ShipCheckCard.dng).
  */
-export function shipCheckStatus(card: { refunded: boolean; done: boolean; location: Pick<LocationRef, "code" | "kind"> | null }): ShipCheckStatus {
+export function shipCheckStatus(card: { refunded: boolean; dng?: boolean; done: boolean; location: Pick<LocationRef, "code" | "kind"> | null }): ShipCheckStatus {
   if (card.refunded) return isBackInBag(card.location) ? "refunded" : "in_slot";
+  if (card.dng) return isBackInBag(card.location) ? "dng" : "in_slot";
   if (!card.done) return "not_done";
   if (!isBackInBag(card.location)) return "in_slot";
   return "ok";
 }
 
-/** The ship check of an order or one bag, from its cards (every card of the scope, refunded included). */
+/**
+ * The ship check of an order or one bag, from its cards (every card of the
+ * scope, refunded included). DO NOT WORK / DNG cards go back as they are,
+ * like refunded ones: they only have to be back in their bag. A bag of
+ * DNG cards alone is ready only when `dngShipsAlone` (every card of the
+ * order that isn't refunded is DNG: the order's one package); otherwise its
+ * cards go back in another bag's package (dngCarrier in
+ * lib/intake/shipping/types.ts). Default: true for an order whose cards in
+ * scope are all DNG.
+ */
 export function buildShipCheck(input: {
   scope: "order" | "bag";
   order: TrackOrderRow;
   bags: readonly TrackBagRow[];
   cards: readonly TrackCardRow[];
   ctx: SummaryContext;
+  dngShipsAlone?: boolean;
 }): ShipCheckResponse {
   const { ctx } = input;
   const cards: ShipCheckCard[] = [...input.cards].sort(bySeq).map((row) => {
@@ -269,26 +296,33 @@ export function buildShipCheck(input: {
     return {
       id: s.id, code: s.code, name: s.name, bagId: s.bagId, bagCode: s.bagCode, done: s.done,
       location: s.location, lastSeen: s.locatedAt, status: shipCheckStatus(s), refunded: s.refunded,
+      ...(s.dng ? { dng: true } : {}),
     };
   });
-  const counts = { ok: 0, notDone: 0, inSlot: 0, refunded: 0 };
+  const counts = { ok: 0, notDone: 0, inSlot: 0, refunded: 0, dng: 0 };
   for (const c of cards) {
     if (c.status === "ok") counts.ok++;
     else if (c.status === "not_done") counts.notDone++;
     else if (c.status === "in_slot") counts.inSlot++;
+    else if (c.status === "dng") counts.dng++;
     else counts.refunded++;
   }
-  // Live cards: done and back in the bag; refunded ones only back in the bag (they go back as they are)
+  const asIs = (c: ShipCheckCard) => !!c.refunded || !!c.dng;
+  const live = cards.filter((c) => !c.refunded);
+  const dngShipsAlone = input.dngShipsAlone ?? (live.length > 0 && live.every((c) => c.dng));
+  // Live cards: done and back in the bag; refunded and DO NOT WORK ones only back in the bag (they go back as they are)
   const fine = (own: readonly ShipCheckCard[]) => {
-    const live = own.filter((c) => !c.refunded);
-    return live.length > 0 && live.every((c) => c.status === "ok") && own.every((c) => !c.refunded || c.status === "refunded");
+    const work = own.filter((c) => !asIs(c));
+    const asIsIn = own.every((c) => !asIs(c) || c.status === "refunded" || c.status === "dng");
+    if (work.length === 0) return dngShipsAlone && own.some((c) => c.dng) && asIsIn;
+    return work.every((c) => c.status === "ok") && asIsIn;
   };
   const bags = [...input.bags].sort(byBag).map((b) => {
     const own = cards.filter((c) => c.bagId === b.id);
-    const live = own.filter((c) => !c.refunded);
+    const live = own.filter((c) => !c.refunded && (isDngTier(b.tier) || !c.dng));
     return {
       id: b.id, code: b.bag_code, tier: b.tier, tierName: tierDisplayName(b.tier, ctx.tierNames),
-      cardCount: live.length, doneCount: live.filter((c) => c.done).length,
+      cardCount: live.length, doneCount: live.filter((c) => c.done && !c.dng).length,
       location: b.location_id ? ctx.locations.get(b.location_id) ?? null : null,
       ok: fine(own),
     };

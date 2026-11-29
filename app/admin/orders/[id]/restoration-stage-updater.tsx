@@ -8,6 +8,8 @@ import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import { DONE_NO_STEP_TEXT } from "@/lib/intake/stage-plan";
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 import { REFUND_BADGE_CLASSES, type RefundBadge } from "@/lib/order-refund-badge";
+import { DNG_NOTE } from "@/lib/intake/no-work";
+import { DngBadge } from "@/components/intake/dng-badge";
 
 export { STAGES };
 
@@ -20,6 +22,8 @@ interface Card {
   refunded?: boolean;
   /** "Refunded" / "Partly refunded $X" (lib/card-refund-badge.ts), or null. */
   refundBadge?: RefundBadge | null;
+  /** DO NOT WORK / DNG (cards.tier 'dng', lib/intake/no-work.ts): not worked on, so no steps, Done or new round. */
+  dng?: boolean;
 }
 
 /**
@@ -30,7 +34,8 @@ interface Card {
  * "When a card is marked as done, mark it as done and remove it from any of
  * the steps"); un-marking Done brings its last step back. A refunded card
  * (owner, Nov 29 2026) is at no step either: it shows "Refunded" with no step
- * buttons, no Done toggle and no new round.
+ * buttons, no Done toggle and no new round. So does a DO NOT WORK / DNG card
+ * (owner, Nov 29 2026), with "DO NOT WORK" and its note.
  */
 export function RestorationStageUpdater({
   orderId,
@@ -94,16 +99,17 @@ export function RestorationStageUpdater({
 
       <div className="flex flex-col divide-y divide-border">
         {cards.map((card) => {
-          // Done or refunded: at no step (stageByCard has none for it either)
+          // Done, refunded or DO NOT WORK: at no step (stageByCard has none for it either)
           const refunded = !!card.refunded;
-          const done = card.completed && !refunded;
-          const currentStage = done || refunded ? null : stageByCard[card.id] ?? null;
+          const dng = !refunded && !!card.dng;
+          const done = card.completed && !refunded && !dng;
+          const currentStage = done || refunded || dng ? null : stageByCard[card.id] ?? null;
           const currentIdx = (STAGES as readonly string[]).indexOf(currentStage ?? "");
-          const canStartNextRound = !refunded && (done || currentStage === STAGES[STAGES.length - 1]);
+          const canStartNextRound = !refunded && !dng && (done || currentStage === STAGES[STAGES.length - 1]);
           const badge = card.refundBadge ?? null;
 
           return (
-            <div key={card.id} className="py-4 first:pt-0 last:pb-0">
+            <div key={card.id} data-stage-card={card.id} data-stage-state={refunded ? "refunded" : dng ? "dng" : done ? "done" : "open"} className="py-4 first:pt-0 last:pb-0">
               <div className="flex items-center justify-between gap-2 mb-3">
                 {/* Wraps on a phone: a "Partly refunded $X" pill goes under the name instead of off the page */}
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
@@ -113,6 +119,8 @@ export function RestorationStageUpdater({
                   )}
                   {refunded ? (
                     <span data-card-refund-badge="refunded" className={`shrink-0 text-xs font-bold px-2 py-0.5 rounded-full ${REFUND_BADGE_CLASSES.refunded}`}>Refunded</span>
+                  ) : dng ? (
+                    <DngBadge />
                   ) : done ? (
                     <span className="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Done</span>
                   ) : currentStage ? (
@@ -136,12 +144,14 @@ export function RestorationStageUpdater({
                       {loading === `${card.id}:round` ? "…" : `Start Round ${card.round + 1}`}
                     </button>
                   )}
-                  {!refunded && <CardCompletionToggle key={`${card.id}:${card.round}`} cardId={card.id} initialCompleted={card.completed} />}
+                  {!refunded && !dng && <CardCompletionToggle key={`${card.id}:${card.round}`} cardId={card.id} initialCompleted={card.completed} />}
                 </div>
               </div>
 
               {refunded ? (
                 <p className="text-xs text-muted-foreground">{REFUNDED_CARD_NOTE}</p>
+              ) : dng ? (
+                <p data-dng-note className="text-sm font-bold text-red-800">{DNG_NOTE}</p>
               ) : done ? (
                 <p className="text-xs text-muted-foreground">{DONE_NO_STEP_TEXT}</p>
               ) : (

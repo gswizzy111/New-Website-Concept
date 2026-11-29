@@ -59,10 +59,14 @@ export function shipToText(addr: Record<string, string | null | undefined> | nul
 
 // ─── The check ──────────────────────────────────────────────────────────
 
-export type CheckTone = "ok" | "bad" | "warn" | "refunded";
+export type CheckTone = "ok" | "bad" | "warn" | "refunded" | "dng";
 
 /** The card was refunded (ShipCheckCard.refunded; older answers: its status). */
 export const isRefundedCheckCard = (c: Pick<ShipCheckCard, "status" | "refunded">): boolean => c.refunded ?? c.status === "refunded";
+
+/** The card is DO NOT WORK / DNG (ShipCheckCard.dng, else its status): it goes back as it is. */
+export const isDngCheckCard = (c: Pick<ShipCheckCard, "status" | "dng" | "refunded">): boolean =>
+  !isRefundedCheckCard(c) && (c.dng ?? c.status === "dng");
 
 /**
  * A card's big ✓ / ✗ in words: "Done", "Still in CLAMP 07" (a done card out
@@ -70,8 +74,13 @@ export const isRefundedCheckCard = (c: Pick<ShipCheckCard, "status" | "refunded"
  * "Refunded" ("Refunded · in the bag" when it is in this bag: it goes back as
  * it is; "Refunded · still in CLAMP 07" while it is out, so the bag waits).
  */
-export function checkMark(card: Pick<ShipCheckCard, "status" | "location" | "refunded" | "bagId">): { tone: CheckTone; text: string } {
+export function checkMark(card: Pick<ShipCheckCard, "status" | "location" | "refunded" | "bagId" | "bagCode"> & { dng?: boolean }): { tone: CheckTone; text: string } {
   const where = card.location ? cardOutPhrase(card.location) : "in a holder";
+  // DO NOT WORK / DNG: "DO NOT WORK · in bag CD-2549-X", "DO NOT WORK · still in CLAMP 07"
+  if (isDngCheckCard(card)) {
+    if (card.status === "in_slot") return { tone: "warn", text: `DO NOT WORK · still ${where}` };
+    return { tone: "dng", text: card.bagCode ? `DO NOT WORK · in bag ${card.bagCode}` : "DO NOT WORK" };
+  }
   if (isRefundedCheckCard(card)) {
     if (card.status === "in_slot") return { tone: "warn", text: `Refunded · still ${where}` };
     return { tone: "refunded", text: card.bagId ? "Refunded · in the bag" : "Refunded" };
@@ -83,16 +92,22 @@ export function checkMark(card: Pick<ShipCheckCard, "status" | "location" | "ref
 }
 
 /**
- * The cards worked on, and the refunded ones (listed apart: they go back in
- * the package as they are, owner Nov 29 2026, once they are back in the bag).
+ * The cards worked on, the refunded ones and the DO NOT WORK / DNG ones
+ * (both listed apart: they go back in the package as they are, owner Nov 29
+ * 2026, once they are back in the bag).
  */
-export function splitCheck<C extends Pick<ShipCheckCard, "status" | "refunded">>(cards: readonly C[]): { live: C[]; refunded: C[] } {
-  return { live: cards.filter((c) => !isRefundedCheckCard(c)), refunded: cards.filter(isRefundedCheckCard) };
+export function splitCheck<C extends Pick<ShipCheckCard, "status" | "refunded"> & { dng?: boolean }>(cards: readonly C[]): { live: C[]; refunded: C[]; dng: C[] } {
+  return {
+    live: cards.filter((c) => !isRefundedCheckCard(c) && !isDngCheckCard(c)),
+    refunded: cards.filter(isRefundedCheckCard),
+    dng: cards.filter(isDngCheckCard),
+  };
 }
 
-/** Refunded cards still out of the bag (in a holder, on a desk): the bag waits for them. */
-export function refundedOut<C extends Pick<ShipCheckCard, "status" | "refunded">>(cards: readonly C[]): C[] {
-  return splitCheck(cards).refunded.filter((c) => c.status === "in_slot");
+/** Refunded or DO NOT WORK cards still out of the bag (in a holder, on a desk): the bag waits for them. */
+export function refundedOut<C extends Pick<ShipCheckCard, "status" | "refunded"> & { dng?: boolean }>(cards: readonly C[]): C[] {
+  const { refunded, dng } = splitCheck(cards);
+  return [...refunded, ...dng].filter((c) => c.status === "in_slot");
 }
 
 /**
@@ -101,19 +116,40 @@ export function refundedOut<C extends Pick<ShipCheckCard, "status" | "refunded">
  * still out" (the bag can't ship without it).
  */
 export function checkSummary(check: Pick<ShipCheckResponse, "cards">): string {
-  const { live } = splitCheck(check.cards);
+  const { live, dng } = splitCheck(check.cards);
   const out = refundedOut(check.cards).length;
-  const outText = out ? ` · ${out} refunded ${out === 1 ? "card" : "cards"} still out` : "";
+  const word = dng.length && !splitCheck(check.cards).refunded.length ? "DO NOT WORK" : "refunded";
+  const outText = out ? ` · ${out} ${word} ${out === 1 ? "card" : "cards"} still out` : "";
+  // A DO NOT WORK bag: its cards aren't worked on ("2 DO NOT WORK cards")
+  if (live.length === 0 && dng.length) return `${dng.length} DO NOT WORK ${dng.length === 1 ? "card" : "cards"}${outText}`;
   if (live.length === 0) return `Every card was refunded${outText}`;
   const ok = live.filter((c) => c.status === "ok").length;
   if (ok === live.length) return `${live.length === 1 ? "The card is done" : `All ${live.length} done`}${outText}`;
   return `${ok} of ${live.length} ready${outText}`;
 }
 
-/** The packing page's check is passing: every card worked on is done and in the bag, and every refunded card is in it too. */
-export function checkPasses(check: Pick<ShipCheckResponse, "cards">): boolean {
-  const { live } = splitCheck(check.cards);
+/**
+ * The packing page's check is passing: every card worked on is done and in
+ * the bag, and every refunded card is in it too. A bag of DO NOT WORK cards
+ * alone passes when the server says it is ready (`ready`: the order's every
+ * card is DNG, so this bag is its package) and every card is in it.
+ */
+export function checkPasses(check: Pick<ShipCheckResponse, "cards"> & { ready?: boolean }): boolean {
+  const { live, dng } = splitCheck(check.cards);
+  if (live.length === 0 && dng.length) return !!check.ready && refundedOut(check.cards).length === 0;
   return live.length > 0 && live.every((c) => c.status === "ok") && refundedOut(check.cards).length === 0;
+}
+
+/**
+ * The DO NOT WORK cards this package takes (PackingResponse.dngCards):
+ * "2 to add · all in their bag", "1 to add · 1 still out".
+ */
+export function dngAddSummary(cards: readonly Pick<ShipCheckCard, "status">[]): { ok: boolean; text: string } {
+  const out = cards.filter((c) => c.status === "in_slot").length;
+  const n = cards.length;
+  const head = `${n} to add`;
+  if (!out) return { ok: true, text: `${head} · ${n === 1 ? "in its bag" : "all in their bag"}` };
+  return { ok: false, text: `${head} · ${out} still out` };
 }
 
 /**
