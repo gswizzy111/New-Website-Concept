@@ -1,5 +1,12 @@
 import { filingLetter } from "../filing-letter";
 import { REFUNDED_MARK } from "../refunded-order";
+
+/**
+ * A DO NOT WORK / DNG bag's mark (LabelBag.dng, lib/intake/no-work.ts): the
+ * REFUNDED pill's look (white on a black pill by the tier), saying DO NOT
+ * WORK; its tier prints "DNG" so the pill fits beside it.
+ */
+export const DNG_MARK = "DO NOT WORK";
 import { FONT_METRICS } from "./fonts/metrics";
 import { labelQrData, qrMatrix } from "./qr";
 import { baselineIn, fitLine, printable, textWidth, truncate, wrapLines } from "./text";
@@ -563,18 +570,18 @@ const MARK_FONT: FontRole = "display900";
  * taller than the tier's line box allows (its paper above and below the
  * capitals never under 0.9 pt).
  */
-export function refundedMarkBox(tierSize: number, lineH = tierSize * 1.1): { size: number; track: number; padX: number; w: number; h: number } {
+export function refundedMarkBox(tierSize: number, lineH = tierSize * 1.1, word: string = REFUNDED_MARK): { size: number; track: number; padX: number; w: number; h: number; word: string } {
   const size = Math.max(LABEL_LIMITS.minTextPt, floor2(tierSize * 0.72));
   const track = size * 0.06;
   const cap = (FONT_METRICS[MARK_FONT].capHeight / 1000) * size;
   const padY = Math.max(0.9, Math.min(size * 0.2, (lineH - cap) / 2));
   const padX = Math.max(1.5, size * 0.35);
-  return { size, track, padX, w: textWidth(REFUNDED_MARK, MARK_FONT, size, track) + 2 * padX, h: cap + 2 * padY };
+  return { size, track, padX, w: textWidth(word, MARK_FONT, size, track) + 2 * padX, h: cap + 2 * padY, word };
 }
 
 /** The REFUNDED pill with its top-left at (x, top): a black pill, the word white and centered on its capitals. */
 function refundedMarkElements(m: ReturnType<typeof refundedMarkBox>, x: number, top: number): LabelElement[] {
-  const word = text(REFUNDED_MARK, x + m.padX, top + (m.h + (FONT_METRICS[MARK_FONT].capHeight / 1000) * m.size) / 2, m.size, MARK_FONT, "paper", m.track);
+  const word = text(m.word, x + m.padX, top + (m.h + (FONT_METRICS[MARK_FONT].capHeight / 1000) * m.size) / 2, m.size, MARK_FONT, "paper", m.track);
   return [{ kind: "rect", x, y: top, w: m.w, h: m.h, fill: "ink", radius: m.h / 2 }, word];
 }
 
@@ -596,7 +603,9 @@ function tierRow(s: S, xi: number, Wi: number, bag: LabelBag, cap: number, markA
   const tierSize = Math.min(cap, s.fs(19, 0.8));
   const tierText = printable(bag.tierName.toUpperCase(), "display900") || "NO TIER";
   const room = Wi - idW - s.px(8);
-  const mark = bag.refunded ? refundedMarkBox(tierSize, tierSize * 1.1) : null;
+  // REFUNDED for a refunded order's bag, DO NOT WORK for a DNG bag
+  const markWord = bag.refunded ? REFUNDED_MARK : bag.dng ? DNG_MARK : null;
+  const mark = markWord ? refundedMarkBox(tierSize, tierSize * 1.1, markWord) : null;
   const markGap = Math.max(4, s.px(8));
   const besideFits = !!mark && textWidth(tierText, "display900", tierSize, tTrack) + markGap + mark.w <= room;
   const place: "beside" | "below" | null = mark ? (besideFits || markAt === "beside" ? "beside" : "below") : null;
