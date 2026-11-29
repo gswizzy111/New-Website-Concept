@@ -11,12 +11,15 @@
 --      backlog history as 'card_removed', one leaving DNG comes back as
 --      'card_added', exactly as awaiting_arrival flips are logged, so
 --      backlog_compute() (unchanged) replays backlog_now() exactly.
---   3. complete_cards_on_ship(): shipping an order back no longer ticks its
---      DNG cards done (they were never worked on).
---   4. order_card_count(): the services report (PSA Prep vs Full Restoration)
+--   3. order_card_count(): the services report (PSA Prep vs Full Restoration)
 --      and the unpaid-checkouts list count the cards worked on: DNG cards
 --      are left out (an order with cards counts its non-DNG ones, 0 when
 --      every card is DNG; orders without cards are counted as before).
+--
+-- Left as they are: complete_cards_on_ship() still ticks every non-refunded
+-- card done when an order ships back, DNG ones too (the app never counts a
+-- DNG card as done work: lib/intake/no-work.ts). backlog_compute() is
+-- unchanged: it replays backlog_events, which (2) now keeps right.
 --
 -- No column, constraint or table changes: cards.tier and tier_bags.tier have
 -- no check constraint (checked Nov 29 2026), and 'dng' is never written to
@@ -115,26 +118,7 @@ exception when others then
   return null;
 end $function$;
 
--- 3. Shipped back: only the cards worked on are ticked done
-create or replace function public.complete_cards_on_ship()
- returns trigger
- language plpgsql
- set search_path to 'public'
-as $function$
-begin
-  update cards
-     set completed = true
-   where order_id = new.id
-     and not coalesce(completed, false)
-     and coalesce(status, '') <> 'refunded'
-     and coalesce(tier, '') <> 'dng';
-  return null;
-exception when others then
-  raise warning 'complete_cards_on_ship: order % cards not marked done: %', new.id, sqlerrm;
-  return null;
-end $function$;
-
--- 4. An order's card count: the cards worked on (DNG left out)
+-- 3. An order's card count: the cards worked on (DNG left out)
 create or replace function public.order_card_count(p_order_id uuid)
  returns integer
  language sql
