@@ -189,10 +189,20 @@ export function TrackingPanel({
 /**
  * A card's refund on the customer's order pages (lib/card-refund-badge.ts):
  * "Refunded" (ink) for a card whose whole price went back, "Partly refunded
- * $X" (cobalt wash) for part of it; nothing otherwise.
+ * $X" (cobalt wash) for part of it; "Not being worked on" (sun) for a DO NOT
+ * WORK / DNG card (customerCardPill, components/account/card-status.ts);
+ * nothing otherwise.
  */
-export function CardRefundPill({ badge, className }: { badge: { label: string; tone: "refunded" | "partial" | "cancelled" } | null; className?: string }) {
+export function CardRefundPill({ badge, className }: { badge: { label: string; tone: "refunded" | "partial" | "cancelled" | "dng" } | null; className?: string }) {
   if (!badge) return null;
+  // DO NOT WORK / DNG (components/account/card-status.ts): "Not being worked on", sun yellow, never a price or tier name
+  if (badge.tone === "dng") {
+    return (
+      <span data-card-dng className="inline-flex">
+        <StatusPill tone="sun" className={className}>{badge.label}</StatusPill>
+      </span>
+    );
+  }
   return (
     <span data-card-refund={badge.tone} className="inline-flex">
       <StatusPill tone={badge.tone === "refunded" ? "ink" : "wash"} className={className}>{badge.label}</StatusPill>

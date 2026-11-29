@@ -2,13 +2,13 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
 import { STAGES, parseStageEvent } from "@/lib/restoration-stages";
 import { refreshBagCompletionForCard } from "@/lib/intake/stages";
-import { REFUNDED_NO_STEP_TEXT } from "@/lib/intake/stage-plan";
+import { noWorkText } from "@/lib/intake/stage-plan";
 
 /**
  * Sends a card through another round of restoration: its round goes up by
  * one, it is no longer done, and it starts the new round with no stage. Its
- * earlier rounds' stage history stays on the order. A refunded card isn't
- * worked on: 409, nothing changed.
+ * earlier rounds' stage history stays on the order. A refunded or DO NOT
+ * WORK / DNG card isn't worked on: 409, nothing changed.
  */
 export async function POST(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!(await isAdmin())) {
@@ -17,9 +17,10 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
 
   const { id } = await params;
   const admin = createAdminClient();
-  const { data: card } = await admin.from("cards").select("id, order_id, card_name, completed, current_round, status").eq("id", id).single();
+  const { data: card } = await admin.from("cards").select("id, order_id, card_name, completed, current_round, status, tier").eq("id", id).single();
   if (!card) return Response.json({ error: "Card not found" }, { status: 404 });
-  if (card.status === "refunded") return Response.json({ error: REFUNDED_NO_STEP_TEXT }, { status: 409 });
+  const noWork = noWorkText(card);
+  if (noWork) return Response.json({ error: noWork }, { status: 409 });
 
   const round = card.current_round ?? 1;
   if (!card.completed) {

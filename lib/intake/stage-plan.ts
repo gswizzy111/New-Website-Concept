@@ -1,5 +1,8 @@
 import { STAGES, adminStageLabel, currentStages, parseStageEvent } from "@/lib/restoration-stages";
 import type { BagStageGroup, CardStageState, NextStep, StageEventRow, StageHistoryEntry } from "@/lib/intake/types";
+import { DNG_LABEL, DNG_NO_STEP_TEXT, isDngCard, isNotWorkedOn } from "@/lib/intake/no-work";
+
+export { DNG_LABEL, DNG_NO_STEP_TEXT };
 
 /**
  * Per-card restoration progress over the 8 existing steps (STAGES in
@@ -61,15 +64,20 @@ export function stepEmailsCustomer(target: string, furthest: number): boolean {
 
 /**
  * A card as currentStepOf() reads it. `status`: cards.status, when read (a
- * 'refunded' card is at no step); rows without it are read as before.
+ * 'refunded' card is at no step); `tier`: the card's own tier (cards.tier),
+ * when read (a DO NOT WORK / DNG card, 'dng', is at no step either); rows
+ * without them are read as before.
  */
-export type StepCard = { id: string; completed: boolean | null; current_round?: number | null; status?: string | null };
+export type StepCard = { id: string; completed: boolean | null; current_round?: number | null; status?: string | null; tier?: string | null };
 
 /** The label of a refunded card's step: it has none (it isn't worked on). */
 export const REFUNDED_LABEL = "Refunded";
 
-/** A card whose whole price went back (cards.status 'refunded'): it isn't worked on. */
-const refundedCard = (card: { status?: string | null }) => card.status === "refunded";
+/**
+ * A card that isn't worked on (lib/intake/no-work.ts): refunded (cards.status
+ * 'refunded') or DO NOT WORK / DNG (cards.tier 'dng').
+ */
+const notWorked = (card: { status?: string | null; tier?: string | null }) => isNotWorkedOn(card);
 
 /**
  * A card's step right now, as EVERY view shows it (one rule, owner Nov 28
@@ -85,7 +93,8 @@ const refundedCard = (card: { status?: string | null }) => card.status === "refu
  * kinds are ignored).
  */
 export function currentStepOf(card: StepCard, events: readonly StageEventRow[]): string | null {
-  if (card.completed || refundedCard(card)) return null;
+  // (a DO NOT WORK / DNG card too: it is never worked on)
+  if (card.completed || notWorked(card)) return null;
   return currentStages(events as StageEventRow[], { [card.id]: card.current_round ?? 1 })[card.id] ?? null;
 }
 
@@ -96,7 +105,7 @@ export function currentStepOf(card: StepCard, events: readonly StageEventRow[]):
  * "Clamp Work").
  */
 export function currentStepsOf(cards: readonly StepCard[], events: readonly StageEventRow[]): Record<string, string> {
-  const live = cards.filter((c) => !c.completed && !refundedCard(c));
+  const live = cards.filter((c) => !c.completed && !notWorked(c));
   const steps = currentStages(events as StageEventRow[], Object.fromEntries(live.map((c) => [c.id, c.current_round ?? 1])));
   const out: Record<string, string> = {};
   for (const c of live) if (steps[c.id]) out[c.id] = steps[c.id];
@@ -114,6 +123,19 @@ export const DONE_NO_STEP_TEXT = "This card is done, so it isn't at any step. Un
  * round (the order page's routes): it isn't worked on.
  */
 export const REFUNDED_NO_STEP_TEXT = "This card was refunded, so it isn't worked on: no step, no Done, no new round. It still goes back to the customer in its bag.";
+
+/**
+ * The 409 for a card that isn't worked on (the step, Done and round routes),
+ * or null for a card that is: REFUNDED_NO_STEP_TEXT for a refunded card,
+ * DNG_NO_STEP_TEXT for a DO NOT WORK / DNG card ("This card is DO NOT WORK /
+ * DNG, so it isn't worked on: no step, no Done, no new round. It goes back to
+ * the customer as is."). Needs the card's `status` and own `tier`.
+ */
+export function noWorkText(card: { status?: string | null; tier?: string | null }): string | null {
+  if (card.status === "refunded") return REFUNDED_NO_STEP_TEXT;
+  if (isDngCard(card)) return DNG_NO_STEP_TEXT;
+  return null;
+}
 
 /**
  * Why a done card can't go in a holder or on a desk (the Scan page, the
@@ -142,14 +164,16 @@ const timeOf = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 :
  * only 'stage_update' and 'round_started' rows of this card are used. A
  * refunded card (`status` 'refunded', when the row has it) is at no step:
  * currentLabel "Refunded", nothing left or next (doneStages keeps the steps
- * it reached this round, for its history).
+ * it reached this round, for its history). A DO NOT WORK / DNG card (its own
+ * `tier` 'dng', when the row has it) the same, with currentLabel "DO NOT WORK".
  */
 export function cardStageState(card: StageCard, events: readonly StageEventRow[]): CardStageState {
   const round = card.current_round ?? 1;
   const completed = !!card.completed;
-  // Refunded (when the row says so): at no step, whatever it reached, and nothing next
-  const refunded = refundedCard(card);
-  // Done or refunded: at no step (currentStepOf, the rule every view follows)
+  // Refunded or DO NOT WORK (when the row says so): at no step, whatever it reached, and nothing next
+  const refunded = notWorked(card);
+  const label = card.status === "refunded" ? REFUNDED_LABEL : DNG_LABEL;
+  // Done, refunded or DO NOT WORK: at no step (currentStepOf, the rule every view follows)
   const current = currentStepOf(card, events);
   const idx = refunded ? -1 : completed ? STAGES.length : stageIndex(current);
 
@@ -190,7 +214,7 @@ export function cardStageState(card: StageCard, events: readonly StageEventRow[]
     completed,
     currentIndex: idx,
     current,
-    currentLabel: refunded ? REFUNDED_LABEL : completed ? DONE_LABEL : current ? adminStageLabel(current) : NOT_STARTED_LABEL,
+    currentLabel: refunded ? label : completed ? DONE_LABEL : current ? adminStageLabel(current) : NOT_STARTED_LABEL,
     doneStages: refunded ? STAGES.filter((s) => reached.has(s)) : completed ? [...STAGES] : STAGES.filter((s) => s !== current && reached.has(s)),
     remainingStages: refunded || completed ? [] : STAGES.filter((s) => s !== current && !reached.has(s)),
     furthestIndex: furthestStageIndex(card.id, round, events),
@@ -206,6 +230,8 @@ export type AdvanceCard = {
   current: string | null;     // current stage this round (null = not started)
   completed: boolean;
   refunded: boolean;
+  /** DO NOT WORK / DNG (cards.tier 'dng'): never moved, like a refunded card. Absent: false. */
+  dng?: boolean;
   awaiting: boolean;          // flagged awaiting_arrival
   round: number;
   /** furthestStageIndex() this round (for the email rule); default: the current step's index. */
@@ -213,7 +239,7 @@ export type AdvanceCard = {
 };
 
 /** Why a card was left alone. `already_there`: it is at the target step already (a repeat changes nothing). */
-export type SkipReason = "different_stage" | "already_there" | "done" | "refunded" | "awaiting_arrival" | "not_on_order";
+export type SkipReason = "different_stage" | "already_there" | "done" | "refunded" | "dng" | "awaiting_arrival" | "not_on_order";
 
 export type AdvancePlan = {
   target: NextStep;
@@ -240,7 +266,7 @@ export type AdvancePlan = {
  * given, else `fromStage` (null = not started); a card at another step by
  * now is skipped (`different_stage`), never overwritten. A card already at
  * the target is skipped as `already_there` (so a repeat changes nothing);
- * done, refunded and not-received cards are skipped too.
+ * done, refunded, DO NOT WORK / DNG and not-received cards are skipped too.
  */
 export function planAdvance(input: {
   cards: readonly AdvanceCard[];
@@ -275,6 +301,7 @@ export function planAdvance(input: {
     const c = byId.get(id);
     if (!c) plan.skipped.push({ cardId: id, reason: "not_on_order", current: null });
     else if (c.refunded) plan.skipped.push({ cardId: id, reason: "refunded", current: c.current });
+    else if (c.dng) plan.skipped.push({ cardId: id, reason: "dng", current: null });
     else if (c.completed) plan.skipped.push({ cardId: id, reason: "done", current: null });
     else if (c.awaiting) plan.skipped.push({ cardId: id, reason: "awaiting_arrival", current: c.current });
     else if (target.kind === "stage" && c.current === target.stage) plan.skipped.push({ cardId: id, reason: "already_there", current: c.current });
@@ -288,11 +315,16 @@ export function planAdvance(input: {
   return { ok: true, plan };
 }
 
-type CompletionCard = { completed: boolean | null; completed_at?: string | null; status: string | null };
+/** `tier`: the card's own tier, when read (a DO NOT WORK / DNG card isn't worked on). */
+type CompletionCard = { completed: boolean | null; completed_at?: string | null; status: string | null; tier?: string | null };
 
-/** A bag is complete when it has a non-refunded card and every non-refunded card is done. */
+/**
+ * A bag is complete when it has a card that is worked on and every such card
+ * is done: refunded and DO NOT WORK / DNG cards don't count, so a DO NOT WORK
+ * bag (or one whose every card was refunded) is never complete.
+ */
 export function isBagComplete(cards: readonly CompletionCard[]): boolean {
-  const live = cards.filter((c) => c.status !== "refunded");
+  const live = cards.filter((c) => !notWorked(c));
   return live.length > 0 && live.every((c) => !!c.completed);
 }
 
@@ -310,7 +342,7 @@ export function bagCompletionPatch(
 ): { completed_at: string | null; completion_seen_at?: null } | null {
   const complete = isBagComplete(cards);
   if (complete && !bag.completed_at) {
-    const last = cards.filter((c) => c.status !== "refunded").map((c) => c.completed_at).filter((t): t is string => !!t)
+    const last = cards.filter((c) => !notWorked(c)).map((c) => c.completed_at).filter((t): t is string => !!t)
       .sort((a, b) => timeOf(a) - timeOf(b)).pop();
     return { completed_at: last ?? now };
   }
@@ -327,11 +359,11 @@ export function keepsHistoricalCompletion(bag: { source?: string | null }, order
   return bag.source === "migration" && ["completed", "shipped_back", "delivered"].includes(orderStatus ?? "");
 }
 
-/** Cards grouped by step for bulk moves: not started, the 8 steps in order, done. Refunded cards are left out. */
-export function stageGroups(cards: readonly { id: string; refunded: boolean; stage: CardStageState }[]): BagStageGroup[] {
+/** Cards grouped by step for bulk moves: not started, the 8 steps in order, done. Refunded and DO NOT WORK / DNG cards are left out. */
+export function stageGroups(cards: readonly { id: string; refunded: boolean; dng?: boolean; stage: CardStageState }[]): BagStageGroup[] {
   const groups = new Map<string, BagStageGroup>();
   for (const c of cards) {
-    if (c.refunded) continue;
+    if (c.refunded || c.dng) continue;
     const key = c.stage.completed ? "done" : c.stage.current ?? "not_started";
     const g = groups.get(key) ?? {
       key,

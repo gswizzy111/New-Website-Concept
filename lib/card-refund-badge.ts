@@ -1,4 +1,5 @@
 import { formatCurrency } from "@/lib/utils";
+import { isDngTier } from "@/lib/intake/codes";
 import type { RefundBadge } from "@/lib/order-refund-badge";
 
 /**
@@ -48,34 +49,40 @@ export function cardRefundBadge(card: CardRefundInput | null | undefined): Refun
 }
 
 export type CardDoneCount = {
-  /** Cards not fully refunded: the ones worked on. */
+  /** Cards worked on: not fully refunded and not DO NOT WORK / DNG. */
   total: number;
   /** Of those, the ones marked done. */
   done: number;
   /** Fully refunded cards, counted apart. */
   refunded: number;
+  /** DO NOT WORK / DNG cards (cards.tier 'dng', not refunded), counted apart. */
+  dng: number;
   /** Every card worked on is done (and there is one). */
   allDone: boolean;
-  /** "3/3 done · 1 refunded", "0/2 done", "Every card refunded"; "" for no cards. */
+  /** "3/3 done · 1 refunded", "3/3 done · 1 DNG", "0/2 done", "Every card refunded", "Every card DNG"; "" for no cards. */
   text: string;
 };
 
 /**
- * The order page's "N/M done" pill: fully refunded cards are counted apart
- * ("3/3 done · 1 refunded"), so the pill turns green once every card that is
- * worked on is done. Every card refunded: "Every card refunded".
+ * The order page's "N/M done" pill: fully refunded cards and DO NOT WORK /
+ * DNG cards aren't worked on, so they are counted apart ("3/3 done · 1
+ * refunded", "3/3 done · 1 DNG") and the pill turns green once every card
+ * that is worked on is done. No card worked on: "Every card refunded",
+ * "Every card DNG", or both counts ("1 refunded · 2 DNG").
  */
-export function cardDoneCount(cards: readonly { completed?: boolean | null; status?: string | null }[]): CardDoneCount {
-  const live = cards.filter((c) => !isCardRefunded(c));
-  const refunded = cards.length - live.length;
+export function cardDoneCount(cards: readonly { completed?: boolean | null; status?: string | null; tier?: string | null }[]): CardDoneCount {
+  const refunded = cards.filter((c) => isCardRefunded(c)).length;
+  const dng = cards.filter((c) => !isCardRefunded(c) && isDngTier(c.tier)).length;
+  const live = cards.filter((c) => !isCardRefunded(c) && !isDngTier(c.tier));
   const done = live.filter((c) => !!c.completed).length;
   const allDone = live.length > 0 && done === live.length;
+  const apart = [refunded ? `${refunded} refunded` : "", dng ? `${dng} DNG` : ""].filter(Boolean).join(" · ");
   const text = cards.length === 0
     ? ""
     : live.length === 0
-      ? "Every card refunded"
-      : `${done}/${live.length} done${refunded ? ` · ${refunded} refunded` : ""}`;
-  return { total: live.length, done, refunded, allDone, text };
+      ? !dng ? "Every card refunded" : !refunded ? "Every card DNG" : apart
+      : `${done}/${live.length} done${apart ? ` · ${apart}` : ""}`;
+  return { total: live.length, done, refunded, dng, allDone, text };
 }
 
 /** Under a refunded card on the staff pages: it isn't worked on, and it still goes back in its bag. */

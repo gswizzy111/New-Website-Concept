@@ -4,6 +4,7 @@ import type { DeskCard } from "@/lib/intake/tracking/desk";
 import type { LocationKind } from "@/lib/intake/tracking/types";
 import { productImage } from "@/lib/thumbnail";
 import { formatCurrency } from "@/lib/utils";
+import { DNG_LABEL } from "@/lib/intake/no-work";
 import type { GridPhoto, PhotoGroup } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
 
 /**
@@ -31,6 +32,8 @@ export type DeskPanelCard = {
   receivingUrl: string;
   step: { label: string; round: number | null; done: boolean };
   refunded: boolean;
+  /** DO NOT WORK / DNG (lib/intake/no-work.ts): not worked on, as a refunded card; never both (refunded wins). */
+  dng: boolean;
   due: { text: string; hint: string | null; overdue: boolean } | null;
   declaredValue: string | null;
   /** When it was put on the desk (ISO, for "2 h") and as text ("Nov 24, 2026, 3:12 PM"). */
@@ -88,12 +91,15 @@ export function deskPhotoGroups(card: Pick<DeskCard, "receivingPhotos" | "custom
 }
 
 export function deskPanelCard(c: DeskCard): DeskPanelCard {
+  // DO NOT WORK / DNG: at no step, never done, never overdue (it isn't worked on)
+  const dng = !c.refunded && !!c.dng;
+  const noWork = c.refunded || dng;
   const name = c.name?.trim() || "Card";
   const label = c.code ? `${c.code} ${name}` : name;
   const details = [c.year?.trim(), c.set?.trim(), c.number?.trim() ? `#${c.number.trim()}` : null, c.variation]
     .filter(Boolean).join(" · ") || "No year, set or number";
   const due = c.dueDate
-    ? { text: dayText(c.dueDate), hint: dueHint(c.dueDate), overdue: !c.done && !c.refunded && (daysUntil(c.dueDate) ?? 0) < 0 }
+    ? { text: dayText(c.dueDate), hint: dueHint(c.dueDate), overdue: !c.done && !c.refunded && !dng && (daysUntil(c.dueDate) ?? 0) < 0 }
     : null;
   return {
     id: c.id,
@@ -108,9 +114,14 @@ export function deskPanelCard(c: DeskCard): DeskPanelCard {
     orderUrl: c.orderUrl,
     cardUrl: c.cardUrl,
     receivingUrl: `/admin/receiving/${encodeURIComponent(c.orderId)}#card-${c.id}`,
-    // Refunded: no step (it isn't worked on), whatever it reached; Done: no step either
-    step: { label: c.refunded ? "Refunded" : c.done ? "Done" : c.stageLabel, round: c.round > 1 && !c.refunded ? c.round : null, done: c.done && !c.refunded },
+    // Refunded or DO NOT WORK: no step (it isn't worked on), whatever it reached; Done: no step either
+    step: {
+      label: c.refunded ? "Refunded" : dng ? DNG_LABEL : c.done ? "Done" : c.stageLabel,
+      round: c.round > 1 && !noWork ? c.round : null,
+      done: c.done && !noWork,
+    },
     refunded: c.refunded,
+    dng,
     due,
     declaredValue: c.declaredValueCents ? formatCurrency(c.declaredValueCents) : null,
     onDeskSince: c.locatedAt,

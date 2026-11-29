@@ -14,6 +14,8 @@ export type ShipRow = {
   bagCode: string | null;
   done: boolean;
   refunded: boolean;
+  /** DO NOT WORK / DNG: not worked on, it goes back in the box as it is. */
+  dng?: boolean;
   /**
    * Came in through Receiving (in a tier bag or received_at set): the tracking
    * actions (Mark done, Taken out) accept it. Older cards are marked done on

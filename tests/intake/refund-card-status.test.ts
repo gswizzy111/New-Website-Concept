@@ -58,13 +58,13 @@ test("a card's refund badge: Refunded (its whole price went back), Partly refund
 
 test("the order page's done pill counts refunded cards apart and is all done once every other card is", () => {
   const c = (completed: boolean, status = "active") => ({ completed, status });
-  assert.deepEqual(cardDoneCount([c(true), c(true), c(true), c(false, "refunded")]), { total: 3, done: 3, refunded: 1, allDone: true, text: "3/3 done · 1 refunded" });
-  assert.deepEqual(cardDoneCount([c(true), c(false), c(false, "refunded")]), { total: 2, done: 1, refunded: 1, allDone: false, text: "1/2 done · 1 refunded" });
+  assert.deepEqual(cardDoneCount([c(true), c(true), c(true), c(false, "refunded")]), { total: 3, done: 3, refunded: 1, dng: 0, allDone: true, text: "3/3 done · 1 refunded" });
+  assert.deepEqual(cardDoneCount([c(true), c(false), c(false, "refunded")]), { total: 2, done: 1, refunded: 1, dng: 0, allDone: false, text: "1/2 done · 1 refunded" });
   // A refunded card that was ticked done before its refund still counts apart, never as done
-  assert.deepEqual(cardDoneCount([c(false), c(true, "refunded")]), { total: 1, done: 0, refunded: 1, allDone: false, text: "0/1 done · 1 refunded" });
-  assert.deepEqual(cardDoneCount([c(true), c(false)]), { total: 2, done: 1, refunded: 0, allDone: false, text: "1/2 done" });
-  assert.deepEqual(cardDoneCount([c(false, "refunded"), c(true, "refunded")]), { total: 0, done: 0, refunded: 2, allDone: false, text: "Every card refunded" });
-  assert.deepEqual(cardDoneCount([]), { total: 0, done: 0, refunded: 0, allDone: false, text: "" });
+  assert.deepEqual(cardDoneCount([c(false), c(true, "refunded")]), { total: 1, done: 0, refunded: 1, dng: 0, allDone: false, text: "0/1 done · 1 refunded" });
+  assert.deepEqual(cardDoneCount([c(true), c(false)]), { total: 2, done: 1, refunded: 0, dng: 0, allDone: false, text: "1/2 done" });
+  assert.deepEqual(cardDoneCount([c(false, "refunded"), c(true, "refunded")]), { total: 0, done: 0, refunded: 2, dng: 0, allDone: false, text: "Every card refunded" });
+  assert.deepEqual(cardDoneCount([]), { total: 0, done: 0, refunded: 0, dng: 0, allDone: false, text: "" });
   // A partly refunded card is worked on as any card
   assert.equal(cardDoneCount([{ completed: true, status: "in_progress" }]).text, "1/1 done");
 });

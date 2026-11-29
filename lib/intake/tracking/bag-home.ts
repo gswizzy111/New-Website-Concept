@@ -306,8 +306,12 @@ export function bagPlaceOf(input: {
   bag: { id: string; bag_code: string; location_id: string | null };
   customer: string | null;
   location: LocationRef | null;
-  /** `inBag` false: a done (or refunded) card still out of the bag (isBackInBag), so the bag isn't finished yet. */
-  cards: readonly { completed: boolean; refunded: boolean; inBag?: boolean }[];
+  /**
+   * `inBag` false: a done (or refunded, or DO NOT WORK) card still out of the
+   * bag (isBackInBag), so the bag isn't finished yet. `dng`: DO NOT WORK /
+   * DNG, not worked on (never counted; a bag of them is never finished).
+   */
+  cards: readonly { completed: boolean; refunded: boolean; dng?: boolean; inBag?: boolean }[];
   opened?: boolean;
   returned?: number;
   /** "Platinum" (the order's other bags are told apart by it). */
@@ -317,7 +321,7 @@ export function bagPlaceOf(input: {
   /** How many tier bags the order has (2+: the put-back sentence names the bag by tier and Bag ID). */
   orderBagCount?: number;
 }): TrackBagPlace {
-  const live = input.cards.filter((c) => !c.refunded);
+  const live = input.cards.filter((c) => !c.refunded && !c.dng);
   const done = live.filter((c) => c.completed).length;
   return {
     id: input.bag.id,

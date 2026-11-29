@@ -144,9 +144,10 @@ export function pickerOutcome(target: string, requested: number, res: PickerResp
   if (n("done") && (moved || n("done") < (res.skipped ?? []).length)) parts.push(`${n("done")} already done.`);
   if (n("awaiting_arrival")) parts.push(`${cards(n("awaiting_arrival"))} not received yet.`);
   if (n("refunded")) parts.push(`${cards(n("refunded"))} refunded.`);
+  if (n("dng")) parts.push(`${cards(n("dng"))} DO NOT WORK: not worked on.`);
   if (n("not_on_order")) parts.push(`${cards(n("not_on_order"))} not on this order.`);
   if (!parts.length) parts.push("Nothing changed.");
-  const warn = !moved || ["different_stage", "awaiting_arrival", "refunded", "not_on_order"].some((r) => n(r) > 0);
+  const warn = !moved || ["different_stage", "awaiting_arrival", "refunded", "dng", "not_on_order"].some((r) => n(r) > 0);
   const notes = target === DONE_TARGET ? orderCompletionNotes([res.orderCompletion]) : [];
   return { tone: warn ? "warn" : "ok", text: parts.join(" "), ...(notes.length ? { notes } : {}) };
 }

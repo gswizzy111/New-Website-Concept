@@ -1,6 +1,7 @@
 import type { createAdminClient } from "@/lib/supabase/admin";
 import { fetchAll } from "@/lib/fetch-all";
 import { TIER_MAX_SLOTS } from "@/lib/site-config";
+import { isDngTier } from "@/lib/intake/codes";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -23,6 +24,24 @@ export function tierMaxSlots(tierId: string, dbMaxSlots: number | null | undefin
 }
 
 /**
+ * Does this tier take tier slots? Every tier but DO NOT WORK / DNG ('dng', a
+ * staff-only card tier, $0, not worked on; lib/intake/codes.ts): an order's
+ * DNG cards never take a slot or put the order in a "dng" count.
+ */
+export function takesTierSlot(tier: string | null | undefined): tier is string {
+  return !!tier && !isDngTier(tier);
+}
+
+/**
+ * The tiers one order counts in: its tier (orders.restoration_tier), else
+ * each of its cards' tiers once, DO NOT WORK / DNG never.
+ */
+export function slotTiersOfOrder(restorationTier: string | null | undefined, cardTiers: readonly (string | null | undefined)[]): string[] {
+  if (restorationTier) return takesTierSlot(restorationTier) ? [restorationTier] : [];
+  return [...new Set(cardTiers.filter(takesTierSlot))];
+}
+
+/**
  * The slots each restoration tier has taken. One slot is one order, whatever
  * its card count. An order counts in its tier (orders.restoration_tier); an
  * order with cards on several tiers (no restoration_tier) counts once in each
@@ -30,7 +49,8 @@ export function tierMaxSlots(tierId: string, dbMaxSlots: number | null | undefin
  * 'paid') and, unless `paidOnly`, checkouts still in progress (pending, not
  * cancelled, started in the last SLOT_HOLD_MINUTES), placed since the slots last
  * opened (store_config slots_opened_at; null: all time). A tier's max_slots
- * (restoration_settings) is a number of orders. Throws if it can't be read.
+ * (restoration_settings) is a number of orders. DO NOT WORK / DNG cards take
+ * no slot (takesTierSlot). Throws if it can't be read.
  */
 export async function tierSlotUsage(
   admin: Admin,
@@ -45,7 +65,10 @@ export async function tierSlotUsage(
   const { data, error } = await admin.rpc("tier_slot_orders", { p_since: slotsOpenedAt, p_pending_since: pendingSince });
   if (!error) {
     const usage: Record<string, number> = {};
-    for (const row of (data ?? []) as { tier: string; orders: number }[]) usage[row.tier] = Number(row.orders) || 0;
+    for (const row of (data ?? []) as { tier: string; orders: number }[]) {
+      // tier_slot_orders lists a card tier of an order without restoration_tier, DNG too: never a slot
+      if (takesTierSlot(row.tier)) usage[row.tier] = Number(row.orders) || 0;
+    }
     return usage;
   }
   console.warn("tier_slot_orders unavailable, counting orders directly:", error.message);
@@ -65,10 +88,7 @@ export async function tierSlotUsage(
     const holds = order.payment_status === "paid"
       || (!paidOnly && order.payment_status === "pending" && order.status !== "cancelled" && new Date(order.created_at).getTime() >= pendingSinceMs);
     if (!holds) continue;
-    const tiers = order.restoration_tier
-      ? [order.restoration_tier]
-      : [...new Set((order.cards ?? []).map((c) => c.tier).filter((t): t is string => !!t))];
-    for (const tier of tiers) usage[tier] = (usage[tier] ?? 0) + 1;
+    for (const tier of slotTiersOfOrder(order.restoration_tier, (order.cards ?? []).map((c) => c.tier))) usage[tier] = (usage[tier] ?? 0) + 1;
   }
   return usage;
 }

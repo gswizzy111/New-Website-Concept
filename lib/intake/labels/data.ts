@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAll } from "@/lib/fetch-all";
-import { cardCode, qrUrl, tierDisplayName, tierRank } from "@/lib/intake/codes";
+import { cardCode, isDngTier, qrUrl, tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { PREGRADE_SERVICE_IDS, pregradeOnLabel } from "@/lib/pregrade";
 import type { BagSummary } from "@/lib/intake/types";
@@ -129,13 +129,15 @@ export async function loadLabelBags(
         labelPrintedAt: b.label_printed_at,
         bagCode: b.bag_code,
         qrUrl: qrUrl(b.bag_code),
-        tierName: tierDisplayName(b.tier, names),
+        // A DO NOT WORK bag: "DNG" by the DO NOT WORK pill (lib/intake/labels/layout.ts DNG_MARK)
+        tierName: isDngTier(b.tier) ? "DNG" : tierDisplayName(b.tier, names),
         orderNumber,
         customerName: order?.customer_name ?? "",
         receivedOn: b.received_on,
         dueDate: b.due_date,
         dueStatus: b.due_status,
         ...(refundedOrders.has(b.order_id) ? { refunded: true } : {}),
+        ...(isDngTier(b.tier) ? { dng: true } : {}),
         cards: (cardsByBag.get(b.id) ?? [])
           .sort((x, y) => (x.card_seq ?? 0) - (y.card_seq ?? 0))
           .map((c) => ({

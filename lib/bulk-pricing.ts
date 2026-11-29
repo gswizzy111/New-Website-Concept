@@ -1,4 +1,5 @@
 import type { RestorationTierId } from "@/lib/restoration-tiers";
+import { isDngTier } from "@/lib/intake/codes";
 
 /**
  * Bulk pricing: an order of 10+ cards gets 10% off the per-card price, 20+
@@ -28,6 +29,15 @@ const EXCLUDED_TIERS: RestorationTierId[] = ["elite"];
 
 export function isBulkEligible(tierId: RestorationTierId | string | null | undefined): boolean {
   return !!tierId && !EXCLUDED_TIERS.includes(tierId as RestorationTierId);
+}
+
+/**
+ * The cards on an order that count toward bulk pricing: all but DO NOT WORK /
+ * DNG ones (cards.tier 'dng', staff only, $0, not worked on; lib/intake/codes.ts).
+ * The add-cards route and the order page's Add cards form count with it.
+ */
+export function bulkCardCount(cards: readonly { tier?: string | null }[]): number {
+  return cards.filter((c) => !isDngTier(c.tier)).length;
 }
 
 /** The bulk discount percent for an order with this many cards (0 below 10). */

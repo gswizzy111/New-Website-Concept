@@ -16,7 +16,7 @@ import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { holdsOneCard, isSlot, locationRef } from "@/lib/intake/tracking/places";
 import { loadCardSummaries } from "@/lib/intake/tracking/resolve";
 import { sendStageUpdateEmail } from "@/lib/intake/tracking/stage-email";
-import { isReceived, isRefunded, type TrackCardRow } from "@/lib/intake/tracking/summaries";
+import { isDngRow, isReceived, isRefunded, type TrackCardRow } from "@/lib/intake/tracking/summaries";
 import type {
   CapacityConflict, HolderFull, LocationRef, LocationRow, MoveAction, TrackActionResponse, TrackCardResult, TrackCardSummary,
 } from "@/lib/intake/tracking/types";
@@ -101,7 +101,7 @@ async function placeByCode(admin: SupabaseClient, raw: string): Promise<{ loc: L
 const planLocation = (l: LocationRow): PlanLocation => ({ id: l.id, code: l.code, name: l.name, kind: l.kind, stage: l.stage });
 
 /** A card as the planner sees it (its step from the order's stage events). */
-export function planCardOf(c: TrackCardRow, ctx: Pick<OrdersContext, "events">): PlanCard {
+export function planCardOf(c: TrackCardRow, ctx: Pick<OrdersContext, "events"> & Partial<Pick<OrdersContext, "orders">>): PlanCard {
   const events = ctx.events.get(c.order_id) ?? [];
   const st = cardStageState({ id: c.id, completed: c.completed, current_round: c.current_round }, events);
   return {
@@ -112,6 +112,7 @@ export function planCardOf(c: TrackCardRow, ctx: Pick<OrdersContext, "events">):
     bagId: c.bag_id,
     locationId: c.location_id,
     refunded: isRefunded(c),
+    dng: isDngRow(c, ctx.orders?.get(c.order_id)?.restoration_tier),
     received: isReceived(c),
     completed: st.completed,
     current: st.current,

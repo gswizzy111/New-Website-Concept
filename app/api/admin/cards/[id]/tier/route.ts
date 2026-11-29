@@ -4,7 +4,11 @@ import { TIER_CHANGE_TIERS, changeCardTier, tierChangeResponse } from "@/lib/int
 
 /**
  * Switch one card's tier (e.g. one card on a prep order to a restoration).
- * Price and payment are left as they are.
+ * Price and payment are left as they are, and the customer isn't emailed.
+ * TIER_CHANGE_TIERS (lib/intake/retier.ts) includes DO NOT WORK / DNG ('dng',
+ * staff only, $0): switching to or from it moves no money either, and a
+ * bagged card moves into the order's DNG bag (X), or out of it, after the
+ * same confirm as any tier.
  *
  * PATCH { tier, confirmMove?: boolean }
  * -> 200 { ok: true }                       the card isn't in a bag of another tier (as before)

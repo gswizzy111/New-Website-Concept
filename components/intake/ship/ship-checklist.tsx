@@ -51,15 +51,24 @@ function StatusLine({ row, trackPlaces }: { row: ShipRow; trackPlaces: boolean }
       <div className="mt-1.5 text-sm text-amber-900">
         <p className="flex items-start gap-1.5">
           <TriangleAlert aria-hidden className="size-5 shrink-0 text-amber-700" strokeWidth={1.75} />
-          <span><span className="font-bold">Still {stillOutPhrase(row.place)}</span> · {row.refunded ? "refunded" : "marked done"}</span>
+          <span><span className="font-bold">Still {stillOutPhrase(row.place)}</span> · {row.refunded ? "refunded" : row.dng ? "DO NOT WORK" : "marked done"}</span>
         </p>
         <p className="ml-6.5 text-xs">
           {row.inSlot
             ? <>Check it isn&apos;t still there. Once it&apos;s out, tap Taken out.</>
-            : <>{row.refunded ? "Refunded cards" : "Done cards"} go back in their bag. Once it&apos;s in, tap Back in its bag.</>}
+            : <>{row.refunded ? "Refunded cards" : row.dng ? "DO NOT WORK cards" : "Done cards"} go back in their bag. Once it&apos;s in, tap Back in its bag.</>}
           {seen ? ` (${seen})` : ""}
         </p>
       </div>
+    );
+  }
+  if (row.status === "dng") {
+    // DO NOT WORK / DNG: not worked on, it goes back in the box as it is
+    return (
+      <p data-ship-dng className="mt-1.5 flex flex-wrap items-start gap-1.5 text-sm font-semibold text-red-900">
+        <Ban aria-hidden className="size-5 shrink-0" strokeWidth={1.75} />
+        <span><span className="rounded-full bg-red-700 px-2 py-0.5 text-xs font-black uppercase tracking-wide text-white ring-1 ring-black">DO NOT WORK</span>{row.received ? " · goes back in the box as it is" : " · not here"}</span>
+      </p>
     );
   }
   if (row.status === "refunded") {
@@ -269,6 +278,7 @@ export function ShipChecklist({
               {counts.notDone ? ` · ${counts.notDone} not marked done` : ""}
               {counts.inSlot ? ` · ${counts.inSlot} still out of the bag` : ""}
               {counts.refunded ? ` · ${counts.refunded} refunded` : ""}
+              {counts.dng ? ` · ${counts.dng} DO NOT WORK` : ""}
               {counts.notReceived ? ` · ${counts.notReceived} never arrived` : ""}
               {refreshing ? " · updating…" : ""}
             </p>

@@ -24,6 +24,7 @@ export const TIER_LETTERS: Readonly<Record<string, string>> = {
   elite: "D",          // Diamond
   fast_pass: "F",      // Fast Pass
   prep: "R",           // PSA Prep
+  dng: "X",            // DO NOT WORK / DNG (staff only, $0)
 };
 
 /** Built-in tier names; the pages prefer restoration_settings.display_name when it exists. */
@@ -35,15 +36,40 @@ export const TIER_NAMES: Readonly<Record<string, string>> = {
   elite: "Diamond",
   fast_pass: "Fast Pass",
   prep: "Prep",
+  dng: "DO NOT WORK / DNG",
 };
 
-/** Bag and label order: fastest tier first, prep last, unknown tiers after. */
-export const TIER_ORDER: readonly string[] = ["fast_pass", "elite", "ultra_premium", "premium", "expedited", "regular", "prep"];
+/**
+ * Bag and label order: fastest tier first, prep, then DO NOT WORK / DNG (its
+ * own bag, listed apart), unknown tiers after.
+ */
+export const TIER_ORDER: readonly string[] = ["fast_pass", "elite", "ultra_premium", "premium", "expedited", "regular", "prep", "dng"];
+
+/**
+ * DO NOT WORK / DNG (owner, Nov 29 2026: "on some dropoff orders, there are
+ * cards we simply dont work on ... can we have one that says "DO NOT
+ * WORK/DNG" and costs $0"): a card-level tier staff pick for a card that
+ * isn't worked on. It is tracked like any card (Card ID, photos, place) in
+ * its own bag (letter X), costs $0, gets no step, no Done and no due date,
+ * and goes back to the customer as is, in another bag's package. Staff only:
+ * it is never in restoration_settings, the public tier lists or a checkout,
+ * and never an order's restoration_tier. The work rule is in
+ * lib/intake/no-work.ts.
+ */
+export const DNG_TIER = "dng";
+/** "DO NOT WORK / DNG", exactly as staff see it in every tier list. */
+export const DNG_TIER_NAME = TIER_NAMES[DNG_TIER];
+
+/** The DO NOT WORK / DNG tier (cards.tier 'dng', any case or spacing)? */
+export function isDngTier(tier: string | null | undefined): boolean {
+  return (tier ?? "").trim().toLowerCase() === DNG_TIER;
+}
 
 /** A stored tier as lib/intake uses it: trimmed, 'prep_standard' -> 'prep', blank -> null. */
 export function normalizeTier(tier: string | null | undefined): string | null {
   const t = (tier ?? "").trim();
   if (!t) return null;
+  if (t.toLowerCase() === "dng") return "dng";
   return t === "prep_standard" ? "prep" : t;
 }
 

@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAll } from "@/lib/fetch-all";
 import { PREVIEW_MESSAGE, PREVIEW_MODE } from "@/lib/preview";
 import { setOrderStatus } from "@/lib/order-status";
-import { tierDisplayName, tierRank } from "@/lib/intake/codes";
+import { DNG_TIER_NAME, isDngTier, tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { chunks, loadOrdersContext, type OrdersContext } from "@/lib/intake/tracking/context";
 import { cardOutPhrase, isBackInBag } from "@/lib/intake/tracking/bag-home";
 import { isRefundedOrder } from "@/lib/intake/refunded-order";
@@ -15,7 +15,7 @@ import {
 } from "@/lib/intake/shipping/bag-label";
 import { sendReturnShippedEmail } from "@/lib/intake/shipping/shipped-email";
 import {
-  appendNote, bagInsuranceFloorCents, bagLabelStatusBlock, cardList, CLAIM_STALE_MS, everyBagDelivered, everyBagShipped, LABEL_SHIPMENT_STATUSES, labelHistory,
+  appendNote, bagInsuranceFloorCents, bagLabelStatusBlock, cardList, CLAIM_STALE_MS, DNG_BAG_TEXT, dngCarrier, dngShipsAlone, everyBagDelivered, everyBagShipped, LABEL_SHIPMENT_STATUSES, labelHistory,
   latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, returningBags,
   SENT_SHIPMENT_STATUSES, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView,
   type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderReturnShipping, type PackingNext,
@@ -257,12 +257,53 @@ function wholeOrderLabel(order: Pick<OrderRow, "return_label_url" | "tracking_nu
   return { labelUrl: order.return_label_url, trackingNumber: order.tracking_number ?? null };
 }
 
+const orderCards = (c: BagContext) => c.ctx.cards.filter((x) => x.order_id === c.order.id);
+
 function bagCheck(c: BagContext): ShipCheckResponse {
   const order = c.ctx.orders.get(c.order.id) ?? {
     id: c.order.id, order_number: c.order.order_number, customer_name: c.order.customer_name ?? null,
     customer_email: c.order.customer_email ?? null, status: c.order.status, restoration_tier: null,
   };
-  return buildShipCheck({ scope: "bag", order, bags: [c.bag], cards: c.ctx.cards.filter((x) => x.bag_id === c.bag.id), ctx: c.ctx });
+  return buildShipCheck({
+    scope: "bag", order, bags: [c.bag], cards: c.ctx.cards.filter((x) => x.bag_id === c.bag.id), ctx: c.ctx,
+    dngShipsAlone: dngShipsAlone(orderCards(c)),
+  });
+}
+
+/**
+ * The order's DO NOT WORK / DNG cards this bag's package takes (dngCarrier
+ * in lib/intake/shipping/types.ts): their ship check rows (status "dng" in
+ * their bag, "in_slot" while still out), [] when it takes none. A refunded
+ * order's bags ship as they are (none).
+ */
+function dngCardsFor(c: BagContext, shipments: readonly BagShipmentRow[] = c.shipments): ShipCheckResponse["cards"] {
+  if (c.refundedOrder) return [];
+  const d = dngCarrier(c.bags, orderCards(c), shipments);
+  if (!d.listOn.includes(c.bag.id)) return [];
+  const ids = new Set(d.dngCardIds);
+  const order = c.ctx.orders.get(c.order.id);
+  if (!order) return [];
+  const rows = c.ctx.cards.filter((x) => ids.has(x.id));
+  return buildShipCheck({ scope: "order", order, bags: c.bags.filter((b) => rows.some((x) => x.bag_id === b.id)), cards: rows, ctx: c.ctx }).cards;
+}
+
+/** Why this bag says nothing about the DNG cards, in one line (PackingResponse.dngNote), or null. */
+function dngNoteFor(c: BagContext): string | null {
+  if (c.refundedOrder) return null;
+  const cards = orderCards(c);
+  if (isDngTier(c.bag.tier) && !dngShipsAlone(cards)) return DNG_BAG_TEXT;
+  const d = dngCarrier(c.bags, cards, c.shipments);
+  if (!d.dngCardIds.length || !d.carrier || d.carrier === c.bag.id) return null;
+  const carrier = c.bags.find((b) => b.id === d.carrier);
+  return carrier ? `The ${DNG_TIER_NAME} cards go back in bag ${carrier.bag_code}'s package.` : null;
+}
+
+/** The DNG cards to add that are still out of their bag (a holder, a desk): the label waits for them. */
+function dngOutText(cards: ShipCheckResponse["cards"]): string | null {
+  const out = cards.filter((x) => x.status === "in_slot");
+  if (!out.length) return null;
+  const list = cardList(out.map((x) => `${x.code ?? x.name ?? "a card"}${x.location ? ` (${cardOutPhrase(x.location)})` : ""}`), 3);
+  return `${out.length === 1 ? "1 DO NOT WORK card goes in this package and is" : `${out.length} DO NOT WORK cards go in this package and are`} still out of its bag: ${list}. Put ${out.length === 1 ? "it" : "them"} back in the bag first.`;
 }
 
 /**
@@ -278,16 +319,24 @@ export const REFUNDED_BAG_TEXT = "Every card in this bag was refunded, so it get
  * it like a done one ("1 card is still in a holder (CLAMP 07)."). `refundedOrder`: a refunded order's cards go back as they are (done
  * or not, refunded ones too): each only has to be back in the bag.
  */
-export function shipCheckBlock(check: ShipCheckResponse, opts: { refundedOrder?: boolean } = {}): string | null {
+export function shipCheckBlock(check: ShipCheckResponse, opts: { refundedOrder?: boolean; dngShipsAlone?: boolean } = {}): string | null {
   if (opts.refundedOrder) {
     if (check.cards.length === 0) return "This bag has no cards: there is nothing to ship.";
     const out = check.cards.filter((c) => !isBackInBag(c.location));
     return out.length ? outOfBagText(out) : null;
   }
   if (check.ready) return null;
-  // Refunded cards aren't worked on but still go back in their bag: only one still out of it holds the bag
-  const live = check.cards.filter((c) => !(c.refunded ?? c.status === "refunded"));
-  if (live.length === 0) return REFUNDED_BAG_TEXT;
+  // Refunded and DO NOT WORK cards aren't worked on but still go back in their bag: only one still out of it holds the bag
+  const live = check.cards.filter((c) => !(c.refunded ?? c.status === "refunded") && !c.dng);
+  if (live.length === 0) {
+    const dng = check.cards.some((c) => c.dng);
+    if (dng && !opts.dngShipsAlone) return DNG_BAG_TEXT;
+    if (dng) {
+      const out = check.cards.filter((c) => c.status === "in_slot");
+      return out.length ? outOfBagText(out) : null;
+    }
+    return REFUNDED_BAG_TEXT;
+  }
   const parts: string[] = [];
   const notDone = live.filter((c) => c.status === "not_done");
   const inSlot = check.cards.filter((c) => c.status === "in_slot");
@@ -414,8 +463,9 @@ async function readValueCards(admin: SupabaseClient, orderId: string): Promise<V
  * card of the order, exactly what the order page's label declares;
  * otherwise only this bag's cards (an unreceived card isn't in the box).
  */
-function customsCardsFor(valueCards: readonly ValueCard[], bagId: string, bagIsWholeOrder: boolean): CustomsCard[] {
-  const cards = bagIsWholeOrder ? valueCards : valueCards.filter((c) => c.bag_id === bagId);
+function customsCardsFor(valueCards: readonly ValueCard[], bagId: string, bagIsWholeOrder: boolean, carried: readonly string[] = []): CustomsCard[] {
+  // (and the order's DO NOT WORK cards when this package takes them: dngCardsFor)
+  const cards = bagIsWholeOrder ? valueCards : valueCards.filter((c) => c.bag_id === bagId || carried.includes(c.id));
   return cards.map((c) => ({ card_name: c.card_name ?? "", estimated_value_cents: c.estimated_value_cents ?? null }));
 }
 
@@ -526,7 +576,9 @@ function bagState(c: BagContext, now: Date) {
   const orderLabel = live ? null : wholeOrderLabel(c.order, c.shipments);
   const addr = returnAddress(c.order);
   const statusBlock = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: !!pendingReplacement(c.shipments, c.bag.id) });
-  const checkBlock = shipCheckBlock(check, { refundedOrder: c.refundedOrder });
+  const checkBlock = shipCheckBlock(check, { refundedOrder: c.refundedOrder, dngShipsAlone: dngShipsAlone(orderCards(c)) })
+    // The DO NOT WORK cards this package takes wait in their bag, never in a holder
+    ?? (live ? null : dngOutText(dngCardsFor(c)));
 
   let next: PackingNext = "blocked";
   let blocked: string | null = null;
@@ -659,6 +711,11 @@ export async function loadPacking(
     blocked,
     next,
     ...(ctx.refundedOrder ? { refundedOrder: true as const } : {}),
+    ...((() => {
+      const dngCards = dngCardsFor(ctx);
+      const dngNote = dngNoteFor(ctx);
+      return { ...(dngCards.length ? { dngCards } : {}), ...(dngNote ? { dngNote } : {}) };
+    })()),
     ...(live?.status === "claimed" && boughtOnClaim(live) ? { unsavedLabel: { labelUrl: boughtOnClaim(live)!.labelUrl } } : {}),
     ...(notice ? { notice } : {}),
   };
@@ -667,7 +724,7 @@ export async function loadPacking(
     try {
       const quoted = await getReturnRates({
         order: ctx.order,
-        customsCards: async () => customsCardsFor(await readValueCards(admin, ctx.order.id), ctx.bag.id, bagIsWholeOrder(ctx)),
+        customsCards: async () => customsCardsFor(await readValueCards(admin, ctx.order.id), ctx.bag.id, bagIsWholeOrder(ctx), dngCardsFor(ctx).map((x) => x.id)),
       }, deps.shippo ?? liveShippo);
       if (quoted.ok) response.rates = quoted.rates;
       else response.ratesError = quoted.error;
@@ -1009,9 +1066,11 @@ export async function buyBagLabel(
   // A refunded order's cards all go back (refunded ones too): they are what is in its packages
   const liveCount = returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder).length;
   const liveValueCards = valueCards.filter((x) => ctx.refundedOrder || x.status !== "refunded");
-  const bagValueCards = liveValueCards.filter((x) => x.bag_id === bag.id);
+  // The DO NOT WORK cards this package takes count in what is in it (customs, insurance share)
+  const carried = dngCardsFor(ctx).map((x) => x.id);
+  const bagValueCards = liveValueCards.filter((x) => x.bag_id === bag.id || carried.includes(x.id));
   const wholeOrder = bagIsWholeOrder(ctx);
-  const customsCards = async () => customsCardsFor(valueCards, bag.id, wholeOrder);
+  const customsCards = async () => customsCardsFor(valueCards, bag.id, wholeOrder, carried);
   const insuranceCents = returnInsuranceCents(bagInsuranceFloorCents(order, bagValueCards, liveValueCards, liveCount), input.insuranceDeclaredValueCents);
 
   // The rate: the one chosen on the page, else (one tap) the service the customer paid for, else the cheapest
@@ -1136,7 +1195,9 @@ export async function markBagShipped(
   const allShipped = ctx.refundedOrder
     ? liveBagList.every((b) => shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)))
     : everyBagShipped(ctx.bags, ctx.ctx.cards, shipments);
-  const bagCards = ctx.ctx.cards.filter((x) => x.bag_id === bag.id && (ctx.refundedOrder || x.status !== "refunded"));
+  // (with the DO NOT WORK cards that went in this package: dngCardsFor, once this bag's label is the order's first)
+  const carriedIds = new Set(dngCardsFor(ctx, shipments).map((x) => x.id));
+  const bagCards = ctx.ctx.cards.filter((x) => (x.bag_id === bag.id && (ctx.refundedOrder || x.status !== "refunded")) || carriedIds.has(x.id));
   const names = cardList(bagCards.map((x) => x.card_name ?? "").filter(Boolean));
   const tracking = shipment.tracking_number;
 
@@ -1245,7 +1306,7 @@ export async function bagShipmentsHoldDelivery(admin: SupabaseClient, orderId: s
 
 // ─── Delivered (sync-delivered) ──────────────────────────────────────────────
 
-type DeliveryCard = { id: string; order_id: string; bag_id: string | null; status: string | null; awaiting_arrival: boolean | null; completed: boolean | null };
+type DeliveryCard = { id: string; order_id: string; bag_id: string | null; status: string | null; tier: string | null; awaiting_arrival: boolean | null; completed: boolean | null };
 type DeliveryBag = { id: string; order_id: string; bag_code: string; tier: string };
 
 export type BagDeliveries = {
@@ -1327,7 +1388,7 @@ export async function syncBagDeliveries(
       Promise.all(chunks(ids).map((part) => fetchAll<DeliveryBag>((from, to) =>
         admin.from("tier_bags").select("id, order_id, bag_code, tier").in("order_id", part).order("id").range(from, to)))).then((p) => p.flat()),
       Promise.all(chunks(ids).map((part) => fetchAll<DeliveryCard>((from, to) =>
-        admin.from("cards").select("id, order_id, bag_id, status, awaiting_arrival, completed").in("order_id", part).order("id").range(from, to)))).then((p) => p.flat()),
+        admin.from("cards").select("id, order_id, bag_id, status, tier, awaiting_arrival, completed").in("order_id", part).order("id").range(from, to)))).then((p) => p.flat()),
     ]);
     const of = <T extends { order_id: string }>(rows: readonly T[], id: string) => rows.filter((r) => r.order_id === id);
     // Shipped wholly bag by bag: every bag with live cards has gone in its own package

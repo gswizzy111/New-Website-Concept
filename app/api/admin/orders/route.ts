@@ -12,6 +12,8 @@ import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 import { getPrepCardCents } from "@/lib/show-dropoff-services";
 import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
+import { DNG_TIER, isDngTier } from "@/lib/intake/codes";
+import { manualOrderTotalCents, manualServiceLine, type ManualPrices } from "@/lib/manual-order-pricing";
 
 const TIER_IDS = ["regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"] as const;
 /**
@@ -19,9 +21,12 @@ const TIER_IDS = ["regular", "expedited", "premium", "ultra_premium", "elite", "
  * and label, never the order's restoration tier; owner, Nov 28 2026: "make it
  * so when orders have preps and restorations it prints two labels for the
  * baggys"). Prep is priced at the card's custom price, else the order's,
- * else the admin's Prep price.
+ * else the admin's Prep price. Or DO NOT WORK / DNG ("dng", staff only; owner,
+ * Nov 29 2026): a card that isn't worked on, $0 whatever the custom price, in
+ * its own bag (X), never the order's restoration tier
+ * (lib/manual-order-pricing.ts).
  */
-const CARD_TIER_IDS = [...TIER_IDS, "prep"] as const;
+const CARD_TIER_IDS = [...TIER_IDS, "prep", DNG_TIER] as const;
 
 const BodySchema = z.object({
   order_type: z.enum(["online", "dropoff"]).default("dropoff"),
@@ -105,7 +110,8 @@ export async function POST(request: Request) {
 
   // Tier prices as the admin set them (restoration_settings over the
   // defaults), like checkout. Never priced without them.
-  const usedTiers = [...new Set([d.restoration_tier, ...d.cards.map((c) => c.tier)].filter((t) => !!t && t !== "prep"))] as RestorationTierId[];
+  // (PSA Prep and DO NOT WORK / DNG aren't restoration tiers: no settings row)
+  const usedTiers = [...new Set([d.restoration_tier, ...d.cards.map((c) => c.tier)].filter((t) => !!t && t !== "prep" && !isDngTier(t)))] as RestorationTierId[];
   const liveTiers: Partial<Record<RestorationTierId, RestorationTier>> = {};
   if (usedTiers.length > 0) {
     const { data: tierSettings, error: tierSettingsError } = await admin
@@ -125,17 +131,9 @@ export async function POST(request: Request) {
   // PSA Prep's price, for a Prep card with no price of its own or the order's
   const prepCents = d.cards.some((c) => c.tier === "prep") ? await getPrepCardCents() : 0;
 
-  function cardPriceCents(card: typeof d.cards[number]): number {
-    // A Prep card is never priced at the order's restoration tier
-    if (card.tier === "prep") return card.price_per_card_cents ?? d.price_per_card_cents ?? prepCents;
-    if (card.tier) return tierPriceCents(card.tier);
-    if (card.price_per_card_cents) return card.price_per_card_cents;
-    if (d.restoration_tier) return tierPriceCents(d.restoration_tier);
-    if (d.price_per_card_cents) return d.price_per_card_cents;
-    return 0;
-  }
-
-  const totalCents = d.cards.reduce((sum, c) => sum + cardPriceCents(c), 0);
+  // Each card's price (lib/manual-order-pricing.ts): a DO NOT WORK / DNG card is $0
+  const prices: ManualPrices = { tierCents: tierPriceCents, prepCents };
+  const totalCents = manualOrderTotalCents(d, prices);
   const actualInboundMethod = d.order_type === "dropoff" ? "dropoff" : d.inbound_method;
   // Drop-off cards are already in hand. "received" is the status the site and the
   // database know for that ("awaiting_restoration" is rejected by orders_status_check).
@@ -343,16 +341,18 @@ export async function POST(request: Request) {
     await (admin as any).from("orders").update({ due_date: d.due_date }).eq("id", order.id);
   }
 
-  if (totalCents > 0) {
+  // One service line when there is something to pay (as before), counting
+  // the priced cards only: DO NOT WORK / DNG cards ($0) are never in it
+  const serviceLine = manualServiceLine(d, prices);
+  if (serviceLine) {
     const serviceLabel = d.restoration_tier
       ? `${RESTORATION_TIERS[d.restoration_tier].name} Restoration`
       : "Manual Restoration Order";
-    const repPrice = cardPriceCents(d.cards[0]);
     await admin.from("order_services").insert({
       order_id: order.id,
       service_name: serviceLabel,
-      price_cents: repPrice,
-      quantity: d.cards.length,
+      price_cents: serviceLine.price_cents,
+      quantity: serviceLine.quantity,
     });
   }
 

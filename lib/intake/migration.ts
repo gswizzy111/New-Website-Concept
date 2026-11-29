@@ -45,7 +45,7 @@
  * email, no stage events, no awaiting flags.
  */
 
-import { bagCode, cardCode, effectiveTier, nextCardSeqs, normalizeTier, tierLetter, tierRank } from "@/lib/intake/codes";
+import { bagCode, cardCode, effectiveTier, isDngTier, nextCardSeqs, normalizeTier, tierLetter, tierRank } from "@/lib/intake/codes";
 import { toNyDate } from "@/lib/intake/business-days";
 import { computeDueDate, receiptTimeFor } from "@/lib/intake/due-dates";
 import type { DueStatus } from "@/lib/intake/types";
@@ -218,7 +218,7 @@ export function historicalDue(
   turnaroundMaxDays: PlanInput["turnaroundMaxDays"],
   holidays: ReadonlySet<string>,
 ): { dueDate: string | null; dueStatus: DueStatus; turnaroundDays: number | null } {
-  const due = computeDueDate({ receivedOn, turnaroundDays: turnaroundMaxDays[tier] ?? null, holidays, historical: true });
+  const due = computeDueDate({ receivedOn, turnaroundDays: turnaroundMaxDays[tier] ?? null, holidays, historical: true, tier });
   return { dueDate: due.due_date, dueStatus: due.due_status, turnaroundDays: due.turnaround_days };
 }
 
@@ -229,7 +229,8 @@ export function historicalDue(
  * means "not finished" or "finished, date unknown" (see finishedDateUnknown).
  */
 function bagCompletion(cards: SetupCard[], order: SetupOrder, finishedEventAt: string | null): { at: string | null; unknown: boolean } {
-  const live = cards.filter((c) => c.status !== "refunded");
+  // (a DO NOT WORK / DNG card isn't worked on: a bag of them is never finished)
+  const live = cards.filter((c) => c.status !== "refunded" && !isDngTier(c.tier));
   if (live.length === 0) return { at: null, unknown: false };
   const allDone = live.every((c) => !!c.completed);
   const latestDone = latest(live.map((c) => (c.completed ? c.completed_at : null)));

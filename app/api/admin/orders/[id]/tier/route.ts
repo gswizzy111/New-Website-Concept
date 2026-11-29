@@ -1,6 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession } from "@/lib/admin-auth";
-import { TIER_CHANGE_TIERS, changeOrderTier, tierChangeResponse } from "@/lib/intake/retier";
+import { DNG_ORDER_TIER_TEXT, ORDER_TIER_CHANGE_TIERS, changeOrderTier, tierChangeResponse } from "@/lib/intake/retier";
 
 /**
  * Switch an order's tier (e.g. a prep order to a restoration). Price and
@@ -24,7 +24,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const { id } = await params;
   const body = ((await req.json().catch(() => null)) ?? {}) as { tier?: unknown; confirmMove?: unknown };
   const tier = typeof body.tier === "string" ? body.tier : "";
-  if (!TIER_CHANGE_TIERS.includes(tier)) {
+  if (tier === "dng") return Response.json({ error: DNG_ORDER_TIER_TEXT }, { status: 400 });
+  if (!ORDER_TIER_CHANGE_TIERS.includes(tier)) {
     return Response.json({ error: "Invalid tier" }, { status: 400 });
   }
 

@@ -8,6 +8,7 @@ import {
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { ReceiveAndPrint } from "@/components/intake/receive-and-print";
 import { DONE_TARGET, pickerChips } from "@/lib/intake/step-picker";
+import { DNG_BADGE_CLASSES } from "@/lib/intake/no-work";
 import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
 import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/types";
 import { CardPhotos, cardPhotoLabel } from "./card-photos";
@@ -15,7 +16,7 @@ import { placeSubtitle } from "./format";
 import {
   ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CHANGE_STEP_LABEL, CLOSE_MATCHES_TITLE, CLOSE_STEPS_LABEL, DONE_LABEL, DONE_QUESTION,
   DONE_YES_LABEL, HAS_NOTES_LABEL, HIDE_MESSAGE_LABEL, HINTS_TITLE, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, OPEN_ORDER_LABEL, PACK_AND_SHIP_LABEL,
-  REFUNDED_TEXT, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL, TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine,
+  REFUNDED_TEXT, DNG_TEXT, DNG_PILL, dngCount, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL, TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine,
   cardDetails, cardNoteList, customerTierLine, dueLine, closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listCountText,
   listKicker, moveHints, noExactMatchText, orderLine, placeLine, rowStepLine, searchHeading, seeAllLabel, stepGroupLabel, whereText, type CardNote,
 } from "./flow-text";
@@ -318,7 +319,7 @@ export function PickedCard({
             <p className="text-sm font-bold text-muted-foreground">
               {listKicker(from.source)} <span className="font-mono">{from.title}</span>{from.customer ? ` · ${from.customer}` : ""}
             </p>
-            <p className="text-sm text-muted-foreground">{listCountText(from.done, from.total)}</p>
+            <p className="text-sm text-muted-foreground">{listCountText(from.done, from.total, dngCount(from.cards))}</p>
           </div>
           {several && (
             <button type="button" onClick={onBack} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-white px-3 text-sm font-bold text-primary hover:border-primary/40 ${focusRing}`}>
@@ -394,6 +395,8 @@ export function PickedCard({
           </div>
         )}
         {card.refunded && <p className="mt-2 text-sm font-semibold text-muted-foreground">{REFUNDED_TEXT}</p>}
+        {/* DO NOT WORK / DNG: the restorer is told, in red, that it isn't worked on (no step, no Done, no spot) */}
+        {card.dng && !card.refunded && <p data-dng-note className="mt-2 rounded-xl border-2 border-red-700 bg-red-50 px-3 py-2 text-base font-bold text-red-800">{DNG_TEXT}</p>}
         <AdminLink href={card.cardUrl} className={`mt-2 inline-flex min-h-11 items-center gap-1 rounded-lg text-sm font-bold text-primary underline-offset-2 hover:underline ${focusRing}`}>
           {CARD_PAGE_LABEL}
           <ArrowRight className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -484,6 +487,7 @@ function Badges({ card }: { card: TrackCardSummary }) {
         </span>
       )}
       {card.refunded && <span className="rounded-full bg-gray-900 px-2 py-0.5 text-xs font-bold text-white">Refunded</span>}
+      {card.dng && !card.refunded && <span data-dng-badge className={`rounded-full border px-2 py-0.5 text-xs font-black ${DNG_BADGE_CLASSES}`}>{DNG_PILL}</span>}
       {card.awaiting && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">Not arrived</span>}
     </>
   );
@@ -494,12 +498,12 @@ function Badges({ card }: { card: TrackCardSummary }) {
 /**
  * One card of a list: a big button that picks it, its photos under it. In a
  * bag's or order's list (`kind` "bag") it says where the card is and its
- * step ("In HUMIDITY PRESS 03 · Step: Humidity Press"); refunded and
- * not-arrived cards are greyed (still a tap: the card says why nothing
+ * step ("In HUMIDITY PRESS 03 · Step: Humidity Press"); refunded, DO NOT
+ * WORK / DNG and not-arrived cards are greyed (still a tap: the card says why nothing
  * moves); a search says whose it is and where; a desk's whose it is.
  */
 function CardPickItem({ card, kind, now, onPick }: { card: TrackCardSummary; kind: "bag" | "search" | "place"; now: number; onPick: (card: TrackCardSummary) => void }) {
-  const grey = kind === "bag" && (card.refunded || !card.received || card.awaiting);
+  const grey = kind === "bag" && (card.refunded || !!card.dng || !card.received || card.awaiting);
   const step = kind === "bag" ? rowStepLine(card) : null;
   return (
     <li data-card-row={card.code ?? card.id} className={`overflow-hidden rounded-2xl border ${grey ? "border-dashed border-border bg-secondary/40 opacity-70" : card.done && kind === "bag" ? "border-green-200 bg-white" : "border-border bg-white"}`}>
@@ -572,7 +576,7 @@ export function CardListView({ list, now, onPick, onReceived }: {
         {list.customer && <p className="text-lg font-black text-foreground">{list.customer}</p>}
         {bagList && (
           <p className="text-sm font-semibold text-muted-foreground">
-            {listCountText(list.done, list.total)}
+            {listCountText(list.done, list.total, dngCount(list.cards))}
             {bagDue && <span className={bagDue.late ? "text-red-700" : undefined}> · {bagDue.text}</span>}
           </p>
         )}
@@ -614,13 +618,13 @@ export function CardListView({ list, now, onPick, onReceived }: {
           {list.groups ? (
             list.groups.map((g) => {
               const due = g.dueDate ? dueLine(g.dueDate) : null;
-              const live = g.cards.filter((c) => !c.refunded);
+              const live = g.cards.filter((c) => !c.refunded && !c.dng);
               return (
                 <section key={g.key} data-card-group={g.key} aria-labelledby={`scan-group-${g.key}`} className="flex flex-col gap-2">
                   <div className="px-1 pt-1">
                     <h3 id={`scan-group-${g.key}`} className="text-lg font-black leading-tight text-foreground break-words">{g.title}</h3>
                     <p className="text-sm text-muted-foreground">
-                      {listCountText(live.filter((c) => c.done).length, live.length)}
+                      {listCountText(live.filter((c) => c.done).length, live.length, dngCount(g.cards))}
                       {due && <span className={due.late ? "text-red-700" : undefined}> · {due.text}</span>}
                     </p>
                   </div>

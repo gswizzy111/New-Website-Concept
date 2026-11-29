@@ -1,4 +1,5 @@
-import type { ShipCheckResponse } from "@/lib/intake/tracking/types";
+import type { ShipCheckCard, ShipCheckResponse } from "@/lib/intake/tracking/types";
+import { DNG_TIER_NAME, isDngTier } from "@/lib/intake/codes";
 
 /**
  * Per-bag return labels ("ship each bag when it's done", owner, Nov 25 2026):
@@ -292,6 +293,20 @@ export type PackingResponse = {
   next: PackingNext;
   /** A refunded order: its cards still go back (bagLabelStatusBlock); the page says "Refunded order". */
   refundedOrder?: true;
+  /**
+   * The order's DO NOT WORK / DNG cards that go in THIS package (dngCarrier):
+   * listed under DNG_ADD_HEADING, each "in bag CD-2549-X" or "still in CLAMP
+   * 07" (status "dng" / "in_slot"). While one is out of its bag the label
+   * waits (`blocked`). Absent: none to add here.
+   */
+  dngCards?: ShipCheckCard[];
+  /**
+   * One plain line about the DNG cards when they don't go in this package:
+   * this is the DNG bag ("This is the DO NOT WORK / DNG bag, so it gets no
+   * label of its own: …"), or another bag took them ("The DO NOT WORK cards go
+   * back in bag CD-2549-G's package."). Absent: nothing to say.
+   */
+  dngNote?: string;
   rates?: ShipRate[];
   ratesError?: string;
   /**
@@ -368,7 +383,8 @@ export function orderStatusBlock(status: string): string | null {
   return `A return label can't be bought while the order is "${status}".`;
 }
 
-type CardLike = { id: string; bag_id: string | null; status: string | null; awaiting_arrival?: boolean | null; received_at?: string | null; completed?: boolean | null };
+/** `tier`: the card's own tier (cards.tier), when read: 'dng' is DO NOT WORK / DNG. */
+type CardLike = { id: string; bag_id: string | null; status: string | null; tier?: string | null; awaiting_arrival?: boolean | null; received_at?: string | null; completed?: boolean | null };
 type BagLike = { id: string; bag_code: string; tier: string };
 
 /**
@@ -406,14 +422,71 @@ export function returningBags<B extends BagLike>(bags: readonly B[], cards: read
  * shipped back (or delivered) automatically: it is still part of the order,
  * not yet bagged or still awaiting arrival, as it keeps the order from being
  * completed. Staff settle it (receive, refund) or set the status by hand.
+ *
+ * DO NOT WORK / DNG cards (owner, Nov 29 2026) never make a package of their
+ * own: their bag (tier 'dng', letter X) is left out, and they go back in the
+ * package of another bag of the order (dngCarrier). Only an order whose
+ * every non-refunded card is DNG ships its DNG bag, as its one package.
  */
 export function liveBags<B extends BagLike>(bags: readonly B[], cards: readonly CardLike[]): { bags: B[]; looseCards: CardLike[] } {
   const live = cards.filter((c) => c.status !== "refunded");
-  const withCards = new Set(live.map((c) => c.bag_id).filter(Boolean) as string[]);
+  const counted = dngShipsAlone(cards) ? live : live.filter((c) => !isDngCardLike(c));
+  const withCards = new Set(counted.map((c) => c.bag_id).filter(Boolean) as string[]);
   return {
-    bags: bags.filter((b) => withCards.has(b.id)),
+    bags: bags.filter((b) => withCards.has(b.id) && (!isDngTier(b.tier) || dngShipsAlone(cards))),
     looseCards: live.filter((c) => !c.bag_id),
   };
+}
+
+const isDngCardLike = (c: Pick<CardLike, "tier">) => isDngTier(c.tier);
+
+/**
+ * Every card of the order that isn't refunded is DO NOT WORK / DNG (and
+ * there is one): the DNG bag is the order's package, and ships as usual.
+ */
+export function dngShipsAlone(cards: readonly Pick<CardLike, "status" | "tier">[]): boolean {
+  const live = cards.filter((c) => c.status !== "refunded");
+  return live.length > 0 && live.every(isDngCardLike);
+}
+
+/** The words on a DO NOT WORK bag's packing page, and its ship check's block: no label of its own. */
+export const DNG_BAG_TEXT = `This is the ${DNG_TIER_NAME} bag, so it gets no label of its own: its cards go back as they are, in the package of another bag of this order.`;
+
+/** The heading of the DO NOT WORK cards on the packing page of the bag that takes them. */
+export const DNG_ADD_HEADING = "DO NOT WORK cards to add to this package";
+
+/**
+ * Which package takes the order's DO NOT WORK / DNG cards (they never get a
+ * label of their own; owner, Nov 29 2026). Pure.
+ *
+ * - `dngCardIds`: the non-refunded DNG cards in a bag (received), by bag order.
+ * - `carrier`: the returning bag (liveBags) whose return label was bought
+ *   first (claimed, bought, shipped, delivered, or replaced since): the DNG
+ *   cards went, or go, in that package. Null while no returning bag has a
+ *   label yet: then every returning bag (`listOn`) lists them, so whichever
+ *   is packed first takes them, and once its label is bought it is the
+ *   carrier and the others stop listing them.
+ * - `listOn`: the bags whose packing check lists the DNG cards
+ *   ("DO NOT WORK cards to add to this package").
+ * - An order whose every live card is DNG ships its DNG bag itself: nothing
+ *   to carry (`listOn` empty, `alone` true).
+ */
+export function dngCarrier<B extends BagLike>(
+  bags: readonly B[],
+  cards: readonly CardLike[],
+  shipments: readonly Pick<BagShipmentRow, "bag_id" | "status" | "claimed_at">[],
+): { dngCardIds: string[]; carrier: string | null; listOn: string[]; alone: boolean } {
+  const alone = dngShipsAlone(cards);
+  const bagIds = new Set(bags.map((b) => b.id));
+  const dngCardIds = cards.filter((c) => c.status !== "refunded" && isDngCardLike(c) && c.bag_id && bagIds.has(c.bag_id)).map((c) => c.id);
+  if (alone || !dngCardIds.length) return { dngCardIds, carrier: null, listOn: [], alone };
+  const returning = liveBags(bags, cards).bags;
+  const ids = new Set(returning.map((b) => b.id));
+  const labeled = shipments
+    .filter((s) => s.bag_id && ids.has(s.bag_id) && [...LIVE_SHIPMENT_STATUSES, "replaced"].includes(s.status))
+    .sort((a, b) => Date.parse(a.claimed_at) - Date.parse(b.claimed_at));
+  const carrier = labeled[0]?.bag_id ?? null;
+  return { dngCardIds, carrier, listOn: carrier ? [carrier] : returning.map((b) => b.id), alone };
 }
 
 /**

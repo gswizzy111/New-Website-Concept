@@ -5,16 +5,12 @@ import { useRouter } from "next/navigation";
 import { Camera } from "lucide-react";
 import { uploadPhotos } from "@/app/admin/orders/[id]/upload-photos";
 import { UNPAID_CONFIRM } from "../_components/payment";
+import { isDngTier } from "@/lib/intake/codes";
+import { DNG_NOTE } from "@/lib/intake/no-work";
+import { DNG_OPTION_CLASSES, STAFF_TIER_OPTIONS, dngSelectClasses } from "@/lib/staff-tiers";
 
-const TIER_OPTIONS = [
-  { value: "prep", label: "Prep" },
-  { value: "regular", label: "Bronze restoration" },
-  { value: "expedited", label: "Silver restoration" },
-  { value: "premium", label: "Gold restoration" },
-  { value: "ultra_premium", label: "Platinum restoration" },
-  { value: "elite", label: "Diamond restoration" },
-  { value: "fast_pass", label: "Fast Pass restoration" },
-] as const;
+/** Prep, the restoration tiers, then DO NOT WORK / DNG last ($0, its own bag; lib/staff-tiers.ts) */
+const TIER_OPTIONS = STAFF_TIER_OPTIONS;
 
 /**
  * In-person drop-off: add a card the customer brought to this order (name,
@@ -138,11 +134,14 @@ export function AddCardForm({ orderId, orderTier, today, maxPhotos, unpaid }: {
         <label className="flex flex-col gap-1 text-xs font-bold text-muted-foreground">Card number<input value={number} onChange={(e) => setNumber(e.target.value)} className={field} maxLength={40} /></label>
         <label className="flex flex-col gap-1 text-xs font-bold text-muted-foreground">Year<input value={year} onChange={(e) => setYear(e.target.value)} className={field} maxLength={20} inputMode="numeric" /></label>
         <label className="flex flex-col gap-1 text-xs font-bold text-muted-foreground">Tier
-          <select value={tier} onChange={(e) => setTier(e.target.value)} className={field} required>
+          <select value={tier} onChange={(e) => setTier(e.target.value)} className={dngSelectClasses(tier) ? `h-11 px-3 rounded-lg border text-base sm:text-sm w-full ${dngSelectClasses(tier)}` : field} required>
             {!tier && <option value="">Pick a tier…</option>}
-            {TIER_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            {TIER_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value} className={isDngTier(o.value) ? DNG_OPTION_CLASSES : "bg-white text-foreground font-normal normal-case tracking-normal"}>{o.label}</option>
+            ))}
           </select>
         </label>
+        {isDngTier(tier) && <p className="sm:col-span-2 text-xs font-bold text-red-800">{DNG_NOTE}</p>}
       </div>
 
       <div>

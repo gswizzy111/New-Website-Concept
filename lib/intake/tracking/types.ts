@@ -148,6 +148,13 @@ export type TrackCardSummary = {
   round: number;
   done: boolean;
   refunded: boolean;
+  /**
+   * DO NOT WORK / DNG (its tier is 'dng', lib/intake/no-work.ts): not worked
+   * on, like a refunded card (no step, no Done, no holder or desk; stageLabel
+   * "DO NOT WORK"), and it goes back to the customer as is. Optional: older
+   * answers have none (read it as false).
+   */
+  dng?: boolean;
   awaiting: boolean;               // flagged awaiting arrival
   received: boolean;               // arrived through Receiving (received_at or a bag) and not awaiting
   /** The slot or place the card is in now (null = not in a slot: in its bag). */
@@ -209,9 +216,11 @@ export type TrackBagSummary = {
   orderNumber: string;
   customer: string | null;
   dueDate: string | null;
-  cardCount: number;               // non-refunded cards
+  cardCount: number;               // cards worked on (a DO NOT WORK bag: its DNG cards)
   doneCount: number;
   complete: boolean;
+  /** A DO NOT WORK / DNG bag (tier 'dng'): no work, no due date, never complete. Optional (older answers). */
+  dng?: boolean;
   /** Where the bag itself is (a due-date shelf slot), if recorded. */
   location: LocationRef | null;
   locatedAt: string | null;
@@ -471,7 +480,7 @@ export type HistoryResponse = { kind: CodeKind; code: string; moves: TrackMove[]
  * is) and "in_slot" while it is still out of it (shipCheckStatus in
  * lib/intake/tracking/summaries.ts); ShipCheckCard.refunded marks it either way.
  */
-export type ShipCheckStatus = "ok" | "not_done" | "in_slot" | "refunded";
+export type ShipCheckStatus = "ok" | "not_done" | "in_slot" | "refunded" | "dng";
 
 export type ShipCheckCard = {
   id: string;
@@ -491,6 +500,12 @@ export type ShipCheckCard = {
    * "in_slot" while it is still out. Absent: read `status === "refunded"`.
    */
   refunded?: boolean;
+  /**
+   * DO NOT WORK / DNG: not worked on, it goes back to the customer as is.
+   * Its status is "dng" in its bag and "in_slot" while it is still out (a
+   * card switched to DNG while it sat in a holder). Absent: false.
+   */
+  dng?: boolean;
 };
 
 /** GET /api/admin/track/ship-check?code=<bag|order code> (a Card ID checks its bag). */
@@ -499,7 +514,7 @@ export type ShipCheckResponse = {
   order: { id: string; orderNumber: string; customer: string | null; status: string };
   bags: { id: string; code: string; tier: string; tierName: string; cardCount: number; doneCount: number; location: LocationRef | null; ok: boolean }[];
   cards: ShipCheckCard[];
-  counts: { ok: number; notDone: number; inSlot: number; refunded: number };
+  counts: { ok: number; notDone: number; inSlot: number; refunded: number; dng?: number };
   /** Every non-refunded card is done and back in its bag (and there is at least one), and every refunded card is back in its bag too. */
   ready: boolean;
 };

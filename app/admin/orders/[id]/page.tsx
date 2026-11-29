@@ -24,6 +24,9 @@ import { ReferencePhoto } from "./reference-photo";
 import { RefundPanel } from "@/components/admin-ui/refund-panel";
 import { CardRefundBadge } from "@/components/admin-ui/refund-badge";
 import { REFUNDED_CARD_NOTE, cardDoneCount, cardRefundBadge, isCardRefunded } from "@/lib/card-refund-badge";
+import { DNG_BADGE_CLASSES, DNG_NOTE, isDngCard } from "@/lib/intake/no-work";
+import { DNG_TIER, DNG_TIER_NAME } from "@/lib/intake/codes";
+import { DngBadge } from "@/components/intake/dng-badge";
 import { loadRefundPanel } from "@/lib/refund-facts";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
@@ -438,6 +441,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   id: c.id, card_name: c.card_name, completed: !!c.completed, round: c.current_round ?? 1,
                   // A refunded card isn't worked on: no steps, no Done, no new round; a partly refunded one is as any card
                   refunded: isCardRefunded(c), refundBadge: cardRefundBadge(c),
+                  // DO NOT WORK / DNG (its own tier 'dng'): never worked on either, same treatment, its own words
+                  dng: !isCardRefunded(c) && isDngCard(c),
                 }))}
                 stageByCard={stageByCard}
               />
@@ -500,7 +505,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             <div className="bg-white rounded-xl border border-border p-6">
               {(() => {
                 const total = cards?.length ?? 0;
-                // Fully refunded cards are counted apart: "3/3 done · 1 refunded", green once every other card is done
+                // Fully refunded and DO NOT WORK / DNG cards are counted apart: "3/3 done · 1 refunded",
+                // "3/3 done · 1 DNG", green once every card worked on is done
                 const count = cardDoneCount(cards ?? []);
                 const { done, allDone } = count;
                 return (
@@ -534,6 +540,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                     fast_pass:     { label: "Fast Pass", cls: "bg-green-100 text-green-700 border border-green-300" },
                     prep:          { label: "Prep",      cls: "bg-emerald-100 text-emerald-700 border border-emerald-300" },
                     prep_standard: { label: "Prep",      cls: "bg-emerald-100 text-emerald-700 border border-emerald-300" },
+                    [DNG_TIER]:    { label: DNG_TIER_NAME, cls: `border ${DNG_BADGE_CLASSES}` },
                   };
                   const cardTier = card.tier ?? order.restoration_tier;
                   const tierBadge = cardTier ? (CARD_TIER_BADGE[cardTier] ?? { label: cardTier, cls: "bg-gray-100 text-gray-600" }) : null;
@@ -558,12 +565,15 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   // Refunded in full: greyed, "Refunded" where the done toggle sits (no toggle, so it can't be
                   // marked done by mistake); partly refunded: its amount beside the tier, the toggle as usual
                   const refunded = isCardRefunded(card);
-                  const done = !refunded && !!card.completed;
-                  const tone = refunded ? "bg-gray-100" : done ? "bg-green-50" : "bg-secondary/40";
+                  // DO NOT WORK / DNG (owner, Nov 29 2026): "DO NOT WORK" where the done toggle sits (no toggle),
+                  // a red ring and its note, so the restorer can't miss that it isn't worked on
+                  const dng = !refunded && isDngCard(card);
+                  const done = !refunded && !dng && !!card.completed;
+                  const tone = refunded ? "bg-gray-100" : dng ? "bg-red-50" : done ? "bg-green-50" : "bg-secondary/40";
 
                   return (
-                  <div key={card.id} data-card-row={card.id} data-card-state={refunded ? "refunded" : done ? "done" : "open"} className={`rounded-lg border transition-colors overflow-hidden ${
-                    refunded ? "border-gray-300" : done ? "border-green-200" : "border-border"
+                  <div key={card.id} data-card-row={card.id} data-card-state={refunded ? "refunded" : dng ? "dng" : done ? "done" : "open"} className={`rounded-lg border transition-colors overflow-hidden ${
+                    refunded ? "border-gray-300" : dng ? "border-2 border-red-700" : done ? "border-green-200" : "border-border"
                   }`}>
                     {/* Card header */}
                     <div className={`flex items-start justify-between gap-3 px-4 pt-4 pb-2 ${tone}`}>
@@ -582,11 +592,14 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                       </div>
                       {refunded ? (
                         <CardRefundBadge card={card} className="shrink-0 text-sm px-2.5" />
+                      ) : dng ? (
+                        <DngBadge size="lg" />
                       ) : (
                         <CardCompletionToggle key={`${card.id}:${card.current_round ?? 1}`} cardId={card.id} initialCompleted={!!card.completed} />
                       )}
                     </div>
                     {refunded && <p className={`px-4 pb-2 text-xs font-semibold text-gray-600 ${tone}`}>{REFUNDED_CARD_NOTE}</p>}
+                    {dng && <p data-dng-note className={`px-4 pb-2 text-sm font-bold text-red-800 ${tone}`}>{DNG_NOTE}</p>}
 
                     {/* Side-by-side diff — only when admin has edited */}
                     {orig && anyChanged ? (

@@ -263,7 +263,7 @@ test("ship check: ready once every card is ok and ticked in the box", () => {
     { id: "r", status: "refunded" as const },
     { id: "n", status: "not_received" as const },
   ];
-  assert.deepEqual(shipCounts(rows.map((r) => r.status)), { ok: 2, notDone: 0, inSlot: 0, refunded: 1, notReceived: 1 });
+  assert.deepEqual(shipCounts(rows.map((r) => r.status)), { ok: 2, notDone: 0, inSlot: 0, refunded: 1, dng: 0, notReceived: 1 });
   assert.equal(allCardsOk(rows.map((r) => r.status)), true);
   assert.equal(readyToShip(rows, { a: true }), false, "b not ticked");
   assert.equal(readyToShip(rows, { a: true, b: true }), true, "refunded / never arrived don't block");

@@ -16,6 +16,8 @@ import { SupportNoteForm } from "./support-note-form";
 import { RefundRequestPanel, type PanelCard, type PanelRequest } from "./refund-request-panel";
 import { cardGate, gateFacts, type GateCard } from "@/lib/work-gates";
 import { cardDoneCount } from "@/lib/card-refund-badge";
+import { DNG_NOTE, isDngCard } from "@/lib/intake/no-work";
+import { DngBadge } from "@/components/intake/dng-badge";
 import { OPEN_REFUND_STATUSES, REQUEST_STATUS_LABELS, type RefundRequest } from "@/lib/refund-requests";
 
 export const dynamic = "force-dynamic";
@@ -211,8 +213,10 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
                   const stage = stageByCard[c.id];
                   const details = [c.card_year, c.card_set, c.card_number && `#${c.card_number}`, c.variation].filter(Boolean).join(" · ");
                   const graded = c.grading_company ? `${c.grading_company}${c.grade ? ` ${c.grade}` : ""}` : null;
+                  // DO NOT WORK / DNG (lib/intake/no-work.ts): "DO NOT WORK" instead of its tier, step or Done
+                  const dng = c.status !== "refunded" && isDngCard(c);
                   return (
-                    <div key={c.id} className="border border-border rounded-lg p-4">
+                    <div key={c.id} data-card-row={c.id} className={`rounded-lg p-4 ${dng ? "border-2 border-red-700 bg-red-50" : "border border-border"}`}>
                       <div className="flex flex-wrap items-start gap-3">
                         <div className="flex-1 min-w-0">
                           <p className="font-semibold text-foreground">{c.card_name}</p>
@@ -220,18 +224,19 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
                           {graded && <p className="text-xs text-muted-foreground">Graded: {graded}</p>}
                         </div>
                         <div className="flex flex-wrap gap-1.5">
-                          {c.tier && <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-secondary">{tierLabel(c.tier)}</span>}
+                          {dng ? <DngBadge /> : c.tier && <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-secondary">{tierLabel(c.tier)}</span>}
                           {c.status && c.status !== "active" && c.status !== "in_progress" && (
                             <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full capitalize ${c.status === "refunded" || c.status === "cancelled" ? "bg-red-100 text-red-700" : "bg-secondary text-foreground"}`}>{c.status.replace(/_/g, " ")}</span>
                           )}
                           {/* A refunded card's pill above says so: no Done or step beside it */}
-                          {c.status === "refunded" ? null : c.completed ? (
+                          {c.status === "refunded" || dng ? null : c.completed ? (
                             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Done{c.completed_at ? ` ${etDate(c.completed_at)}` : ""}</span>
                           ) : stage ? (
                             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">{friendlyStage(stage, c.current_round ?? 1)}</span>
                           ) : null}
                         </div>
                       </div>
+                      {dng && <p data-dng-note className="text-xs font-bold text-red-800 mt-2">{DNG_NOTE}</p>}
                       {c.notes && <p className="text-xs text-muted-foreground mt-2 whitespace-pre-wrap"><span className="font-semibold">Notes:</span> {c.notes}</p>}
                       {c.pregrade_selected && (
                         <p className="text-xs mt-2">

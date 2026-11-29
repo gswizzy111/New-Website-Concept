@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { isAdmin } from "@/lib/admin-auth";
+import { DNG_TIER_NAME, isDngTier } from "@/lib/intake/codes";
 
 const CardSchema = z.object({
   card_name: z.string(),
@@ -51,7 +52,13 @@ export async function POST(
     return Response.json({ error: "Invalid request body" }, { status: 400 });
   }
 
-  const { cards, order_tier, customer_notes, admin_context } = parsed.data;
+  const { order_tier, customer_notes, admin_context } = parsed.data;
+  // DO NOT WORK / DNG cards weren't worked on: no restoration notes for them
+  // (they go back to the customer as is; lib/intake/no-work.ts)
+  const cards = parsed.data.cards.filter((c) => !isDngTier(c.tier));
+  if (!cards.length) {
+    return Response.json({ error: `Every card on this order is ${DNG_TIER_NAME}, so there is no restoration work to write notes about.` }, { status: 400 });
+  }
 
   // Build a structured user message from the card data
   const tierLabel = (t: string | null | undefined) => {

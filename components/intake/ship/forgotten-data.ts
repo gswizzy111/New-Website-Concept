@@ -1,3 +1,4 @@
+import { isNotWorkedOn } from "@/lib/intake/no-work";
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -64,7 +65,7 @@ type CardRow = {
 type BagRow = { id: string; order_id: string; bag_code: string; tier: string; due_date: string | null; completed_at: string | null; source: string | null; location_id?: string | null };
 
 const CARD_SELECT =
-  "id, order_id, bag_id, card_code, card_seq, card_name, card_set, card_year, card_number, completed, completed_at, status, awaiting_arrival, current_round, received_at, received_by, orders!inner(order_number, customer_name, status, created_at)";
+  "id, order_id, bag_id, card_code, card_seq, card_name, card_set, card_year, card_number, tier, completed, completed_at, status, awaiting_arrival, current_round, received_at, received_by, orders!inner(order_number, customer_name, status, created_at)";
 
 export type ForgottenCardItem = {
   id: string;
@@ -219,7 +220,8 @@ function factsOf(
       inBag: !!card.bag_id,
       bagSource,
       done: !!card.completed,
-      refunded: card.status === "refunded",
+      // (a DO NOT WORK / DNG card isn't worked on either: never "forgotten")
+      refunded: isNotWorkedOn(card as { status?: string | null; tier?: string | null }),
       awaiting: !!card.awaiting_arrival,
       stage: st.current,
       stageSince: st.current ? st.updatedAt : null,

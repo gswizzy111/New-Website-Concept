@@ -1,5 +1,5 @@
 import { isDay, toNyDate, weekday } from "@/lib/intake/business-days";
-import { bagCode, followingTiers, normalizeTier, tierDisplayName, tierLetter, tierRank } from "@/lib/intake/codes";
+import { bagCode, followingTiers, isDngTier, normalizeTier, tierDisplayName, tierLetter, tierRank } from "@/lib/intake/codes";
 import { computeDueDate } from "@/lib/intake/due-dates";
 import { isBagComplete, keepsHistoricalCompletion } from "@/lib/intake/stage-plan";
 import { isOpenBagsPlace, isReadyToShipPlace, isWithBag } from "@/lib/intake/tracking/bag-home";
@@ -284,6 +284,7 @@ export function planRetier(input: {
       turnaroundDays: input.turnarounds?.[tier] ?? null,
       holidays: input.holidays ?? new Set<string>(),
       historical: source === "migration",
+      tier,
     });
     target = {
       existingId: null, code: bagCode(order.order_number, tier, batch), tier, batch, receivedOn,
@@ -329,9 +330,10 @@ function bagsWord(codes: readonly string[]): string {
   return `${codes.length === 1 ? "bag" : "bags"} ${codes.join(", ")}`;
 }
 
-/** "CD-2549-G (new bag, due Mon Dec 7)" / "CD-2549-G (due Mon Dec 14)". */
-function toWords(to: Pick<MovePlan["to"], "bagCode" | "isNew" | "dueDate">, today: string, newWord = "new bag"): string {
-  return `${to.bagCode} (${to.isNew ? `${newWord}, ` : ""}${dueWords(to.dueDate, today)})`;
+/** "CD-2549-G (new bag, due Mon Dec 7)" / "CD-2549-G (due Mon Dec 14)"; a DO NOT WORK bag "CD-2549-X (new bag, no work)". */
+function toWords(to: Pick<MovePlan["to"], "bagCode" | "isNew" | "dueDate"> & { tier?: string | null }, today: string, newWord = "new bag"): string {
+  const due = isDngTier(to.tier) ? "no work" : dueWords(to.dueDate, today);
+  return `${to.bagCode} (${to.isNew ? `${newWord}, ` : ""}${due})`;
 }
 
 /**
@@ -361,7 +363,7 @@ export type MovedWords = {
   name: string | null;
   fromCodes: string[];
   removedCodes: string[];
-  to: { bagCode: string; isNew: boolean; dueDate: string | null };
+  to: { bagCode: string; isNew: boolean; dueDate: string | null; tier?: string | null };
 };
 
 /**

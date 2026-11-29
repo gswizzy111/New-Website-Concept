@@ -1,3 +1,4 @@
+import { dngPlaceText } from "@/lib/intake/no-work";
 import { adminStageLabel } from "@/lib/restoration-stages";
 import { doneCardPlaceText, stageIndex, stepEmailsCustomer } from "@/lib/intake/stage-plan";
 import { isBackInBag } from "@/lib/intake/tracking/bag-home";
@@ -53,6 +54,8 @@ export type PlanCard = {
   bagId: string | null;
   locationId: string | null;
   refunded: boolean;
+  /** DO NOT WORK / DNG: refused like a refunded card (only `release` takes it out). Absent: false. */
+  dng?: boolean;
   /** Arrived through Receiving (received_at or a bag) and not flagged awaiting arrival. */
   received: boolean;
   completed: boolean;
@@ -135,6 +138,12 @@ export function planCards(input: {
     if (card.refunded && action !== "release") {
       results.push({ ...base, ok: false, changed: false, message: `${label(card)} was refunded. Not moved.` });
       refused.push("refunded");
+      continue;
+    }
+    // DO NOT WORK / DNG: no holder, desk, step or Done; Take out still puts it back in its bag
+    if (card.dng && action !== "release") {
+      results.push({ ...base, ok: false, changed: false, message: dngPlaceText(label(card)) });
+      refused.push("DO NOT WORK");
       continue;
     }
     if (!card.received && action !== "release") {

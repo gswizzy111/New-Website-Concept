@@ -5,6 +5,7 @@ import { PhotoGrid } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
 import type { ToneLine } from "@/lib/intake/tracking/bag-home";
 import { canFinish, canMove, doneButOut, onDesk, refundedButOut, stateText, whereText, type OpenCard } from "../_lib/view";
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
+import { DNG_BADGE_CLASSES, DNG_NOTE } from "@/lib/intake/no-work";
 
 /**
  * One card on the scan landing: big photos (tap for full screen, the photos
@@ -94,7 +95,9 @@ export function OpenCardPanel({ card, deskId, pending, busy, note, eager, onMove
   return (
     <li
       aria-labelledby={headingId}
-      className={`flex min-w-0 flex-col rounded-2xl border p-3 sm:p-4 ${greyed ? "border-dashed border-border bg-gray-50" : out ? "border-amber-300 bg-white" : here ? "border-green-300 bg-white" : "border-border bg-white"}`}
+      data-open-card={card.id}
+      data-open-state={card.state}
+      className={`flex min-w-0 flex-col rounded-2xl border p-3 sm:p-4 ${card.state === "dng" ? "border-2 border-red-700 bg-red-50" : greyed ? "border-dashed border-border bg-gray-50" : out ? "border-amber-300 bg-white" : here ? "border-green-300 bg-white" : "border-border bg-white"}`}
     >
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
@@ -102,7 +105,7 @@ export function OpenCardPanel({ card, deskId, pending, busy, note, eager, onMove
           <p className="mt-0.5 text-sm text-muted-foreground break-words">{card.details}</p>
         </div>
         {(greyed || out) && (
-          <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${card.state === "done" ? "bg-green-100 text-green-800" : card.state === "refunded" ? "bg-gray-900 text-white" : "bg-amber-100 text-amber-900"}`}>
+          <span data-dng-badge={card.state === "dng" ? "" : undefined} className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${card.state === "done" ? "bg-green-100 text-green-800" : card.state === "refunded" ? "bg-gray-900 text-white" : card.state === "dng" ? `border text-sm font-black ${DNG_BADGE_CLASSES}` : "bg-amber-100 text-amber-900"}`}>
             {stateText(card.state)}
           </span>
         )}
@@ -149,6 +152,7 @@ export function OpenCardPanel({ card, deskId, pending, busy, note, eager, onMove
       </dl>
 
       {card.state === "refunded" && <p className="mt-3 text-sm font-semibold text-muted-foreground">{REFUNDED_CARD_NOTE}</p>}
+      {card.state === "dng" && <p data-dng-note className="mt-3 text-base font-bold text-red-800">{DNG_NOTE}</p>}
 
       {(card.notes || card.knownDefects) && (
         <div className="mt-3 flex flex-col gap-2">

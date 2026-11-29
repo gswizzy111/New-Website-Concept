@@ -2,6 +2,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession } from "@/lib/admin-auth";
 import { cardGate, gateFacts, type GateCard } from "@/lib/work-gates";
+import { DNG_NO_STEP_TEXT, isDngCard } from "@/lib/intake/no-work";
 
 const Body = z.object({ action: z.enum(["start_cleaning", "start_slab_opening", "undo_cleaning", "undo_slab_opening"]) });
 
@@ -9,7 +10,8 @@ const Body = z.object({ action: z.enum(["start_cleaning", "start_slab_opening", 
  * Start cleaning or slab opening on one card. Refused unless every required
  * signature is in place (lib/work-gates.ts); the time is the server's.
  * A start pressed by mistake can be undone: the card goes back to how it was
- * (active, unless the other work has started) and the undo is logged.
+ * (active, unless the other work has started) and the undo is logged. A DO
+ * NOT WORK / DNG card is never started (409 DNG_NO_STEP_TEXT).
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await getAdminSession();
@@ -45,6 +47,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return Response.json({ ok: true });
   }
 
+  // DO NOT WORK / DNG: nothing is started on it (an undo above still works)
+  if (isDngCard(card)) return Response.json({ error: DNG_NO_STEP_TEXT }, { status: 409 });
   const gate = cardGate(card as GateCard, await gateFacts(admin, card.order_id));
   const cleaning = parsed.data.action === "start_cleaning";
   if (cleaning ? !gate.canStartCleaning : !gate.canStartSlab) {

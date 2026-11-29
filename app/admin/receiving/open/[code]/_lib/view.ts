@@ -1,5 +1,6 @@
 import { isDay, weekday } from "@/lib/intake/business-days";
-import { orderPhotosPath, packCodePath } from "@/lib/intake/codes";
+import { isDngTier, orderPhotosPath, packCodePath } from "@/lib/intake/codes";
+import { DNG_LABEL } from "@/lib/intake/no-work";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import {
   BAG_FINISHED_TEXT, bagPlaceOrNone, binAllowed, cardOutPhrase, doneCountText, isBackInBag, isReadyToShipPlace, openBagsSentence,
@@ -41,8 +42,11 @@ export function onePhotoRow(groups: PhotoGroup[]): PhotoGroup[] {
 /** A desk cards can be moved to (a switched-on LOC-DESK / LOC-DESK-<NAME>). */
 export type OpenDesk = { id: string; code: string; name: string };
 
-/** ready: here and can be worked on; done / refunded / not_here: greyed, no move button. */
-export type OpenCardState = "ready" | "done" | "refunded" | "not_here";
+/**
+ * ready: here and can be worked on; done / refunded / dng (DO NOT WORK, lib/intake/no-work.ts) /
+ * not_here: greyed, no move button.
+ */
+export type OpenCardState = "ready" | "done" | "refunded" | "dng" | "not_here";
 
 export type OpenCard = {
   id: string;
@@ -114,7 +118,7 @@ export type OpenHeader = {
   photosUrl: string;
   /** The order's notes from the customer (orders.customer_notes). */
   customerNotes: string | null;
-  /** Cards in scope, refunded ones not counted. */
+  /** Cards in scope, refunded and DO NOT WORK / DNG ones not counted. */
   cardCount: number;
   /** Of those, done. */
   doneCount: number;
@@ -175,18 +179,20 @@ export function dueText(day: string | null | undefined, today: string, complete 
   return { text: `Due ${WEEKDAYS[weekday(day)]} ${MONTHS[m - 1]} ${d}${year}`, overdue: !complete && isDay(today) && day < today };
 }
 
-/** The card's state on this page: refunded, then done, then not arrived, else ready to work on. */
-export function cardState(c: Pick<DeskCard, "refunded" | "done" | "received">): OpenCardState {
+/** The card's state on this page: refunded, then DO NOT WORK / DNG, then done, then not arrived, else ready to work on. */
+export function cardState(c: Pick<DeskCard, "refunded" | "dng" | "done" | "received">): OpenCardState {
   if (c.refunded) return "refunded";
+  if (c.dng) return "dng";
   if (c.done) return "done";
   if (!c.received) return "not_here";
   return "ready";
 }
 
-/** The greyed cards' pill: "Done", "Refunded", "Not here yet" (null for a card that's ready). */
+/** The greyed cards' pill: "Done", "Refunded", "DO NOT WORK", "Not here yet" (null for a card that's ready). */
 export function stateText(state: OpenCardState): string | null {
   if (state === "done") return "Done";
   if (state === "refunded") return "Refunded";
+  if (state === "dng") return DNG_LABEL;
   if (state === "not_here") return "Not here yet";
   return null;
 }
@@ -196,9 +202,24 @@ export function doneButOut(card: Pick<OpenCard, "state" | "location">): boolean 
   return card.state === "done" && !isBackInBag(card.location);
 }
 
-/** A refunded card still out of its bag (refunded while it sat in a holder or on a desk): it goes back in the bag too. */
+/**
+ * A refunded or DO NOT WORK / DNG card still out of its bag (refunded or
+ * switched while it sat in a holder or on a desk): it goes back in the bag too.
+ */
 export function refundedButOut(card: Pick<OpenCard, "state" | "location">): boolean {
-  return card.state === "refunded" && !isBackInBag(card.location);
+  return (card.state === "refunded" || card.state === "dng") && !isBackInBag(card.location);
+}
+
+/** Not worked on: refunded or DO NOT WORK / DNG (left out of the counts). */
+const asIs = (c: Pick<OpenCard, "state">) => c.state === "refunded" || c.state === "dng";
+
+/**
+ * A count with the DO NOT WORK / DNG cards apart: "3 of 4 done · 1 DO NOT
+ * WORK"; only DNG cards: "2 DO NOT WORK"; none: doneCountText's "4 cards".
+ */
+export function countWithDng(done: number, total: number, dng: number): string {
+  if (dng <= 0) return doneCountText(done, total);
+  return total <= 0 ? `${dng} ${DNG_LABEL}` : `${doneCountText(done, total)} · ${dng} ${DNG_LABEL}`;
 }
 
 /**
@@ -206,13 +227,14 @@ export function refundedButOut(card: Pick<OpenCard, "state" | "location">): bool
  * page: "On your desk", "On DESK GAVIN" (another desk), "In CLAMP 07" (a
  * holder), "On the shelf", "On the Done shelf", "In Shipping", "At BENCH 2",
  * "In the bag" (no place yet), "Not in a holder"; a greyed card says what it
- * is: "Done", "Refunded", "Not here yet". A done or refunded card still out
- * of its bag says where: "Done · in CLAMP 07", "Refunded · on your desk".
+ * is: "Done", "Refunded", "DO NOT WORK", "Not here yet". A done, refunded or
+ * DO NOT WORK card still out of its bag says where: "Done · in CLAMP 07",
+ * "Refunded · on your desk", "DO NOT WORK · in CLAMP 07".
  */
 export function whereText(card: Pick<OpenCard, "state" | "location" | "bagId">, deskId: string | null): string {
   if (doneButOut(card) || refundedButOut(card)) {
     const loc = card.location!;
-    return `${card.state === "done" ? "Done" : "Refunded"} · ${deskId && loc.id === deskId ? "on your desk" : cardOutPhrase(loc)}`;
+    return `${stateText(card.state)} · ${deskId && loc.id === deskId ? "on your desk" : cardOutPhrase(loc)}`;
   }
   const greyed = stateText(card.state);
   if (greyed) return greyed;
@@ -260,8 +282,11 @@ export function moveAllState(cards: readonly Pick<OpenCard, "id" | "state" | "lo
 
 function nothingText(cards: readonly Pick<OpenCard, "state">[]): string {
   if (!cards.length) return "No cards yet.";
-  const live = cards.filter((c) => c.state !== "refunded");
-  if (!live.length) return "Every card was refunded.";
+  const live = cards.filter((c) => !asIs(c));
+  if (!live.length) {
+    if (cards.every((c) => c.state === "dng")) return `Every card is ${DNG_LABEL}: not worked on.`;
+    return cards.some((c) => c.state === "dng") ? `Every card was refunded or is ${DNG_LABEL}.` : "Every card was refunded.";
+  }
   if (live.every((c) => c.state === "done")) return "Every card is done.";
   if (live.every((c) => c.state === "not_here")) return "No cards are here yet.";
   return "Nothing to move: every card is done or not here yet.";
@@ -373,7 +398,7 @@ export function openCard(c: DeskCard): OpenCard {
     declaredValue: c.declaredValueCents ? formatCurrency(c.declaredValueCents) : null,
     notes: c.notes,
     knownDefects: c.knownDefects,
-    stepLabel: c.done ? "Done" : c.stageLabel,
+    stepLabel: c.refunded ? c.stageLabel : c.dng ? DNG_LABEL : c.done ? "Done" : c.stageLabel,
     state: cardState(c),
     bagId: c.bagId,
     location: c.location,
@@ -388,9 +413,9 @@ function bagPlace(b: Pick<OpenInput["bags"][number], "location" | "shipment">, l
   return bagPlaceOrNone(b.location, letter);
 }
 
-/** Refunded cards last; otherwise the order given (card number). */
+/** Refunded and DO NOT WORK / DNG cards last; otherwise the order given (card number). */
 function refundedLast<T extends { state: OpenCardState }>(cards: T[]): T[] {
-  return [...cards].sort((a, b) => Number(a.state === "refunded") - Number(b.state === "refunded"));
+  return [...cards].sort((a, b) => Number(asIs(a)) - Number(asIs(b)));
 }
 
 /**
@@ -404,7 +429,8 @@ export function buildOpenView(input: OpenInput, today: string): OpenView {
   const letter = filingLetter(order.customer);
   const line = (b: OpenInput["bags"][number]): OpenBagLine => ({
     id: b.id, code: b.code, tier: b.tier, tierName: b.tierName, due: dueText(b.dueDate, today, b.complete), cardCount: b.cardCount,
-    doneCount: b.doneCount, countText: doneCountText(b.doneCount, b.cardCount), place: bagPlace(b, letter),
+    // A DO NOT WORK bag: "2 DO NOT WORK" (its cards are never done)
+    doneCount: b.doneCount, countText: isDngTier(b.tier) ? countWithDng(0, 0, b.cardCount) : doneCountText(b.doneCount, b.cardCount), place: bagPlace(b, letter),
   });
   const bag = input.kind === "bag" ? input.bags.find((b) => b.id === input.bagId) ?? null : null;
   const scoped = bag ? all.filter((c) => c.bagId === bag.id) : all;
@@ -416,16 +442,19 @@ export function buildOpenView(input: OpenInput, today: string): OpenView {
       const cards = scoped.filter((c) => c.bagId === b.id);
       if (!cards.length) continue;
       const due = dueText(b.dueDate, today, b.complete);
-      const live = cards.filter((c) => c.state !== "refunded").length;
-      groups.push({ key: b.id, title: `${b.tierName} · ${b.code}`, subtitle: `${due.text} · ${cardsText(live)}`, overdue: due.overdue, cards: refundedLast(cards) });
+      const live = cards.filter((c) => !asIs(c)).length;
+      const dng = cards.filter((c) => c.state === "dng").length;
+      const count = dng ? countWithDng(0, live, dng) : cardsText(live);
+      groups.push({ key: b.id, title: `${b.tierName} · ${b.code}`, subtitle: `${due.text} · ${count}`, overdue: due.overdue, cards: refundedLast(cards) });
     }
     const loose = scoped.filter((c) => !c.bagId || !input.bags.some((b) => b.id === c.bagId));
     if (loose.length) {
-      const noneHere = loose.every((c) => c.state === "not_here" || c.state === "refunded");
+      const noneHere = loose.every((c) => c.state === "not_here" || asIs(c));
       groups.push({ key: "no-bag", title: noneHere ? "Not here yet" : "Not in a bag", subtitle: null, overdue: false, cards: refundedLast(loose) });
     }
   }
-  const live = scoped.filter((c) => c.state !== "refunded");
+  const live = scoped.filter((c) => !asIs(c));
+  const dngCount = scoped.filter((c) => c.state === "dng").length;
   const doneCount = live.filter((c) => c.state === "done").length;
   return {
     header: {
@@ -439,7 +468,7 @@ export function buildOpenView(input: OpenInput, today: string): OpenView {
       customerNotes: text(order.customerNotes),
       cardCount: live.length,
       doneCount,
-      countText: doneCountText(doneCount, live.length),
+      countText: countWithDng(doneCount, live.length, dngCount),
       bag: bag ? line(bag) : null,
       bags: bag ? [] : input.bags.filter((b) => b.cardCount > 0).map(line),
     },
@@ -543,12 +572,12 @@ export function bagSteps(
 ): BagStep[] {
   const binOpen = binAllowed(orderStatus);
   return bags.flatMap((b) => {
-    const live = cards.filter((c) => c.bagId === b.id && c.state !== "refunded");
+    const live = cards.filter((c) => c.bagId === b.id && !asIs(c));
     const step = { id: b.id, code: b.code, total: live.length, shipment: b.shipment ?? null, packHref: packCodePath(b.code) };
     if (bagSent(b.shipment)) return [{ ...step, inBin: false }];
     if (!binOpen) return [];
     if (!live.length || !live.every((c) => c.state === "done" && isBackInBag(c.location))) return [];
-    // A refunded card goes back in the bag too: the bag isn't finished while one is still out
+    // A refunded or DO NOT WORK card goes back in the bag too: the bag isn't finished while one is still out
     if (cards.some((c) => c.bagId === b.id && refundedButOut(c))) return [];
     return [{ ...step, inBin: binned.has(b.id) || isReadyToShipPlace(b.location) }];
   });

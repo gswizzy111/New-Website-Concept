@@ -9,12 +9,14 @@ import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
 import {
-  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
+  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
   packState, rateText, readError, refundedCheckSummary, serviceName, shipOutcome, splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText,
   type CheckTone, type PackExtras, type PackFix, type PackState, type PackageTone,
 } from "@/lib/intake/packing-view";
 import type { BagShipment, PackingResponse, ShipRate } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard } from "@/lib/intake/tracking/types";
+import { DNG_ADD_HEADING } from "@/lib/intake/shipping/types";
+import { DNG_BADGE_CLASSES, DNG_NOTE } from "@/lib/intake/no-work";
 
 /**
  * The packing page's board: the bag's person and where it goes, the check
@@ -56,8 +58,9 @@ function Spinner() {
 // ─── Top: who and where ─────────────────────────────────────────────────
 
 function Person({ packing, extras }: { packing: PackingResponse; extras: PackExtras }) {
-  // A refunded order's cards all go back, refunded ones too
-  const live = packing.refundedOrder ? packing.check.cards.length : splitCheck(packing.check.cards).live.length;
+  // A refunded order's cards all go back, refunded ones too; a DO NOT WORK bag counts its DNG cards
+  const split = splitCheck(packing.check.cards);
+  const live = packing.refundedOrder ? packing.check.cards.length : split.live.length || split.dng.length;
   const multi = packing.packages.length > 1;
   const at = packing.packages.findIndex((p) => p.bagId === packing.bag.id);
   return (
@@ -105,6 +108,7 @@ const MARK_STYLE: Record<CheckTone, { circle: string; text: string }> = {
   bad: { circle: "bg-red-600 text-white", text: "text-red-800" },
   warn: { circle: "bg-amber-400 text-amber-950", text: "text-amber-900" },
   refunded: { circle: "bg-gray-200 text-gray-600", text: "text-gray-600" },
+  dng: { circle: "bg-red-700 text-white ring-2 ring-black", text: "text-red-800" },
 };
 
 function MarkIcon({ tone }: { tone: CheckTone }) {
@@ -161,10 +165,12 @@ function CheckRow({ card, extras }: { card: ShipCheckCard; extras: PackExtras })
 function TheCheck({ packing, extras }: { packing: PackingResponse; extras: PackExtras }) {
   // A refunded order: every card goes back in the package as it is, refunded ones too
   const split = splitCheck(packing.check.cards);
-  const { live, refunded } = packing.refundedOrder ? { live: packing.check.cards, refunded: [] } : split;
+  const { live, refunded, dng } = packing.refundedOrder ? { live: packing.check.cards, refunded: [], dng: [] } : split;
+  const adds = packing.dngCards ?? [];
+  const addSummary = adds.length ? dngAddSummary(adds) : null;
   const summary = packing.refundedOrder
     ? refundedCheckSummary(packing.check)
-    : { ok: checkPasses(packing.check), text: checkSummary(packing.check) };
+    : { ok: checkPasses(packing.check) && (!addSummary || addSummary.ok), text: checkSummary(packing.check) };
   return (
     <section aria-labelledby="pack-check" className={`${panel} lg:col-start-1 lg:row-start-2`}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -175,8 +181,35 @@ function TheCheck({ packing, extras }: { packing: PackingResponse; extras: PackE
         <ul aria-label="Cards in this package" className="mt-2 flex flex-col divide-y divide-border">
           {live.map((c) => <CheckRow key={c.id} card={c} extras={extras} />)}
         </ul>
+      ) : dng.length > 0 ? (
+        // A DO NOT WORK bag: its cards aren't worked on and go back as they are
+        <div data-dng-bag className="mt-3 rounded-xl border-2 border-black bg-red-50 px-3 py-2">
+          <p className="flex flex-wrap items-center gap-2 pt-1 text-sm font-bold text-red-900">
+            <span className={`rounded-full border px-2 py-0.5 text-xs font-black ${DNG_BADGE_CLASSES}`}>DO NOT WORK</span>
+            {DNG_NOTE}
+          </p>
+          <ul aria-label="DO NOT WORK cards in this bag" className="flex flex-col divide-y divide-border">
+            {dng.map((c) => <CheckRow key={c.id} card={c} extras={extras} />)}
+          </ul>
+        </div>
       ) : (
         <p className="mt-3 text-sm text-muted-foreground">No card goes back in this bag.</p>
+      )}
+      {packing.dngNote && (
+        <p data-dng-note className="mt-3 rounded-xl border-2 border-black bg-red-50 px-3 py-2 text-sm font-bold text-red-900">{packing.dngNote}</p>
+      )}
+      {adds.length > 0 && addSummary && (
+        // The order's DO NOT WORK cards go back in this package, so they're never forgotten (owner, Nov 29 2026)
+        <div data-dng-add className="mt-4 rounded-xl border-2 border-black bg-red-50 px-3 py-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 pt-1">
+            <h3 className="font-sans text-sm font-black uppercase tracking-wide text-red-900">{DNG_ADD_HEADING}</h3>
+            <p className={`text-sm font-black ${addSummary.ok ? "text-green-700" : "text-red-700"}`}>{addSummary.text}</p>
+          </div>
+          <p className="mt-1 text-xs font-semibold text-red-900">{DNG_NOTE} Take {adds.length === 1 ? "it" : "them"} out of {adds.length === 1 ? "its" : "their"} bag and put {adds.length === 1 ? "it" : "them"} in this package.</p>
+          <ul aria-label={DNG_ADD_HEADING} className="flex flex-col divide-y divide-border">
+            {adds.map((c) => <CheckRow key={c.id} card={c} extras={extras} />)}
+          </ul>
+        </div>
       )}
       {refunded.length > 0 && (
         <div className="mt-4 rounded-xl border border-dashed border-border bg-gray-50 px-3 py-2">

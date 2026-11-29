@@ -73,8 +73,8 @@ export function DeskBoard({ desk, cards, serverNow, empty }: Props) {
 
   // Picked cards still on the desk (a refresh drops the ones that left)
   const selected = useMemo(() => cards.filter((c) => picked.has(c.id)), [cards, picked]);
-  // Refunded cards aren't worked on: the bulk Put and Done leave them out (Take out is on each card)
-  const workable = useMemo(() => selected.filter((c) => !c.refunded), [selected]);
+  // Refunded and DO NOT WORK / DNG cards aren't worked on: the bulk Put and Done leave them out (Take out is on each card)
+  const workable = useMemo(() => selected.filter((c) => !c.refunded && !c.dng), [selected]);
   const allPicked = cards.length > 0 && selected.length === cards.length;
 
   function toggle(id: string) {

@@ -494,7 +494,7 @@ test("ship check: done and out of the slots = ok; a done card back in a slot is 
   const ok = await svc.ship.loadShipCheck(admin, "CD-4001-G");
   assert.ok(ok.ok, ok.ok ? "" : ok.error);
   if (!ok.ok) return;
-  assert.deepEqual([ok.response.scope, ok.response.ready, ok.response.counts], ["bag", true, { ok: 4, notDone: 0, inSlot: 0, refunded: 1 }]);
+  assert.deepEqual([ok.response.scope, ok.response.ready, ok.response.counts], ["bag", true, { ok: 4, notDone: 0, inSlot: 0, refunded: 1, dng: 0 }]);
 
   // A done card goes in no holder (owner, Nov 28 2026): refused, nothing written
   const rows = moves().length;

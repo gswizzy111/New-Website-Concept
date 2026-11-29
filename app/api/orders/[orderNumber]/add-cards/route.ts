@@ -193,11 +193,13 @@ export async function POST(
   const listSubtotalCents = cardPrices.reduce((a, b) => a + b, 0);
   if (listSubtotalCents <= 0) return Response.json({ error: "Could not compute price" }, { status: 400 });
 
-  // Bulk pricing: the order's new size (cards on it + these) sets the percent
+  // Bulk pricing: the order's new size (cards on it + these) sets the percent.
+  // DO NOT WORK / DNG cards (staff only, $0) don't count (bulkCardCount, lib/bulk-pricing.ts)
   const { count: cardsOnOrder } = await admin
     .from("cards")
     .select("id", { count: "exact", head: true })
-    .eq("order_id", order.id);
+    .eq("order_id", order.id)
+    .or("tier.is.null,tier.neq.dng");
   const bulkPercent = addedCardsBulkPercent(tier.id, cardsOnOrder ?? 0, cards.length);
   const bulkDiscountCents = Math.round(listSubtotalCents * bulkPercent / 100);
   const subtotalCents = listSubtotalCents - bulkDiscountCents;

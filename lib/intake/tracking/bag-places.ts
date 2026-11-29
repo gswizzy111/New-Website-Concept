@@ -11,7 +11,8 @@ import {
 import { chunks, type OrdersContext } from "@/lib/intake/tracking/context";
 import type { PlanAction, PlannedMove } from "@/lib/intake/tracking/move-plan";
 import { DONE_STAGE_KEY, LOCATION_COLUMNS, LOCATION_REF_COLUMNS, SHIP_LOCATION_CODE, locationRef } from "@/lib/intake/tracking/places";
-import { TRACK_BAG_COLUMNS, isRefunded, type TrackBagRow } from "@/lib/intake/tracking/summaries";
+import { TRACK_BAG_COLUMNS, isDngRow, isRefunded, type TrackBagRow } from "@/lib/intake/tracking/summaries";
+import { DNG_TIER_NAME, isDngTier } from "@/lib/intake/codes";
 import type { LocationKind, LocationRef, LocationRow, TrackBagPlace } from "@/lib/intake/tracking/types";
 
 /**
@@ -145,7 +146,7 @@ export async function settleBags(
       location: isOpened ? openPlace : bag.location_id ? ctx.locations.get(bag.location_id) ?? null : null,
       cards: ctx.cards.filter((c) => c.bag_id === bagId).map((c) => {
         const at = placeNow.has(c.id) ? placeNow.get(c.id)! : c.location_id;
-        return { completed: !!c.completed || doneNow.has(c.id), refunded: isRefunded(c), inBag: isBackInBag(at ? ctx.locations.get(at) ?? { code: "", kind: "other" } : null) };
+        return { completed: !!c.completed || doneNow.has(c.id), refunded: isRefunded(c), dng: isDngRow(c), inBag: isBackInBag(at ? ctx.locations.get(at) ?? { code: "", kind: "other" } : null) };
       }),
       opened: isOpened,
       returned: back.length,
@@ -159,7 +160,7 @@ export async function settleBags(
 
 type BagRow = Pick<TrackBagRow, "id" | "order_id" | "bag_code" | "tier" | "location_id" | "completed_at" | "source">;
 type BagCardRow = {
-  id: string; order_id: string; bag_id: string | null; card_code: string | null; status: string | null; completed: boolean | null; location_id: string | null;
+  id: string; order_id: string; bag_id: string | null; card_code: string | null; status: string | null; tier: string | null; completed: boolean | null; location_id: string | null;
 };
 type BagPlaces = {
   bags: BagRow[];
@@ -188,7 +189,7 @@ async function loadBagPlaces(admin: SupabaseClient, bagIds: readonly string[]): 
       return (data ?? []) as { id: string; customer_name: string | null; status: string }[];
     })).then((p) => p.flat()),
     Promise.all(chunks(ids).map((part) => fetchAll<BagCardRow>((from, to) =>
-      admin.from("cards").select("id, order_id, bag_id, card_code, status, completed, location_id").in("bag_id", part).order("id").range(from, to)))).then((p) => p.flat()),
+      admin.from("cards").select("id, order_id, bag_id, card_code, status, tier, completed, location_id").in("bag_id", part).order("id").range(from, to)))).then((p) => p.flat()),
     loadTierNames(admin).catch(() => ({} as Record<string, string>)),
     // Every bag of those orders, for the words only (best effort: one bag's words without it)
     Promise.all(chunks(orderIds).map((part) => fetchAll<{ id: string; order_id: string }>((from, to) =>
@@ -227,7 +228,7 @@ function placeFromRead(read: BagPlaces, bag: BagRow, extra: { location?: Locatio
     bag,
     customer: read.orders.get(bag.order_id)?.customer_name ?? null,
     location: extra.location !== undefined ? extra.location : bag.location_id ? read.places.get(bag.location_id) ?? null : null,
-    cards: read.cards.filter((c) => c.bag_id === bag.id).map((c) => ({ completed: !!c.completed, refunded: isRefunded(c), inBag: isBackInBag(cardPlace(read, c)) })),
+    cards: read.cards.filter((c) => c.bag_id === bag.id).map((c) => ({ completed: !!c.completed, refunded: isRefunded(c), dng: isDngRow(c), inBag: isBackInBag(cardPlace(read, c)) })),
     returned: extra.returned,
     tierName: tierDisplayName(bag.tier, read.tierNames),
     returnedCodes: extra.returnedCodes,
@@ -306,6 +307,11 @@ export async function returnCardsToBags(
   }
 }
 
+/** Ready to ship refused for a DO NOT WORK / DNG bag (its cards aren't worked on). */
+export function dngBinText(bagCode: string): string {
+  return `${bagCode} is the ${DNG_TIER_NAME} bag: it doesn't go in the Ready to ship bin. Its cards go back as they are, in the package of another bag of this order.`;
+}
+
 /**
  * POST /api/admin/track/bag-ready: a finished bag (every non-refunded card
  * done and back in it) is in the Ready to ship bin: tier_bags.location_id =
@@ -331,8 +337,10 @@ export async function putBagReadyToShip(
   if (!bag) return { ok: false, status: 404, error: "Bag not found" };
   const order = read.orders.get(bag.order_id);
   if (order && !binAllowed(order.status)) return { ok: false, status: 409, error: binClosedText(bag.bag_code, order.status) };
+  // A DO NOT WORK bag never goes in the bin: its cards go back as they are, in another bag's package
+  if (isDngTier(bag.tier)) return { ok: false, status: 409, error: dngBinText(bag.bag_code) };
   const cards = read.cards.filter((c) => c.bag_id === bag.id);
-  const live = cards.filter((c) => !isRefunded(c));
+  const live = cards.filter((c) => !isRefunded(c) && !isDngRow(c));
   const finished = isBagComplete(cards) || (!!bag.completed_at && keepsHistoricalCompletion(bag, order?.status ?? null));
   if (!live.length) return { ok: false, status: 409, error: `${bag.bag_code} has no cards to ship.` };
   if (!finished) {

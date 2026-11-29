@@ -144,16 +144,19 @@ export function lastSeenText(
  * bag (owner, Nov 29 2026): one that is here (`received`) and still out of
  * its bag is "in_slot" (the package waits for it); otherwise "refunded", and
  * one that is here goes in the box as it is (goesInBox).
+ *
+ * A DO NOT WORK / DNG card (lib/intake/no-work.ts) the same way, as "dng":
+ * not worked on, it goes back as it is.
  */
-export type ShipRowStatus = "ok" | "not_done" | "in_slot" | "refunded" | "not_received";
+export type ShipRowStatus = "ok" | "not_done" | "in_slot" | "refunded" | "dng" | "not_received";
 
 /** A card's place as the ship check reads it (null: no place, in its bag). */
 export type ShipCheckPlace = { code: string; kind: string } | null;
 
-export function shipCheckStatus(card: { refunded: boolean; done: boolean; awaiting: boolean; place: ShipCheckPlace; received?: boolean }): ShipRowStatus {
-  if (card.refunded) {
+export function shipCheckStatus(card: { refunded: boolean; dng?: boolean; done: boolean; awaiting: boolean; place: ShipCheckPlace; received?: boolean }): ShipRowStatus {
+  if (card.refunded || card.dng) {
     const here = card.received !== false && !card.awaiting;
-    return here && !isBackInBag(card.place as Pick<LocationRef, "code" | "kind"> | null) ? "in_slot" : "refunded";
+    return here && !isBackInBag(card.place as Pick<LocationRef, "code" | "kind"> | null) ? "in_slot" : card.refunded ? "refunded" : "dng";
   }
   if (card.awaiting && !card.done) return "not_received";
   if (!card.done) return "not_done";
@@ -166,24 +169,25 @@ export function stillOutPhrase(place: { code: string; name: string; kind: string
   return place ? cardOutPhrase(place as Pick<LocationRef, "code" | "kind" | "name">) : "out of its bag";
 }
 
-export type ShipCounts = { ok: number; notDone: number; inSlot: number; refunded: number; notReceived: number };
+export type ShipCounts = { ok: number; notDone: number; inSlot: number; refunded: number; dng: number; notReceived: number };
 
 export function shipCounts(statuses: readonly ShipRowStatus[]): ShipCounts {
-  const c: ShipCounts = { ok: 0, notDone: 0, inSlot: 0, refunded: 0, notReceived: 0 };
+  const c: ShipCounts = { ok: 0, notDone: 0, inSlot: 0, refunded: 0, dng: 0, notReceived: 0 };
   for (const s of statuses) {
     if (s === "ok") c.ok++;
     else if (s === "not_done") c.notDone++;
     else if (s === "in_slot") c.inSlot++;
     else if (s === "refunded") c.refunded++;
+    else if (s === "dng") c.dng++;
     else c.notReceived++;
   }
   return c;
 }
 
-/** Every card that goes back is done and out of its slot (and there is one). */
+/** Every card that goes back is done and out of its slot (and there is one; an order of DO NOT WORK cards alone: one of them). */
 export function allCardsOk(statuses: readonly ShipRowStatus[]): boolean {
   const c = shipCounts(statuses);
-  return c.ok > 0 && c.notDone === 0 && c.inSlot === 0;
+  return (c.ok > 0 || (c.dng > 0 && c.notDone === 0)) && c.notDone === 0 && c.inSlot === 0;
 }
 
 /**
@@ -192,7 +196,7 @@ export function allCardsOk(statuses: readonly ShipRowStatus[]): boolean {
  */
 export function goesInBox(r: { status: ShipRowStatus; received?: boolean }): boolean {
   if (r.status === "not_received") return false;
-  if (r.status === "refunded") return r.received === true;
+  if (r.status === "refunded" || r.status === "dng") return r.received === true;
   return true;
 }
 

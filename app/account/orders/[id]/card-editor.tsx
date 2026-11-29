@@ -5,7 +5,7 @@ import { X, Upload, ChevronDown, ChevronUp } from "lucide-react";
 import { MAX_CARD_PHOTOS } from "@/lib/site-config";
 import { cta } from "@/components/brand";
 import { CardRefundPill } from "@/components/account/portal";
-import type { RefundBadge } from "@/lib/order-refund-badge";
+import type { CustomerCardPill } from "@/components/account/card-status";
 
 interface Card {
   id: string;
@@ -21,8 +21,8 @@ interface Card {
 interface Props {
   orderId: string;
   initialCards: Card[];
-  /** Card id -> "Refunded" / "Partly refunded $X" (lib/card-refund-badge.ts), shown on the card's row. */
-  refundBadges?: Record<string, RefundBadge>;
+  /** Card id -> "Refunded" / "Partly refunded $X" / "Not being worked on" (components/account/card-status.ts), shown on the card's row. */
+  refundBadges?: Record<string, CustomerCardPill>;
   locked: boolean;
   lockReason?: string;
 }
@@ -154,7 +154,7 @@ export function CardEditor({ orderId, initialCards, refundBadges = {}, locked, l
           {cards.map((card, i) => (
             <div key={card.id} data-card-row={card.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="w-5 shrink-0 pt-0.5 text-xs font-bold text-ink-soft">{i + 1}.</span>
-              <span className={`min-w-0 break-words font-medium text-sm ${refundBadges[card.id]?.tone === "refunded" ? "text-ink-soft" : ""}`}>{card.card_name}</span>
+              <span className={`min-w-0 break-words font-medium text-sm ${refundBadges[card.id]?.tone === "refunded" || refundBadges[card.id]?.tone === "dng" ? "text-ink-soft" : ""}`}>{card.card_name}</span>
               <CardRefundPill badge={refundBadges[card.id] ?? null} />
             </div>
           ))}

@@ -7,6 +7,7 @@ import { randomInt, randomUUID } from "node:crypto";
 import { itemAmounts } from "@/lib/item-pricing";
 import { bulkPriceCents } from "@/lib/bulk-pricing";
 import { upgradeBaseCents } from "@/lib/upgrade-pricing";
+import { isDngTier } from "@/lib/intake/codes";
 import { signedPdfAttachments } from "@/lib/signed-pdfs";
 import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
 import { escapeHtml } from "@/lib/card-inquiries";
@@ -319,7 +320,8 @@ async function addUpgradeToCards(
     .select("id, tier, status, service_price_cents, discount_cents, tax_cents")
     .eq("order_id", orderId);
   if (error) return error.message;
-  const cards = (data ?? []).filter((c) => c.status !== "refunded" && c.service_price_cents != null);
+  // (a DO NOT WORK / DNG card isn't worked on: it takes no share of the upgrade, as upgradeFee charges none for it)
+  const cards = (data ?? []).filter((c) => c.status !== "refunded" && !isDngTier(c.tier) && c.service_price_cents != null);
   const bases = cards.map((c) => upgradeBaseCents(c, p.oldTier, p.currentPriceCents));
   const diffs = bases.map((base) => Math.max(0, p.newPriceCents - base));
   const listCents = diffs.reduce((sum, d) => sum + d, 0);
@@ -1917,10 +1919,12 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
             // All the order's cards move to the new tier (an order that can
             // upgrade is on one tier)
             stage = "move the cards";
+            // (DO NOT WORK / DNG cards keep their tier: they aren't worked on)
             const { error: cardsTierError } = await admin
               .from("cards")
               .update({ tier: newTier })
-              .eq("order_id", upgradeOrderId);
+              .eq("order_id", upgradeOrderId)
+              .or("tier.is.null,tier.neq.dng");
             if (cardsTierError) problems.push(`the cards were not moved to the new tier (${cardsTierError.message})`);
           }
 

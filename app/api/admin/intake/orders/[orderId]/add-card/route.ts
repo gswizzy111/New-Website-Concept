@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { ensureCardCodes, receiveCards } from "@/lib/intake/receiving";
 import { isOurCardPhoto, MAX_RECEIVING_PHOTOS } from "@/lib/intake/photos";
 import { isMissingSchema } from "@/app/admin/receiving/_components/schema";
+import { STAFF_CARD_TIERS } from "@/lib/staff-tiers";
 import { DAY, UUID, adminName, fail, paymentBlock, smallJson } from "../../guard";
 
 /**
@@ -21,12 +22,15 @@ import { DAY, UUID, adminName, fail, paymentBlock, smallJson } from "../../guard
  * allowUnpaid: true (sent after staff confirm), checked before the card is added.
  * A card added without receiving it, to an order whose other cards are already
  * in, is flagged awaiting_arrival (out of the backlog until it is received).
+ * `tier` is one of STAFF_CARD_TIERS (lib/staff-tiers.ts), DO NOT WORK / DNG
+ * ('dng') included: $0 (the card row carries no price), received into the
+ * order's DNG bag (X) like any tier's, never worked on.
  * → 200 { ok: true, card_id, received: false, card_code }
  *   | 200 { ok: true, card_id, received: true, summary, ...ReceiveResult }
  *   | 409 { error, unpaid: true } (not paid, no allowUnpaid) | 409 { error } (refunded or cancelled)
  *   | 4xx/5xx { error, card_id? } (card_id: added, but receiving it failed)
  */
-const TIERS = ["prep", "regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"] as const;
+const TIERS = STAFF_CARD_TIERS;
 const text = (max: number) => z.string().trim().max(max).nullish().transform((v) => v || null);
 const Body = z.object({
   card_name: z.string().trim().min(1, "Enter the card's name.").max(200),

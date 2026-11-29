@@ -67,8 +67,10 @@ export async function loadPack(admin: SupabaseClient, raw: string): Promise<Pack
         .select("id, customer_email, ship_from_address, inbound_carrier, inbound_service_level, return_carrier, return_service_level")
         .eq("id", orderId).maybeSingle(),
       fetchAll<CardRow>((from, to) =>
+        // (this bag's cards, and the DO NOT WORK cards this package takes from their own bag)
         admin.from("cards").select("id, card_year, card_set, card_number, photo_urls, receiving_photo_urls, catalog_image_url")
-          .eq("bag_id", packing.bag.id).order("id").range(from, to)),
+          .in("bag_id", [...new Set([packing.bag.id, ...(packing.dngCards ?? []).map((c) => c.bagId).filter((id): id is string => !!id)])])
+          .order("id").range(from, to)),
     ]);
     if (orderRes.error) throw new Error(orderRes.error.message);
     const order = (orderRes.data ?? { id: orderId }) as OrderRow;
