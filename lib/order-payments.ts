@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { createHash } from "node:crypto";
 import { stripe } from "@/lib/stripe";
 import { recordRefund, upsertStripeRefund, type RefundKind } from "@/lib/refund-ledger";
 
@@ -154,23 +155,40 @@ export function planRefund(payments: OrderPayment[], amountCents: number): { pay
  * idempotency key, so two sends of the same request make one refund.
  */
 export async function refundAcrossPayments(
-  plan: { paymentIntentId: string; amountCents: number }[],
+  plan: { paymentIntentId: string; amountCents: number; metadata?: Record<string, string> }[],
   { metadata, requestKey }: { metadata: Record<string, string>; requestKey?: string | null },
 ): Promise<{ refunds: Stripe.Refund[]; error: string | null }> {
   const refunds: Stripe.Refund[] = [];
   const meta = requestKey ? { ...metadata, request_id: requestKey } : metadata;
   for (const step of plan) {
     try {
-      const refund = await stripe.refunds.create(
-        { payment_intent: step.paymentIntentId, amount: step.amountCents, reason: "requested_by_customer", metadata: meta },
-        requestKey ? { idempotencyKey: `admin-refund:${requestKey}:${step.paymentIntentId}:${step.amountCents}` } : undefined,
-      );
+      // A step's own metadata (its shipping part, lib/refunds.ts) goes with the request's
+      const params: Stripe.RefundCreateParams = {
+        payment_intent: step.paymentIntentId, amount: step.amountCents, reason: "requested_by_customer", metadata: step.metadata ? { ...meta, ...step.metadata } : meta,
+      };
+      const refund = await stripe.refunds.create(params, requestKey ? { idempotencyKey: refundIdempotencyKey(requestKey, params) } : undefined);
       refunds.push(refund);
     } catch (e) {
       return { refunds, error: e instanceof Error ? e.message : "Stripe refund failed" };
     }
   }
   return { refunds, error: null };
+}
+
+/**
+ * The Stripe idempotency key of one refund: the request, the payment, the
+ * amount and a fingerprint of everything else sent (the reason, the shipping
+ * part...). Two sends of the same refund share it, so Stripe makes one. A
+ * retry of the same request with something changed (a reason picked again
+ * after Back) gets its own key instead of Stripe's "same key, other
+ * parameters" error forever; it can't refund twice, because refundHistory
+ * finds the request's earlier refunds by their request_id first.
+ */
+export function refundIdempotencyKey(requestKey: string, params: Stripe.RefundCreateParams): string {
+  const meta = (params.metadata && typeof params.metadata === "object" ? params.metadata : {}) as Record<string, unknown>;
+  const sorted = Object.keys(meta).sort().map((k) => [k, meta[k]]);
+  const fingerprint = createHash("sha256").update(JSON.stringify([params.reason ?? null, sorted])).digest("hex").slice(0, 12);
+  return `admin-refund:${requestKey}:${params.payment_intent}:${params.amount}:${fingerprint}`.slice(0, 255);
 }
 
 const LIVE = ["succeeded", "pending", "requires_action"];
@@ -186,6 +204,13 @@ export type RefundHistory = {
   orderRefundedBefore: number;
   /** Refunded on the card before this request (card refunds). */
   cardRefundedBefore: number;
+  /**
+   * Of this request's earlier refunds, what the records already show on the
+   * order and on the card (so a page loaded after them counts them as
+   * refunded: lib/refunds.ts reads the admin's amounts relative to it).
+   */
+  priorInOrderCents: number;
+  priorInCardCents: number;
   /** Refunds Stripe holds on these payments that the ledger doesn't link to any order. */
   unrecorded: Stripe.Refund[];
   /** The ledger holds more for the order than its refunded_cents (what the admin page shows). */
@@ -242,15 +267,19 @@ export async function refundHistory(
   const orderBefore = Math.max(orderRecordedCents ?? 0, orderLedger);
   const priorInOrder = sum(prior.filter((r) => ledger.get(r.id)?.order_id === orderId));
   let cardRefundedBefore = 0;
+  let priorInCard = 0;
   if (cardId) {
     const cardBefore = Math.max(cardRecordedCents ?? 0, await ledgerCents(admin, "card_id", cardId));
-    cardRefundedBefore = Math.max(0, cardBefore - sum(prior.filter((r) => ledger.get(r.id)?.card_id === cardId)));
+    priorInCard = sum(prior.filter((r) => ledger.get(r.id)?.card_id === cardId));
+    cardRefundedBefore = Math.max(0, cardBefore - priorInCard);
   }
   return {
     prior,
     priorCents: sum(prior),
     orderRefundedBefore: Math.max(0, orderBefore - priorInOrder),
     cardRefundedBefore,
+    priorInOrderCents: Math.min(priorInOrder, orderBefore),
+    priorInCardCents: priorInCard,
     unrecorded,
     ledgerAhead: orderLedger - priorInOrder > (orderRecordedCents ?? 0),
   };

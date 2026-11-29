@@ -7,6 +7,8 @@ import { CancelKitOrderButton } from "./cancel-kit-order-button";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { requireAdmin } from "@/lib/admin-auth";
 import { loadShipQueueBags, type ShipQueueBag } from "@/lib/intake/shipping/ship-queue";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
 
@@ -63,7 +65,7 @@ export default async function ShipQueuePage({
       .order("created_at", { ascending: true }),
     admin
       .from("orders")
-      .select("id, order_number, customer_name, customer_email, customer_phone, restoration_tier, return_label_url, ship_from_address, created_at, insurance_type, insurance_declared_value_cents, cards(id, card_name, card_set, card_year, estimated_value_cents, completed)")
+      .select("id, order_number, customer_name, customer_email, customer_phone, total_cents, restoration_tier, return_label_url, ship_from_address, created_at, insurance_type, insurance_declared_value_cents, cards(id, card_name, card_set, card_year, estimated_value_cents, completed)")
       .eq("status", "completed")
       .eq("payment_status", "paid")
       .is("return_label_url", null)
@@ -94,6 +96,10 @@ export default async function ShipQueuePage({
     ...bagQueue.bags.map((bag) => ({ kind: "bag" as const, at: bag.createdAt, bag })),
   ].sort((a, b) => a.at.localeCompare(b.at));
   const recentlyShipped = shippedQuery.data ?? [];
+  // What was refunded on each whole order listed, for its refund badge (lib/order-refund-totals.ts)
+  const refundedByOrder = activeTab === "restoration"
+    ? await loadRefundedCents(admin, restorationReady.map((o) => o.id as string))
+    : new Map<string, number>();
 
   const hasKitLabel = (o: { return_label_url: string | null; labels: unknown }) =>
     Boolean(o.return_label_url) || (Array.isArray(o.labels) && o.labels.length > 0);
@@ -306,6 +312,8 @@ export default async function ShipQueuePage({
                                 {order.customer_name}
                               </AdminLink>
                               <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Ready to Ship</span>
+                              {/* (completed, paid orders) */}
+                              <RefundBadge status="completed" paymentStatus="paid" refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                               {tier && TIER_LABELS[tier] && (
                                 <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_COLORS[tier] ?? "bg-gray-100 text-gray-700"}`}>
                                   {TIER_LABELS[tier]}

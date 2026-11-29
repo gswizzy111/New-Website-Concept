@@ -25,6 +25,9 @@ import { trackingCarrier } from "@/lib/tracking-carrier";
 import { thumbnail } from "@/lib/thumbnail";
 import { pregradeCounts, pregradeLabel } from "@/lib/pregrade";
 import { DashboardFreshness } from "./dashboard-freshness";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 import { redirect } from "next/navigation";
 import { parseAdminSearch } from "@/lib/admin-search/parse";
 import {
@@ -125,7 +128,7 @@ const FULFILLMENT_STATUSES = ["received", "in_progress", "awaiting_restoration"]
 // Close matches are looked for when the exact search finds at most this many orders
 const CLOSE_MATCHES_WHEN_AT_MOST = 25;
 // Columns the search results list shows
-const SEARCH_COLUMNS = "id, order_number, customer_name, customer_email, customer_phone, total_cents, status, created_at, restoration_tier";
+const SEARCH_COLUMNS = "id, order_number, customer_name, customer_email, customer_phone, total_cents, status, payment_status, created_at, restoration_tier";
 type SearchRow = {
   id: string;
   order_number: string | number;
@@ -134,12 +137,13 @@ type SearchRow = {
   customer_phone: string | null;
   total_cents: number;
   status: string;
+  payment_status: string | null;
   created_at: string;
   restoration_tier: string | null;
 };
 
 // Columns the All Orders list shows; each order's cards come embedded
-const ORDER_LIST_COLUMNS = "id, order_number, customer_name, customer_email, customer_phone, total_cents, status, created_at, restoration_tier, payment_method, instagram_feature, insurance_declared_value_cents";
+const ORDER_LIST_COLUMNS = "id, order_number, customer_name, customer_email, customer_phone, total_cents, status, payment_status, created_at, restoration_tier, payment_method, instagram_feature, insurance_declared_value_cents";
 // Past orders (Shipped Out or Delivered) the All Orders list shows before "Show all"
 const PAST_LIMIT = 50;
 const PAST_STATUSES = ["shipped_back", "delivered"];
@@ -149,7 +153,7 @@ const DONE_STATUSES = ["completed", "shipped_back", "delivered"];
 // regex for the Missing Notes filter (no commas or parentheses, so it can sit
 // in a PostgREST or=() filter unquoted)
 const BLANK_TEXT = String.raw`^[\t\n\v\f\r\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*$`;
-const PREGRADE_ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, created_at, restoration_tier";
+const PREGRADE_ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, payment_status, total_cents, created_at, restoration_tier";
 
 // The rows each tab reads
 type EmbeddedCard = { card_name: string; photo_urls: string[] | null };
@@ -161,6 +165,7 @@ type ListedOrder = {
   customer_phone: string | null;
   total_cents: number;
   status: string;
+  payment_status: string | null;
   created_at: string;
   restoration_tier: string | null;
   payment_method: string | null;
@@ -198,6 +203,9 @@ type ShippedRow = {
   customer_email: string;
   created_at: string;
   updated_at: string;
+  status: string;
+  payment_status: string | null;
+  total_cents: number;
   tracking_number: string | null;
   return_label_url: string | null;
   admin_notes: string | null;
@@ -210,6 +218,7 @@ type InsuredOrderRow = {
   customer_name: string;
   customer_email: string;
   status: string;
+  payment_status: string | null;
   created_at: string;
   total_cents: number;
   restoration_tier: string | null;
@@ -222,6 +231,7 @@ type VideoOrderRow = {
   customer_name: string;
   customer_email: string;
   status: string;
+  payment_status: string | null;
   created_at: string;
   total_cents: number;
   restoration_tier: string | null;
@@ -247,6 +257,8 @@ type PregradeOrderRow = {
   customer_name: string;
   customer_email: string;
   status: string;
+  payment_status: string | null;
+  total_cents: number;
   created_at: string;
   restoration_tier: string | null;
 };
@@ -346,6 +358,8 @@ export default async function AdminPage({
     const shownOrders = matchedOrders.filter(inTier);
     const shownClose = closeOrders.filter(inTier);
     const searchHref = (t: string) => `/admin?q=${encodeURIComponent(query)}${t !== "all" ? `&tier=${t}` : ""}`;
+    // What was refunded on each order shown (the refund ledger, lib/order-refund-totals.ts), for its badge
+    const searchRefunded = await loadRefundedCents(admin, [...shownOrders, ...shownClose].map((o) => o.id));
 
     // How an order was found, when the row doesn't show it already
     const foundBy = (id: string) => [...(found.reasons.get(id) ?? [])]
@@ -363,9 +377,12 @@ export default async function AdminPage({
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-3 mb-1 flex-wrap">
               <span className="font-heading font-black text-foreground">{/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}</span>
-              <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-              </span>
+              {!refundBadgeShowsStatus(order.status) && (
+                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                  {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                </span>
+              )}
+              <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={searchRefunded.get(order.id)} totalCents={order.total_cents} />
               {order.restoration_tier && TIER_BADGES[order.restoration_tier] && (
                 <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_BADGES[order.restoration_tier].color}`}>
                   {TIER_BADGES[order.restoration_tier].label}
@@ -653,12 +670,12 @@ export default async function AdminPage({
     // ── Shipped Out, Insured, Videos, Gift Cards and Update Requests tabs ──
     onTab("shipped", () => rowsOf<ShippedRow>("shipped", admin
       .from("orders")
-      .select("id, order_number, customer_name, customer_email, created_at, updated_at, tracking_number, return_label_url, admin_notes, outbound_tracking_number, outbound_carrier")
+      .select("id, order_number, customer_name, customer_email, created_at, updated_at, status, payment_status, total_cents, tracking_number, return_label_url, admin_notes, outbound_tracking_number, outbound_carrier")
       .eq("status", "shipped_back")
       .order("updated_at", { ascending: false })), [] as ShippedRow[]),
     onTab("insured", () => rowsOf<InsuredOrderRow>("insured", admin
       .from("orders")
-      .select("id, order_number, customer_name, customer_email, status, created_at, total_cents, restoration_tier, insurance_declared_value_cents, insurance_type")
+      .select("id, order_number, customer_name, customer_email, status, payment_status, created_at, total_cents, restoration_tier, insurance_declared_value_cents, insurance_type")
       .not("insurance_declared_value_cents", "is", null)
       .gt("insurance_declared_value_cents", 0)
       .neq("status", "awaiting_payment")
@@ -666,7 +683,7 @@ export default async function AdminPage({
     // Video orders with their cards (which cards to film)
     onTab("videos", () => rowsOf<VideoOrderRow>("videos", admin
       .from("orders")
-      .select("id, order_number, customer_name, customer_email, status, created_at, total_cents, restoration_tier, cards(card_name, photo_urls)")
+      .select("id, order_number, customer_name, customer_email, status, payment_status, created_at, total_cents, restoration_tier, cards(card_name, photo_urls)")
       .eq("instagram_feature", true)
       .neq("status", "awaiting_payment")
       .order("created_at", { ascending: false })
@@ -691,7 +708,7 @@ export default async function AdminPage({
   const kitNumbers = updateRefs.filter((r) => /^K\d+$/.test(r)).map((r) => Number(r.slice(1)));
   const [updateOrders, updateKits] = await Promise.all([
     restorationRefs.length
-      ? rowsOf<{ id: string; order_number: string | number; status: string }>("update orders", admin.from("orders").select("id, order_number, status").in("order_number", restorationRefs))
+      ? rowsOf<{ id: string; order_number: string | number; status: string; payment_status: string | null; total_cents: number }>("update orders", admin.from("orders").select("id, order_number, status, payment_status, total_cents").in("order_number", restorationRefs))
       : [],
     kitNumbers.length
       ? rowsOf<{ id: string; order_number: string | number; status: string }>("update kits", admin.from("shop_orders").select("id, order_number, status").in("order_number", kitNumbers))
@@ -699,6 +716,28 @@ export default async function AdminPage({
   ]);
   const updateOrderMap = new Map(updateOrders.map((o) => [String(o.order_number), o]));
   const updateKitMap = new Map(updateKits.map((o) => [`K${o.order_number}`, o]));
+
+  // Open orders still owing pre-grades, oldest first (Pre-Grades tab and its badge)
+  const pregradeOrders = openOrders.filter((o) => {
+    const c = pregradesByOrder.get(o.id);
+    return !!c && c.done < c.owed;
+  });
+
+  // What was refunded on each order the open tab lists (the refund ledger,
+  // lib/order-refund-totals.ts), for its refund badge; read while the
+  // Shipped Out tab's tracking loads
+  const listedOrders: readonly { id: string }[] = (
+    activeTab === "orders" ? [...activeOrders, ...past.rows]
+      : activeTab === "awaiting" ? awaitingOrders
+      : activeTab === "fulfillment" ? fulfillmentOrders
+      : activeTab === "shipped" ? shippedRaw
+      : activeTab === "insured" ? insuredOrders
+      : activeTab === "videos" ? videoOrders
+      : activeTab === "pregrades" ? pregradeOrders
+      : activeTab === "updates" ? updateOrders
+      : []
+  );
+  const refundedLoad = loadRefundedCents(admin, listedOrders.map((o) => o.id));
 
   const videoCardsByOrder: Record<string, { name: string; photo: string | null }[]> = {};
   for (const order of videoOrders) {
@@ -745,12 +784,7 @@ export default async function AdminPage({
     });
   }
   const filteredShippedOrders = filterByPeriod(shippedOrders, activePeriod);
-
-  // Open orders still owing pre-grades, oldest first (Pre-Grades tab and its badge)
-  const pregradeOrders = openOrders.filter((o) => {
-    const c = pregradesByOrder.get(o.id);
-    return !!c && c.done < c.owed;
-  });
+  const refundedByOrder = await refundedLoad;
 
   // All Orders: each listed order's card names and photos (from the embedded cards)
   const pastOrders = past.rows;
@@ -1105,9 +1139,12 @@ export default async function AdminPage({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-3 mb-1 flex-wrap">
                         <span className="font-heading font-black text-foreground">{/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}</span>
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                          {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                        </span>
+                        {!refundBadgeShowsStatus(order.status) && (
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                          </span>
+                        )}
+                        <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                         {order.restoration_tier && TIER_BADGES[order.restoration_tier] && (
                           <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_BADGES[order.restoration_tier as RestorationTierId].color}`}>
                             {TIER_BADGES[order.restoration_tier as RestorationTierId].label}
@@ -1180,9 +1217,12 @@ export default async function AdminPage({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-3 mb-1 flex-wrap">
                           <span className="font-heading font-black text-foreground">{/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}</span>
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                          </span>
+                          {!refundBadgeShowsStatus(order.status) && (
+                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                              {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                            </span>
+                          )}
+                          <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                           {order.restoration_tier && TIER_BADGES[order.restoration_tier] && (
                             <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_BADGES[order.restoration_tier as RestorationTierId].color}`}>
                               {TIER_BADGES[order.restoration_tier as RestorationTierId].label}
@@ -1284,6 +1324,8 @@ export default async function AdminPage({
                             {TIER_BADGES[order.restoration_tier as RestorationTierId].label}
                           </span>
                         )}
+                        {/* (this tab lists paid Awaiting Cards orders) */}
+                        <RefundBadge status="awaiting_cards" paymentStatus="paid" refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                       </div>
                       <p className="font-medium text-foreground">{order.customer_name}</p>
                       <p className="text-sm text-muted-foreground mb-3">{order.customer_email}</p>
@@ -1453,11 +1495,15 @@ export default async function AdminPage({
                             }
                           </td>
                           <td className="px-4 py-3">
-                            {statusStyle && (
-                              <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${statusStyle.cls}`}>
-                                {statusStyle.label}
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {statusStyle && (
+                                <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${statusStyle.cls}`}>
+                                  {statusStyle.label}
+                                </span>
+                              )}
+                              {/* (the queue lists paid orders) */}
+                              <RefundBadge status={order.status} paymentStatus="paid" refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <DashboardLink href={`/admin/orders/${order.id}`} className="text-xs font-bold text-primary hover:underline">
@@ -1603,9 +1649,12 @@ export default async function AdminPage({
                               }
                             </td>
                             <td className="px-4 py-3">
-                              <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badge.cls}`}>
-                                {badge.label}
-                              </span>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                                <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
+                              </div>
                             </td>
                             <td className="px-4 py-3 max-w-[200px]">
                               {statusDetails && (
@@ -1674,9 +1723,14 @@ export default async function AdminPage({
                             <p className="text-xs text-muted-foreground">{order.customer_email}</p>
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                              {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {!refundBadgeShowsStatus(order.status) && (
+                                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                                  {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                                </span>
+                              )}
+                              <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
+                            </div>
                           </td>
                           <td className="px-4 py-3">
                             {tier ? (
@@ -1746,9 +1800,14 @@ export default async function AdminPage({
                             <p className="text-xs text-muted-foreground">{order.customer_email}</p>
                           </td>
                           <td className="px-4 py-3">
-                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                              {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {!refundBadgeShowsStatus(order.status) && (
+                                <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                                  {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                                </span>
+                              )}
+                              <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
+                            </div>
                           </td>
                           <td className="px-4 py-3">
                             {tier ? <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${tier.color}`}>{tier.label}</span> : <span className="text-xs text-muted-foreground">{order.restoration_tier ?? "—"}</span>}
@@ -1795,7 +1854,9 @@ export default async function AdminPage({
                   const ref = (u.order_ref as string | null) ?? "";
                   const isKit = /^K\d+$/.test(ref);
                   const order = isKit ? updateKitMap.get(ref) : updateOrderMap.get(ref);
-                  const statusLabel = order
+                  // A restoration order's refund badge; a cancelled one's says "Cancelled" in place of the status
+                  const restorationOrder = isKit ? null : updateOrderMap.get(ref) ?? null;
+                  const statusLabel = order && !(restorationOrder && refundBadgeShowsStatus(order.status))
                     ? isKit ? order.status : ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status
                     : null;
                   const days = daysWaiting(u.created_at);
@@ -1805,6 +1866,9 @@ export default async function AdminPage({
                         <p className="font-semibold text-foreground">
                           {isKit ? `Kit order ${ref}` : `Order ${orderLabel(ref)}`}
                           {statusLabel && <span className="ml-2 text-xs font-medium text-muted-foreground capitalize">{statusLabel}</span>}
+                          {restorationOrder && (
+                            <RefundBadge className="ml-2 align-middle" status={restorationOrder.status} paymentStatus={restorationOrder.payment_status} refundedCents={refundedByOrder.get(restorationOrder.id)} totalCents={restorationOrder.total_cents} />
+                          )}
                         </p>
                         <p className="text-sm text-muted-foreground truncate">{u.customer_name || "Customer"} · {u.customer_email}</p>
                       </div>
@@ -1950,9 +2014,12 @@ export default async function AdminPage({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-3 mb-1 flex-wrap">
                           <span className="font-heading font-black text-foreground">{/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}</span>
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                          </span>
+                          {!refundBadgeShowsStatus(order.status) && (
+                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                              {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                            </span>
+                          )}
+                          <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                           {tier && (
                             <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${tier.cls}`}>{tier.label}</span>
                           )}

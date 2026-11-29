@@ -4,6 +4,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { orderLabel } from "@/lib/card-inquiries";
 import { NOTICE_LABEL, UNCLAIMED_DAYS, type NoticeKind } from "@/lib/unclaimed";
 import { NoticeForm } from "./notice-form";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
 
@@ -20,15 +22,19 @@ const date = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month:
 export default async function UnclaimedPage() {
   await requireAdmin();
   const admin = createAdminClient();
-  const fields = "id, order_number, customer_name, customer_email, status, outbound_tracking_status, updated_at";
+  const fields = "id, order_number, customer_name, customer_email, status, payment_status, total_cents, outbound_tracking_status, updated_at";
   const [{ data: completed }, { data: undeliverable }] = await Promise.all([
     admin.from("orders").select(fields).eq("status", "completed"),
     admin.from("orders").select(fields).in("outbound_tracking_status", ["RETURNED", "FAILURE"]).neq("status", "cancelled"),
   ]);
   const orders = [...new Map([...(completed ?? []), ...(undeliverable ?? [])].map((o) => [o.id, o])).values()];
-  const { data: notices } = orders.length
-    ? await admin.from("order_notices").select("*").in("order_id", orders.map((o) => o.id)).order("sent_at")
-    : { data: [] };
+  // ...and what was refunded on each, for its refund badge (lib/order-refund-totals.ts)
+  const [{ data: notices }, refundedByOrder] = await Promise.all([
+    orders.length
+      ? admin.from("order_notices").select("*").in("order_id", orders.map((o) => o.id)).order("sent_at")
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    loadRefundedCents(admin, orders.map((o) => o.id as string)),
+  ]);
 
   const rows = orders.map((o) => {
     const log = (notices ?? []).filter((n) => n.order_id === o.id);
@@ -68,6 +74,7 @@ export default async function UnclaimedPage() {
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                       <AdminLink href={`/admin/orders/${o.id}`} className="font-bold text-foreground hover:text-primary">{orderLabel(o.order_number)}</AdminLink>
                       <span className="text-muted-foreground">{o.customer_name ?? o.customer_email}</span>
+                      <RefundBadge status={o.status} paymentStatus={o.payment_status} refundedCents={refundedByOrder.get(o.id)} totalCents={o.total_cents} />
                       <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${isUndeliverable ? "bg-red-100 text-red-800" : "bg-secondary text-foreground"}`}>
                         {isUndeliverable ? "Undeliverable" : "Completed, not shipped"}
                       </span>

@@ -7,6 +7,9 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { addDays, etToday } from "@/lib/dashboard-metrics";
 import { etDateOf } from "@/lib/sales-report";
 import { fetchAll } from "@/lib/fetch-all";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
 
@@ -98,7 +101,7 @@ export default async function FastPassPage({
   type CardRow = { order_id: string; card_name: string; photo_urls: string[] | null; completed: boolean | null };
   type EventRow = { order_id: string; created_at: string };
   type RefundRow = { order_id: string; amount_cents: number | null };
-  const [allCards, receivedEvents, ledgerRefunds] = await Promise.all([
+  const [allCards, receivedEvents, ledgerRefunds, refundedByOrder] = await Promise.all([
     forOrders<CardRow>(orderIds, (ids, from, to) => admin.from("cards")
       .select("order_id, card_name, photo_urls, completed").in("order_id", ids)
       .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to)),
@@ -113,6 +116,8 @@ export default async function FastPassPage({
       .select("order_id, amount_cents")
       .in("order_id", ids).in("status", ["succeeded", "pending", "requires_action"])
       .order("id", { ascending: true }).range(from, to)),
+    // Each order's refund badge (lib/order-refund-totals.ts)
+    loadRefundedCents(admin, orderIds),
   ]);
   const receivedAtByOrder: Record<string, string> = {};
   for (const ev of receivedEvents) {
@@ -315,10 +320,14 @@ export default async function FastPassPage({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex flex-col gap-1">
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full inline-block ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                          </span>
-                          {order.payment_status !== "paid" && (
+                          {!refundBadgeShowsStatus(order.status) && (
+                            <span className={`text-xs font-bold px-2 py-0.5 rounded-full inline-block ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                              {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                            </span>
+                          )}
+                          <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
+                          {/* A refunded order's badge says so above */}
+                          {order.payment_status !== "paid" && order.payment_status !== "refunded" && (
                             <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-600 inline-block">
                               Unpaid
                             </span>
@@ -366,9 +375,12 @@ export default async function FastPassPage({
                         <span className="font-heading font-black text-foreground">
                           {/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}
                         </span>
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                          {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                        </span>
+                        {!refundBadgeShowsStatus(order.status) && (
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                          </span>
+                        )}
+                        <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                       </div>
                       <p className="font-medium text-foreground">{order.customer_name}</p>
                       <p className="text-sm text-muted-foreground">{order.customer_email}</p>

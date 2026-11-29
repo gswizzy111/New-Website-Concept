@@ -1,19 +1,31 @@
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession } from "@/lib/admin-auth";
-import { refundCard, refundOrder, type RefundResult } from "@/lib/refunds";
+import { runRefundAction } from "@/lib/refund-action";
+import { formatCurrency } from "@/lib/utils";
+import { MAX_REASON_TEXT, REFUND_REASON_CODES } from "@/lib/refund-options";
 import type { RefundRequest } from "@/lib/refund-requests";
 
 const Body = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("approve"),
-    // 'cards': refund these cards' service fees; 'amount': refund amountCents on the order
-    mode: z.enum(["cards", "amount"]),
-    cardIds: z.array(z.string().uuid()).max(100).optional(),
+    // The "Refund or cancel" panel's choices (lib/refund-action.ts): 'full' everything left,
+    // 'minus_shipping' all but the shipping and handling, 'amount' an amount on the order,
+    // 'cards' an amount for each chosen card
+    mode: z.enum(["full", "minus_shipping", "amount", "cards"]),
+    cards: z.array(z.object({ cardId: z.string().uuid(), amountCents: z.number().int().min(1) })).max(100).optional(),
     amountCents: z.number().int().min(1).optional(),
+    outcome: z.enum(["cancel", "keep"]),
+    keepInsurance: z.boolean().optional(),
+    keepTip: z.boolean().optional(),
+    expectedCents: z.number().int().min(0).optional(),
+    reasonCode: z.enum(REFUND_REASON_CODES),
+    reasonText: z.string().max(MAX_REASON_TEXT).optional(),
     sendEmail: z.boolean().default(true),
-    customerMessage: z.string().max(1000).optional(),
+    // For support (they see it with the decision)
     note: z.string().max(1000).optional(),
+    // What the page showed as refunded: after a reload it counts this request's earlier refunds
+    seenRefundedCents: z.number().int().min(0).optional(),
   }),
   z.object({ action: z.literal("deny"), note: z.string().trim().min(1).max(1000) }),
   // A request left "processing" (the server stopped mid-refund): back to pending,
@@ -79,6 +91,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   if (body.mode === "amount" && !body.amountCents) return Response.json({ error: "Enter the amount to refund." }, { status: 400 });
+  if (body.mode === "cards" && !body.cards?.length) return Response.json({ error: "Pick at least one card." }, { status: 400 });
 
   // Claim it, so it can only be refunded once
   const { data: claimed } = await admin
@@ -95,33 +108,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const done: { amountCents: number; refundIds: string[] }[] = [];
   const errors: string[] = [];
   let failStatus = 502;
-  // A refund that went out only in part still counts: its money is recorded, and the error is kept
-  const take = (r: RefundResult) => {
-    if (r.ok) done.push(r);
-    else {
-      if (r.partial && r.partial.amountCents > 0) done.push(r.partial);
-      errors.push(r.error);
-      failStatus = r.status;
-    }
-  };
-  if (body.mode === "amount") {
-    take(await refundOrder(admin, req.order_id, {
-      amountCents: body.amountCents,
-      reason,
-      sendEmail: body.sendEmail,
-      customerMessage: body.customerMessage,
-      requestId: requestKey(req.id),
-    }, who));
+  // The same refund as the order page's panel; the request's key (and each card's) makes a retry finish it, never repeat it
+  const result = await runRefundAction(admin, req.order_id, {
+    kind: body.mode === "amount" || body.mode === "cards" ? "partial" : body.mode,
+    outcome: body.outcome,
+    amountCents: body.mode === "amount" ? body.amountCents : undefined,
+    cards: body.mode === "cards" ? body.cards : undefined,
+    keepInsurance: body.keepInsurance,
+    keepTip: body.keepTip,
+    expectedCents: body.expectedCents,
+    reasonCode: body.reasonCode,
+    reasonText: body.reasonText,
+    note: reason,
+    sendEmail: body.sendEmail,
+    seenRefundedCents: body.seenRefundedCents,
+  }, who, { requestId: requestKey(req.id), cardKey: (cardId) => requestKey(req.id, cardId) });
+  if (result.ok) {
+    done.push(result);
+    errors.push(...result.failed);
   } else {
-    const cardIds = body.cardIds?.length ? body.cardIds.filter((c) => req.card_ids.includes(c)) : req.card_ids;
-    if (!cardIds.length) {
-      await admin.from("refund_requests").update({ status: "pending" }).eq("id", id);
-      return Response.json({ error: "Pick at least one of the requested cards." }, { status: 400 });
-    }
-    // Each card is its own refund, recorded against that card
-    for (const cardId of cardIds) {
-      take(await refundCard(admin, cardId, { sendEmail: body.sendEmail, requestId: requestKey(req.id, cardId) }, who));
-    }
+    // Nothing, or only part, went back: the request waits again with the error. Approving it
+    // again finishes the same refund (its key finds what went) and only then tells the customer
+    const went = result.partial && result.partial.amountCents > 0
+      ? ` (${formatCurrency(result.partial.amountCents)} went back before it stopped.)`
+      : "";
+    errors.push(result.error + went);
+    failStatus = result.status;
   }
 
   if (done.length === 0) {
@@ -146,5 +158,5 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     .eq("id", id);
   // The refund went out; the request stays "processing" and can be reset and approved again without refunding twice
   if (saveErr) console.error("[refund request] approval not saved:", saveErr.message, "request:", id);
-  return Response.json({ ok: true, amountCents: total, failed: errors });
+  return Response.json({ ok: true, amountCents: total, failed: errors, cancelled: result.ok && result.cancelled });
 }

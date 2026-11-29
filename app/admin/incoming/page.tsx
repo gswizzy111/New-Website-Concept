@@ -2,6 +2,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { redirect } from "next/navigation";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { isAdmin } from "@/lib/admin-auth";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +18,7 @@ export default async function IncomingPackagesPage() {
     // All buy_label orders that haven't arrived yet
     admin
       .from("orders")
-      .select("id, order_number, customer_name, customer_email, customer_phone, created_at, inbound_carrier, inbound_service_level, inbound_tracking_number, total_cents, status")
+      .select("id, order_number, customer_name, customer_email, customer_phone, created_at, inbound_carrier, inbound_service_level, inbound_tracking_number, total_cents, status, payment_status")
       .eq("inbound_method", "buy_label")
       .eq("status", "awaiting_cards")
       .order("created_at", { ascending: true }),
@@ -24,12 +26,14 @@ export default async function IncomingPackagesPage() {
     // All buy_label orders that have arrived (recently received/in_progress/completed)
     admin
       .from("orders")
-      .select("id, order_number, customer_name, created_at, inbound_carrier, inbound_tracking_number, status")
+      .select("id, order_number, customer_name, created_at, inbound_carrier, inbound_tracking_number, status, payment_status, total_cents")
       .eq("inbound_method", "buy_label")
       .in("status", ["received", "in_progress", "completed", "shipped_back", "delivered"])
       .order("created_at", { ascending: false })
       .limit(20),
   ]);
+  // What was refunded on each order listed, for its refund badge (lib/order-refund-totals.ts)
+  const refundedByOrder = await loadRefundedCents(admin, [...(incoming ?? []), ...(arrived ?? [])].map((o) => o.id as string));
 
   return (
     <div className="min-h-screen bg-secondary/30">
@@ -68,6 +72,7 @@ export default async function IncomingPackagesPage() {
                       <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-700">
                         Awaiting Cards
                       </span>
+                      <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                     </div>
                     <p className="font-medium text-foreground">{order.customer_name}</p>
                     <p className="text-sm text-muted-foreground">{order.customer_email}</p>
@@ -114,6 +119,7 @@ export default async function IncomingPackagesPage() {
                       <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">
                         {order.status.replace(/_/g, " ")}
                       </span>
+                      <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                       <span className="text-sm text-muted-foreground">{order.customer_name}</span>
                       {order.inbound_carrier && (
                         <span className="text-xs text-muted-foreground">{order.inbound_carrier}</span>

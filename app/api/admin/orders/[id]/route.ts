@@ -45,12 +45,12 @@ export async function DELETE(
   const order = orderRead.data;
   const [sigs, legacy, highValue, consents, notices, refunds] = counts.map((c) => c.count ?? 0);
 
-  // What the admin can do instead: a full refund with Issue Refund cancels the
-  // order (the refund route sets it to Cancelled). Shown only while that's possible
+  // What the admin can do instead: Refund or cancel at the top of the order page
+  // (a full refund cancels the order by default). Shown only while that's possible
   const stillPaid = order.payment_status === "paid" || order.payment_status === "partially_refunded";
   const leftCents = (order.total_cents ?? 0) - (order.refunded_cents ?? 0);
   const instead = stillPaid && order.stripe_session_id && leftCents > 0 && order.status !== "cancelled"
-    ? " To cancel it, give a full refund with Issue Refund."
+    ? " To cancel it, use Refund or cancel at the top of the order page."
     : "";
   const refuse = (reason: string) => Response.json({ error: reason + instead }, { status: 409 });
 

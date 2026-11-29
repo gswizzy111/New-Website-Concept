@@ -5,6 +5,9 @@ import { formatCurrency } from "@/lib/utils";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { requireAdmin } from "@/lib/admin-auth";
 import { labelHref } from "@/lib/label-link";
+import { RefundBadge } from "@/components/admin-ui/refund-badge";
+import { refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
 
@@ -48,9 +51,13 @@ export default async function PrepOrdersPage({
   }
 
   const orderIds = (orders ?? []).map((o) => o.id);
-  const { data: allCards } = orderIds.length > 0
-    ? await admin.from("cards").select("order_id, card_name, estimated_value_cents, photo_urls").in("order_id", orderIds)
-    : { data: [] };
+  // Each order's refunds (the refund ledger, lib/order-refund-totals.ts) for its refund badge
+  const [{ data: allCards }, refundedByOrder] = await Promise.all([
+    orderIds.length > 0
+      ? admin.from("cards").select("order_id, card_name, estimated_value_cents, photo_urls").in("order_id", orderIds)
+      : Promise.resolve({ data: [] as { order_id: string; card_name: string; estimated_value_cents: number | null; photo_urls: unknown }[] }),
+    loadRefundedCents(admin, orderIds),
+  ]);
 
   const cardsByOrder: Record<string, { name: string; valueCents: number; photo: string | null }[]> = {};
   for (const card of allCards ?? []) {
@@ -191,9 +198,12 @@ export default async function PrepOrdersPage({
                         <AdminLink href={`/admin/orders/${order.id}`} className="font-heading font-black text-foreground hover:text-primary transition-colors">
                           {/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}
                         </AdminLink>
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                          {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                        </span>
+                        {!refundBadgeShowsStatus(order.status) && (
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                          </span>
+                        )}
+                        <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                         <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-700">
                           🔬 Prep
                         </span>
@@ -202,7 +212,8 @@ export default async function PrepOrdersPage({
                             🌐 {shipFrom?.country}
                           </span>
                         )}
-                        {order.payment_status !== "paid" && (
+                        {/* A refunded order's badge says so above */}
+                        {order.payment_status !== "paid" && order.payment_status !== "refunded" && (
                           <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-600">Unpaid</span>
                         )}
                         {hasInsurance && (
@@ -328,9 +339,12 @@ export default async function PrepOrdersPage({
                         <span className="font-heading font-black text-foreground">
                           {/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}
                         </span>
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
-                          {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
-                        </span>
+                        {!refundBadgeShowsStatus(order.status) && (
+                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${STATUS_COLORS[order.status] ?? "bg-gray-100 text-gray-600"}`}>
+                            {ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+                          </span>
+                        )}
+                        <RefundBadge status={order.status} paymentStatus={order.payment_status} refundedCents={refundedByOrder.get(order.id)} totalCents={order.total_cents} />
                       </div>
                       <p className="font-medium text-foreground">{order.customer_name}</p>
                       <p className="text-sm text-muted-foreground">{order.customer_email}</p>

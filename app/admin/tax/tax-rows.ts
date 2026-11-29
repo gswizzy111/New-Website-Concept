@@ -1,13 +1,17 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { etToday } from "@/lib/dashboard-metrics";
-import { etDateOf, etDayStart, isPrepKey, loadReport, orderBaseTotal, refundShare, type ReportRefund } from "@/lib/sales-report";
+import { etDateOf, etDayStart, isPrepKey, loadReport, refundPartShare, refundShare, refundShippingShare, type ReportRefund } from "@/lib/sales-report";
 
 /**
  * Rows for the Tax Reports page and its CSV export (the same rows in both).
  * One row per sale on the New York day it was paid, and one negative row per
  * refund on the New York day the money went back (lib/sales-report.ts). A
  * refund gives back the same share of each part of its order: half the total
- * refunded takes half the subtotal, half the shipping and half the tax.
+ * refunded takes half the subtotal, half the shipping and half the tax. One
+ * that recorded its shipping part ("minus shipping & handling", a card's
+ * refund: none) books the shipping's share of that part as shipping (as sales
+ * do, without the signature fee and insurance: refundShippingShare) and the
+ * rest across the subtotal and tax (refundPartShare).
  */
 export const NJ_TAX_RATE = 0.06625;
 
@@ -61,16 +65,16 @@ function refundRow(r: ReportRefund): TxRow {
     const p = place(o.ship_from_address);
     const isPrep = isPrepKey(o.tier_key);
     // Shares of the order's parts, from its total without payment links' repayments
-    const orderTotal = orderBaseTotal(o);
-    const subtotal = refundShare(r.amount_cents, o.subtotal_cents, orderTotal);
+    // (and without its shipping and handling when the refund recorded its shipping part)
+    const subtotal = refundPartShare(r, o.subtotal_cents, o);
     // Tax was charged on the subtotal less the order's discount (bulk, code or loyalty)
-    const taxable = refundShare(r.amount_cents, (o.subtotal_cents ?? 0) - (o.discount_cents ?? 0), orderTotal);
+    const taxable = refundPartShare(r, (o.subtotal_cents ?? 0) - (o.discount_cents ?? 0), o);
     return {
       ...base, ...p, order_id: o.id, order_number: o.order_number,
       customer_name: o.customer_name ?? "", customer_email: o.customer_email ?? "",
       service: isPrep ? "Prep" : "Restoration", type: isPrep ? "prep" : "restoration",
       subtotal_cents: neg(subtotal),
-      shipping_cents: neg(refundShare(r.amount_cents, o.shipping_cents, orderTotal)),
+      shipping_cents: neg(refundShippingShare(r, o)),
       tax_cents: neg(njTax(p.is_nj, taxable)),
     };
   }
