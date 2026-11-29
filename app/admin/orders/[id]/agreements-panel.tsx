@@ -123,7 +123,7 @@ export function AgreementsPanel({
   const consent = (t: string) => consents.find((c) => c.type === t)?.granted;
 
   return (
-    <div className="bg-white rounded-xl border border-border p-6 flex flex-col gap-5">
+    <div id="work-gates" className="scroll-mt-20 bg-white rounded-xl border border-border p-6 flex flex-col gap-5">
       <div>
         <h2 className="font-heading font-black text-lg text-foreground">Terms &amp; work gates</h2>
         <p className="text-xs text-muted-foreground mt-1">No cleaning or slab opening until every required signature is in place.</p>

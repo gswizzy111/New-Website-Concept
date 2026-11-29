@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { etToday } from "@/lib/dashboard-metrics";
-import { dayRange, etDayStart, loadReport, monthStartDay, orderBaseTotal, refundShare, tierNames, type Range } from "@/lib/sales-report";
+import { dayRange, etDayStart, loadReport, monthStartDay, refundPartShare, tierNames, type Range } from "@/lib/sales-report";
 
 /**
  * The Sales Statement (page and CSV): service orders (restoration and PSA Prep)
@@ -135,8 +135,9 @@ export async function loadStatement(admin: SupabaseClient, range: Range): Promis
       discount_cents: 0,
       gift_card_discount_cents: 0,
       shipping_cents: 0,
-      // The order's tax share, from its total without payment links' repayments
-      tax_cents: o ? 0 - refundShare(r.amount_cents, orderTax, orderBaseTotal(o)) : 0, // 0 - x: never "-0"
+      // The order's tax share, from its total without payment links' repayments (and without
+      // its shipping and handling when the refund recorded its shipping part)
+      tax_cents: o ? 0 - refundPartShare(r, orderTax, o) : 0, // 0 - x: never "-0"
       total_cents: 0,
       refunded_cents: r.amount_cents,
       affiliate_code: o?.affiliate_code ?? "",

@@ -166,7 +166,7 @@ async function offerNotes(admin: Admin, order: PanelOrder, kind: RepayKind, link
     notes.push("The order has no usable email address: copy the link and send it yourself.");
   }
   if (kind === "refunded") {
-    notes.push("Once paid, the payment is added to the order's total, so Issue Refund can refund it again.");
+    notes.push("Once paid, the payment is added to the order's total, so Refund or cancel can refund it again.");
   }
   if (kind === "unpaid") {
     notes.push("Once paid, it goes through as a normal paid checkout: Awaiting Cards, the prepaid label if the customer chose one, and the confirmation email.");

@@ -347,26 +347,37 @@ export async function refundOrder(
  * Refund one card's service fee (with its share of discount and tax, and the
  * slab fee if its holder wasn't opened) while work on it hasn't started.
  * After cleaning starts it's refused (Terms Section 11).
+ *
+ * With `amountCents` (a partial refund for chosen cards, the "Refund or
+ * cancel" panel): that amount for the card, at most what's left of its whole
+ * price (its fee, tax, slab removal and pregrade, lib/refund-options.ts
+ * cardRefundAmounts). The shop may give it back after work started (the
+ * reason says why). The card is marked refunded only once its whole price has
+ * gone back; a part keeps it in the work. `outcome` given: the order's status
+ * is left to the caller (lib/refund-action.ts); without it, a refund that
+ * empties the order cancels it, as before.
  */
 export async function refundCard(
   admin: Admin,
   cardId: string,
-  opts: { sendEmail?: boolean; requestId?: string | null },
+  opts: { sendEmail?: boolean; requestId?: string | null; amountCents?: number; outcome?: OrderOutcome; why?: RefundWhy; reason?: string },
   by: string,
 ): Promise<RefundResult> {
   const { data: card } = await admin.from("cards").select("*").eq("id", cardId).single();
   if (!card) return fail("Card not found", 404);
   const { data: order } = await admin.from("orders")
-    .select("id, order_number, total_cents, refunded_cents, payment_status, restoration_tier, stripe_session_id, stripe_payment_intent_id, customer_name, customer_email, created_at")
+    .select("id, order_number, total_cents, refunded_cents, payment_status, restoration_tier, subtotal_cents, discount_cents, stripe_session_id, stripe_payment_intent_id, customer_name, customer_email, created_at")
     .eq("id", card.order_id).single();
   if (!order) return fail("Order not found", 404);
+  const chosen = opts.amountCents != null;
+  if (chosen && (!Number.isInteger(opts.amountCents) || (opts.amountCents ?? 0) <= 0)) return fail("Enter the amount to refund for this card.", 400);
 
   const facts = await gateFacts(admin, card.order_id);
   // A request with an id may be a retry whose earlier try already refunded the card
   // (and marked it, and maybe the order, refunded): the request's refund history
   // below decides what is left, so the early checks only apply without one.
   const requestId = opts.requestId ?? null;
-  if (!requestId) {
+  if (!requestId && !chosen) {
     const firstGate = cardGate(card as GateCard, facts);
     if (firstGate.nonRefundableNote && firstGate.refundableCents === 0) return fail(nonRefundableText(), 409);
     if (firstGate.refundableCents <= 0) return fail("Nothing left to refund for this card.", 409);
@@ -416,12 +427,33 @@ export async function refundCard(
     refunded_cents: history.cardRefundedBefore,
     ...(retried && card.status === "refunded" ? { status: null } : {}),
   }, facts);
-  if (!retried) {
-    if (gate.nonRefundableNote && gate.refundableCents === 0) return fail(nonRefundableText(), 409);
-    if (gate.refundableCents <= 0) return fail("Nothing left to refund for this card.", 409);
-  }
   const remaining = (order.total_cents ?? 0) - history.orderRefundedBefore;
-  const amount = Math.min(gate.refundableCents, remaining);
+  // A chosen amount: at most what's left of the card's whole price (any amount up to the order's when its fee isn't on record)
+  let cardFullCents: number | null = null;
+  let amount: number;
+  if (chosen) {
+    if (!retried && card.status === "refunded") return fail(`${card.card_name} is already refunded.`, 409);
+    let full: number | null;
+    try {
+      const [a] = await loadCardAmounts(admin, order, { cards: [{ ...card, refunded_cents: history.cardRefundedBefore, status: retried ? null : card.status }] });
+      full = a?.fullCents ?? null;
+    } catch (e) {
+      console.error("[card refund] card price unreadable:", e instanceof Error ? e.message : e, "card:", cardId);
+      return fail("Could not read the card's price. Nothing was refunded.", 502);
+    }
+    cardFullCents = full;
+    const cardLeft = full == null ? remaining : Math.max(0, full - history.cardRefundedBefore);
+    if ((opts.amountCents ?? 0) > cardLeft) {
+      return fail(cardLeft > 0 ? `At most ${dollars(cardLeft)} can go back for ${card.card_name}.` : `Nothing is left to refund for ${card.card_name}.`, 400);
+    }
+    amount = Math.min(opts.amountCents ?? 0, remaining);
+  } else {
+    if (!retried) {
+      if (gate.nonRefundableNote && gate.refundableCents === 0) return fail(nonRefundableText(), 409);
+      if (gate.refundableCents <= 0) return fail("Nothing left to refund for this card.", 409);
+    }
+    amount = Math.min(gate.refundableCents, remaining);
+  }
   if (amount <= 0) return fail("The order is already fully refunded.", 409);
 
   // A retried request refunds only what its earlier try didn't
@@ -433,9 +465,14 @@ export async function refundCard(
       400,
     );
   }
+  // A card's refund gives back none of the shipping (shipping_cents 0, for the reports)
   const { refunds: made, error: stripeError } = plan.length
     ? await refundAcrossPayments(plan, {
-      metadata: { order_id: order.id, order_number: String(order.order_number), card_id: card.id },
+      metadata: {
+        order_id: order.id, order_number: String(order.order_number), card_id: card.id, shipping_cents: "0",
+        ...(chosen ? { refund_kind: "card", admin_reason: staffReason(opts.why, opts.reason) } : {}),
+        ...whyMetadata(opts.why),
+      },
       requestKey: requestId,
     })
     : { refunds: [] as Stripe.Refund[], error: null };
@@ -447,13 +484,19 @@ export async function refundCard(
   }
 
   const refundedThisRequest = refunds.reduce((s, r) => s + r.amount, 0);
-  const complete = !stripeError && refundedThisRequest >= amount;
+  // Without a chosen amount the card's refundable fee went back in full; with one, the card is
+  // refunded once its whole price has (a fee not on record: never marked, it stays in the work)
+  const complete = !stripeError && (chosen
+    ? cardFullCents != null && history.cardRefundedBefore + refundedThisRequest >= cardFullCents
+    : refundedThisRequest >= amount);
   const newRefunded = history.orderRefundedBefore + refundedThisRequest;
   const full = newRefunded >= (order.total_cents ?? 0);
-  // A partial refund leaves the order paid (payment_status allows only pending/paid/refunded/failed)
+  // A partial refund leaves the order paid (payment_status allows only pending/paid/refunded/failed);
+  // with an outcome the caller decides the order's status
+  const legacyCancel = !opts.outcome && full;
   const { error: orderErr } = await admin.from("orders").update({
     refunded_cents: newRefunded,
-    ...(full ? { status: "cancelled", payment_status: "refunded" } : {}),
+    ...(legacyCancel ? { status: "cancelled", payment_status: "refunded" } : {}),
   }).eq("id", order.id);
   if (orderErr) console.error("[card refund] order update failed:", orderErr.message, "order:", order.id);
 
@@ -461,11 +504,20 @@ export async function refundCard(
   const fresh = await unloggedRefunds(admin, order.id, history.prior, made);
   const refundedNow = fresh.reduce((s, r) => s + r.amount, 0);
   if (fresh.length) {
+    const note = staffReason(opts.why, opts.reason);
     const { error: eventErr } = await admin.from("order_events").insert({
       order_id: order.id,
       event_type: "refund_issued",
-      description: `Refund of $${(refundedNow / 100).toFixed(2)} for ${card.card_name} (cancelled before work started) by ${by}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
+      description: chosen
+        ? `Refund of $${(refundedNow / 100).toFixed(2)} for ${card.card_name} by ${by}${note ? ` — ${note}` : ""}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`
+        : `Refund of $${(refundedNow / 100).toFixed(2)} for ${card.card_name} (cancelled before work started) by ${by}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
       is_customer_visible: false,
+      ...(chosen ? {
+        metadata: {
+          request_id: requestId, refund_kind: "card", card_id: card.id, reason_code: opts.why?.code ?? null,
+          customer_reason: opts.why?.sentence ?? null, shipping_cents: 0, stripe_refund_ids: fresh.map((r) => r.id),
+        },
+      } : {}),
     });
     if (eventErr) console.error("[card refund] event insert failed:", eventErr.message, "order:", order.id);
   }
@@ -497,5 +549,5 @@ export async function refundCard(
       partial: { amountCents: refundedThisRequest, refundIds },
     };
   }
-  return { ok: true, refundId: refundIds.join(", "), refundIds, amountCents: refundedThisRequest, newRefundedCents: newRefunded, isFullRefund: full, emailFailed };
+  return { ok: true, refundId: refundIds.join(", "), refundIds, amountCents: refundedThisRequest, newRefundedCents: newRefunded, isFullRefund: full, emailFailed, freshCents: refundedNow, cancelled: legacyCancel };
 }

@@ -21,7 +21,8 @@ import { CardCompletionToggle } from "./card-completion-toggle";
 import { AdminCardEditor } from "./admin-card-editor";
 import { AddCardButton } from "./add-card-button";
 import { ReferencePhoto } from "./reference-photo";
-import { RefundButton } from "./refund-button";
+import { RefundPanel } from "@/components/admin-ui/refund-panel";
+import { loadRefundPanel } from "@/lib/refund-facts";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
 import { currentStepsOf } from "@/lib/intake/stage-plan";
@@ -115,8 +116,15 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
     // Extra labels to send cards in (lib/inbound-labels; the first label stays on the order)
     loadInboundLabels(admin, id),
   ]);
-  // Send payment link: the links sent, and whether a new one can go (lib/payment-links.ts)
-  const linkPanel = await loadPaymentLinkPanel(admin, order, events ?? [], { showDropoff: !!showDropoff });
+  // Send payment link: the links sent, and whether a new one can go (lib/payment-links.ts);
+  // Refund or cancel: what each refund gives back and keeps (lib/refund-facts.ts)
+  const [linkPanel, refundPanel] = await Promise.all([
+    loadPaymentLinkPanel(admin, order, events ?? [], { showDropoff: !!showDropoff }),
+    loadRefundPanel(admin, order, { events: events ?? [], cards: cards ?? [], services: services ?? [] }).catch((e: unknown) => {
+      console.error("[order page] refund panel not read:", e instanceof Error ? e.message : e);
+      return null;
+    }),
+  ]);
   const versionIds = [...new Set((sigRows ?? []).map((s) => s.terms_version_id))];
   const { data: versionRows } = versionIds.length ? await admin.from("terms_versions").select("id, version").in("id", versionIds) : { data: [] };
   const versionOf = new Map((versionRows ?? []).map((v) => [v.id, v.version as string]));
@@ -294,28 +302,24 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
           </Link>
         )}
 
-        {/* Refund banner — shown prominently when any refund has been issued */}
-        {((order.refunded_cents as number) ?? 0) > 0 && (() => {
-          const refunded = order.refunded_cents as number;
-          const total = order.total_cents as number;
-          const isFull = refunded >= total;
-          return (
-            <div className={`rounded-xl border-2 p-5 mb-2 flex items-center gap-4 ${isFull ? "border-red-300 bg-red-50" : "border-amber-300 bg-amber-50"}`}>
-              <span className="text-3xl shrink-0">{isFull ? "💸" : "↩️"}</span>
-              <div className="flex-1">
-                <p className={`font-heading font-black text-lg ${isFull ? "text-red-700" : "text-amber-800"}`}>
-                  {isFull ? "Fully Refunded" : "Partial Refund Issued"}
-                </p>
-                <p className={`text-sm font-semibold ${isFull ? "text-red-600" : "text-amber-700"}`}>
-                  {formatCurrency(refunded)} refunded{linkPanel.repaidCents > 0 ? ` · paid again by payment link: ${formatCurrency(linkPanel.repaidCents)}` : ""}{isFull ? "" : ` · ${formatCurrency(total - refunded)} remaining`}
-                </p>
-              </div>
-              {isFull && (
-                <span className="text-xs font-bold px-3 py-1.5 rounded-full bg-red-200 text-red-800 uppercase tracking-wide">Cancelled</span>
-              )}
-            </div>
-          );
-        })()}
+        {/* Refund or cancel: near the top, with the order's refund state (lib/refund-options.ts) */}
+        <div className="mb-3">
+          {refundPanel ? (
+            <RefundPanel
+              target={{ kind: "order", orderId: order.id }}
+              {...refundPanel}
+              status={order.status}
+              statusLabel={ORDER_STATUSES[order.status as OrderStatus]?.label ?? order.status}
+            />
+          ) : (
+            <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm font-semibold text-red-800">
+              Refund or cancel couldn&apos;t load (the order&apos;s refunds or charges didn&apos;t read). Reload the page to try again.
+            </p>
+          )}
+          {linkPanel.repaidCents > 0 && ((order.refunded_cents as number) ?? 0) > 0 && (
+            <p className="mt-1 text-xs font-semibold text-muted-foreground">Paid again by payment link: {formatCurrency(linkPanel.repaidCents)}</p>
+          )}
+        </div>
 
         <OrderBagsPanel orderId={order.id} />
         <div className="flex flex-col lg:flex-row gap-6">
@@ -901,19 +905,6 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 <SignedAgreements agreements={(agreements ?? []) as SignedAgreement[]} showIp />
               </div>
             )}
-
-            {/* Refund */}
-            {order.payment_status === "paid" || order.payment_status === "partially_refunded" || order.payment_status === "refunded" ? (
-              <div className="bg-white rounded-xl border border-border p-6">
-                <h2 className="font-heading font-black text-lg text-foreground mb-3">Refund</h2>
-                <RefundButton
-                  orderId={order.id}
-                  totalCents={order.total_cents as number}
-                  alreadyRefundedCents={(order.refunded_cents as number) ?? 0}
-                  customerEmail={order.customer_email}
-                />
-              </div>
-            ) : null}
 
             {/* Send payment link: orders refunded or cancelled by mistake, and unpaid orders whose checkout expired */}
             <PaymentLinkPanel

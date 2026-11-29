@@ -2,53 +2,37 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { formatCurrency } from "@/lib/utils";
+import { RefundPanel } from "@/components/admin-ui/refund-panel";
+import type { RefundPanelData } from "@/lib/refund-facts";
 import { refreshDashboardMetrics } from "./dashboard-actions";
 
-export type ReviewCard = {
-  id: string;
-  name: string;
-  /** What refunding this card's fee would return now (0 once work started) */
-  refundableCents: number;
-  /** Why it can't be refunded, if it can't */
-  note: string | null;
-  requested: boolean;
-};
-
 /**
- * Approve or deny one refund request. Approving issues the refund through
- * Stripe right away: either the chosen cards' fees (one refund per card), or
- * an amount on the order.
+ * Approve or deny one refund request. Approving is the order page's "Refund
+ * or cancel" panel (components/admin-ui/refund-panel.tsx), posting to the
+ * request (/api/admin/refund-requests/[id]): full, minus shipping & handling,
+ * an amount for the order or for chosen cards, with the order's outcome and
+ * the reason the customer reads. Deny says why, for support.
  */
 export function RefundRequestReview({
   requestId,
   status,
   scope,
-  remainingCents,
-  cards,
+  cardIds,
   lastError,
+  panel,
 }: {
   requestId: string;
   status: "pending" | "processing" | "approved" | "denied";
   scope: "order" | "cards" | "other";
-  remainingCents: number;
-  cards: ReviewCard[];
+  cardIds: string[];
   lastError: string | null;
+  panel: RefundPanelData | null;
 }) {
   const router = useRouter();
-  const requestedRefundable = cards.filter((c) => c.requested && c.refundableCents > 0);
-  const [mode, setMode] = useState<"cards" | "amount">(scope === "cards" && requestedRefundable.length > 0 ? "cards" : "amount");
-  const [cardIds, setCardIds] = useState<string[]>(requestedRefundable.map((c) => c.id));
-  const [dollars, setDollars] = useState(scope === "order" ? (remainingCents / 100).toFixed(2) : "");
-  const [sendEmail, setSendEmail] = useState(true);
-  const [customerMessage, setCustomerMessage] = useState("");
-  const [note, setNote] = useState("");
   const [denying, setDenying] = useState(false);
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-
-  const cardsTotal = cards.filter((c) => cardIds.includes(c.id)).reduce((s, c) => s + c.refundableCents, 0);
-  const amountCents = Math.round(parseFloat(dollars.replace(/[^0-9.]/g, "")) * 100);
 
   async function send(body: Record<string, unknown>) {
     setBusy(true);
@@ -61,23 +45,7 @@ export function RefundRequestReview({
     const data = await res?.json().catch(() => ({}));
     setBusy(false);
     if (!res?.ok) { setError(data?.error ?? "Something went wrong. Please try again."); router.refresh(); return; }
-    if (data?.failed?.length) alert(`Refunded ${formatCurrency(data.amountCents)}. Some cards weren't refunded: ${data.failed.join(" · ")}`);
-    // A refund changes this month's dashboard numbers: drop their cache. The
-    // action's response re-renders the page (what router.refresh() did).
     await refreshDashboardMetrics().catch(() => router.refresh());
-  }
-
-  function approve() {
-    if (mode === "cards") {
-      if (cardIds.length === 0) { setError("Pick at least one card."); return; }
-      if (!confirm(`Refund ${formatCurrency(Math.min(cardsTotal, remainingCents))} for ${cardIds.length} card${cardIds.length === 1 ? "" : "s"} through Stripe? This can't be undone.`)) return;
-      send({ action: "approve", mode, cardIds, sendEmail, note: note.trim() || undefined });
-    } else {
-      if (!amountCents || amountCents <= 0) { setError("Enter the amount to refund."); return; }
-      if (amountCents > remainingCents) { setError(`At most ${formatCurrency(remainingCents)} is left to refund.`); return; }
-      if (!confirm(`Refund ${formatCurrency(amountCents)} through Stripe? This can't be undone.`)) return;
-      send({ action: "approve", mode, amountCents, sendEmail, customerMessage: customerMessage.trim() || undefined, note: note.trim() || undefined });
-    }
   }
 
   if (status === "processing") {
@@ -93,84 +61,40 @@ export function RefundRequestReview({
     );
   }
 
-  const input = "h-9 border border-border rounded-lg px-3 text-sm focus:outline-none focus:border-primary bg-white";
+  const input = "h-9 w-full border border-border rounded-lg px-3 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 bg-white";
 
   return (
     <div className="flex flex-col gap-3">
       {lastError && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">Last try failed: {lastError}</p>}
 
-      <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={() => setMode("cards")} className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${mode === "cards" ? "bg-primary text-primary-foreground border-primary" : "bg-white text-muted-foreground border-border"}`}>
-          Refund cards
-        </button>
-        <button type="button" onClick={() => setMode("amount")} className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${mode === "amount" ? "bg-primary text-primary-foreground border-primary" : "bg-white text-muted-foreground border-border"}`}>
-          Refund an amount
-        </button>
-      </div>
-
-      {mode === "cards" ? (
-        <div className="flex flex-col gap-1.5">
-          {cards.map((c) => (
-            <label key={c.id} className={`flex flex-wrap items-center gap-2 text-sm ${c.refundableCents > 0 ? "cursor-pointer" : "text-muted-foreground"}`}>
-              <input
-                type="checkbox"
-                className="accent-primary"
-                disabled={c.refundableCents <= 0}
-                checked={cardIds.includes(c.id)}
-                onChange={(e) => setCardIds((ids) => (e.target.checked ? [...ids, c.id] : ids.filter((x) => x !== c.id)))}
-              />
-              <span className={c.requested ? "font-semibold" : ""}>{c.name}</span>
-              {c.requested && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">requested</span>}
-              <span className="text-xs text-muted-foreground">{c.refundableCents > 0 ? formatCurrency(c.refundableCents) : c.note ?? "Nothing to refund"}</span>
-            </label>
-          ))}
-          <p className="text-xs text-muted-foreground">Refunds each card&apos;s service fee (and slab fee if its slab wasn&apos;t opened). Total {formatCurrency(Math.min(cardsTotal, remainingCents))}.</p>
-        </div>
+      {panel ? (
+        <RefundPanel target={{ kind: "request", requestId }} {...panel} requested={{ cardIds, scope }} startOpen />
       ) : (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor={`amt-${requestId}`} className="text-sm font-semibold">Amount $</label>
-            <input id={`amt-${requestId}`} className={`${input} w-32`} inputMode="decimal" value={dollars} onChange={(e) => setDollars(e.target.value)} placeholder="0.00" />
-            <button type="button" onClick={() => setDollars((remainingCents / 100).toFixed(2))} className="text-xs font-semibold text-primary hover:underline">
-              Everything left ({formatCurrency(remainingCents)})
-            </button>
-          </div>
-          {sendEmail && (
-            <input className={input} value={customerMessage} onChange={(e) => setCustomerMessage(e.target.value)} placeholder="Message in the customer's refund email (optional)" maxLength={1000} />
-          )}
-        </div>
+        <p role="alert" className="text-sm font-semibold text-red-700">This order&apos;s refunds couldn&apos;t be read. Reload to try again.</p>
       )}
 
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" className="accent-primary" checked={sendEmail} onChange={(e) => setSendEmail(e.target.checked)} />
-        Email the customer a refund receipt{mode === "cards" && cardIds.length > 1 ? " (one per card)" : ""}
-      </label>
-
-      <input className={input} value={note} onChange={(e) => setNote(e.target.value)} placeholder={denying ? "Why it's denied (support sees this) — required" : "Note for support (optional)"} maxLength={1000} />
-
-      {error && <p className="text-xs text-red-600">{error}</p>}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-col gap-2 border-t border-border pt-3">
         {!denying ? (
-          <>
-            <button onClick={approve} disabled={busy} className="h-9 px-4 rounded-lg bg-green-600 text-white text-sm font-bold hover:bg-green-700 disabled:opacity-50">
-              {busy ? "Refunding…" : "Approve & refund"}
-            </button>
-            <button onClick={() => { setDenying(true); setError(""); }} disabled={busy} className="h-9 px-4 rounded-lg border border-border text-sm font-bold text-red-600 hover:border-red-300">
-              Deny
-            </button>
-          </>
+          <button onClick={() => { setDenying(true); setError(""); }} disabled={busy} className="self-start h-9 px-4 rounded-lg border border-border text-sm font-bold text-red-600 hover:border-red-300">
+            Deny this request…
+          </button>
         ) : (
           <>
-            <button
-              onClick={() => (note.trim() ? send({ action: "deny", note: note.trim() }) : setError("Say why, so support can tell the customer."))}
-              disabled={busy}
-              className="h-9 px-4 rounded-lg bg-red-600 text-white text-sm font-bold hover:bg-red-700 disabled:opacity-50"
-            >
-              {busy ? "Saving…" : "Deny request"}
-            </button>
-            <button onClick={() => setDenying(false)} disabled={busy} className="h-9 px-4 rounded-lg text-sm font-semibold text-muted-foreground">Back</button>
+            <label htmlFor={`deny-${requestId}`} className="text-sm font-semibold">Why it&apos;s denied (support sees this)</label>
+            <input id={`deny-${requestId}`} className={input} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => (note.trim() ? send({ action: "deny", note: note.trim() }) : setError("Say why, so support can tell the customer."))}
+                disabled={busy}
+                className="h-9 px-4 rounded-lg bg-red-600 text-white text-sm font-bold hover:bg-red-700 disabled:opacity-50"
+              >
+                {busy ? "Saving…" : "Deny request"}
+              </button>
+              <button onClick={() => setDenying(false)} disabled={busy} className="h-9 px-4 rounded-lg text-sm font-semibold text-muted-foreground">Back</button>
+            </div>
           </>
         )}
+        {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
       </div>
     </div>
   );

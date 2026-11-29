@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { addonReturnShipping, type PendingReturnShipping } from "@/lib/sales-report";
 import { isMissingColumnError } from "@/lib/return-shipping";
+import { ORDER_STATUSES } from "@/lib/constants";
+import { orderLabel } from "@/lib/card-inquiries";
 import {
   cardRefundAmounts, handlingCents, handlingRefundedEstimate, orderCharges, signedLines,
   type CardRefundAmount, type ChargeOrder, type RefundCardRow, type RefundFacts,
@@ -116,4 +118,65 @@ export async function loadCardAmounts(
       }),
   ]);
   return cardRefundAmounts(cards, order, services);
+}
+
+/** What the panel shows for an order: everything but where it posts (components/admin-ui/refund-panel.tsx). */
+export type RefundPanelData = {
+  orderLabel: string;
+  status: string;
+  statusLabel: string;
+  paymentStatus: string | null;
+  customerEmail: string | null;
+  facts: RefundFacts;
+  shippingLabel: string;
+  cards: CardRefundAmount[];
+  canRefund: boolean;
+  noRefundReason: string | null;
+};
+
+export type RefundPanelOrder = RefundFactsOrder & {
+  order_number: string | number | null;
+  status: string;
+  payment_status: string | null;
+  customer_email: string | null;
+  stripe_session_id?: string | null;
+  restoration_tier?: string | null;
+  subtotal_cents?: number | null;
+  discount_cents?: number | null;
+  return_shipments_charged?: number | null;
+};
+
+/** The order's shipping line, as the panel names it. */
+export function shippingLineLabel(order: Pick<RefundPanelOrder, "inbound_method" | "return_shipments_charged">): string {
+  const packages = (order.return_shipments_charged ?? 1) > 1 ? ` (${order.return_shipments_charged} packages back)` : "";
+  if (order.inbound_method === "buy_label") return `Prepaid shipping label, to us and back${packages}`;
+  if (order.inbound_method === "self_ship") return `Return shipping${packages}`;
+  return `Shipping${packages}`;
+}
+
+export async function loadRefundPanel(
+  admin: SupabaseClient,
+  order: RefundPanelOrder,
+  given: { events?: readonly HistoryEvent[]; cards?: readonly RefundCardRow[]; services?: readonly { service_id?: string | null; price_cents?: number | null; quantity?: number | null }[] } = {},
+): Promise<RefundPanelData> {
+  const [facts, cards] = await Promise.all([
+    loadRefundFacts(admin, order, { events: given.events }),
+    loadCardAmounts(admin, order, { cards: given.cards, services: given.services }),
+  ]);
+  const paid = order.payment_status === "paid" || order.payment_status === "partially_refunded";
+  const viaStripe = !!order.stripe_session_id;
+  return {
+    orderLabel: orderLabel(order.order_number),
+    status: order.status,
+    statusLabel: ORDER_STATUSES[order.status as keyof typeof ORDER_STATUSES]?.label ?? order.status,
+    paymentStatus: order.payment_status,
+    customerEmail: order.customer_email?.trim() || null,
+    facts,
+    shippingLabel: shippingLineLabel(order),
+    cards,
+    canRefund: paid && viaStripe,
+    noRefundReason: paid && !viaStripe
+      ? "Paid outside Stripe (a show drop-off, or an order entered by hand): give money back the way it was paid. You can still cancel the order here."
+      : null,
+  };
 }

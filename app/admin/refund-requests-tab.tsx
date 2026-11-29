@@ -1,11 +1,13 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { orderLabel } from "@/lib/card-inquiries";
-import { refundedSoFar } from "@/lib/refund-ledger";
-import { cardGate, gateFacts, type GateCard } from "@/lib/work-gates";
+import { loadRefundPanel, type RefundPanelData, type RefundPanelOrder } from "@/lib/refund-facts";
 import { REQUEST_STATUS_LABELS, SCOPE_LABELS, type RefundRequest } from "@/lib/refund-requests";
 import { formatCurrency } from "@/lib/utils";
-import { RefundRequestReview, type ReviewCard } from "./refund-request-review";
+import { RefundRequestReview } from "./refund-request-review";
 import { DashboardLink } from "./dashboard-link";
+
+// What the Refund or cancel panel reads of an order (lib/refund-facts.ts)
+const PANEL_ORDER_COLUMNS = "id, order_number, status, payment_status, customer_email, stripe_session_id, total_cents, refunded_cents, shipping_cents, inbound_method, add_signature_confirmation, insurance_declared_value_cents, insurance_type, restoration_tier, subtotal_cents, discount_cents";
 
 const et = (iso: string) =>
   new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -13,7 +15,7 @@ const et = (iso: string) =>
 /**
  * The Refund Requests tab on /admin: refunds customer support asked for,
  * waiting for an admin to approve (and issue) or deny, then the last few
- * decided. Approving runs the same refund as the order page's Refund button.
+ * decided. Approving is the order page's own "Refund or cancel" panel.
  */
 export async function RefundRequestsTab() {
   const admin = createAdminClient();
@@ -39,20 +41,17 @@ export async function RefundRequestsTab() {
 
   const orderById = new Map([...open, ...done].flatMap((r) => (r.orders ? [[r.order_id, r.orders] as const] : [])));
 
-  // For each open request: what's left to refund, and each card's refundable fee
-  const details = await Promise.all(
-    open.map(async (r) => {
-      const order = orderById.get(r.order_id);
-      const [refunded, { data: cards }, facts] = await Promise.all([
-        refundedSoFar(admin, r.order_id, order?.refunded_cents ?? null),
-        admin.from("cards").select("id, card_name, estimated_value_cents, status, slab_removal_selected, cleaning_started_at, slab_opening_started_at, service_price_cents, discount_cents, tax_cents, refunded_cents").eq("order_id", r.order_id),
-        gateFacts(admin, r.order_id),
-      ]);
-      const reviewCards: ReviewCard[] = (cards ?? []).map((c) => {
-        const gate = cardGate(c as GateCard, facts);
-        return { id: c.id, name: c.card_name, refundableCents: gate.refundableCents, note: c.status === "refunded" ? "Already refunded" : gate.nonRefundableNote, requested: r.card_ids.includes(c.id) };
-      });
-      return { totalCents: order?.total_cents ?? 0, refundedCents: refunded, cards: reviewCards };
+  // For each open request: the Refund or cancel panel's figures for its order
+  const panels = await Promise.all(
+    open.map(async (r): Promise<RefundPanelData | null> => {
+      try {
+        const { data: order, error } = await admin.from("orders").select(PANEL_ORDER_COLUMNS).eq("id", r.order_id).single();
+        if (error || !order) throw new Error(error?.message ?? "order not found");
+        return await loadRefundPanel(admin, order as unknown as RefundPanelOrder);
+      } catch (e) {
+        console.error("[refund requests] panel not read:", e instanceof Error ? e.message : e, "request:", r.id);
+        return null;
+      }
     })
   );
 
@@ -69,7 +68,6 @@ export async function RefundRequestsTab() {
           <ul className="divide-y divide-border">
             {open.map((r, i) => {
               const order = orderById.get(r.order_id);
-              const d = details[i];
               return (
                 <li key={r.id} className="px-5 py-5">
                   <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
@@ -83,16 +81,13 @@ export async function RefundRequestsTab() {
                     <DashboardLink href={`/admin/orders/${r.order_id}`} className="text-sm font-semibold text-primary hover:underline">Open order →</DashboardLink>
                   </div>
                   <p className="text-sm text-foreground whitespace-pre-wrap bg-secondary/40 rounded-lg p-3 mb-3">{r.reason}</p>
-                  <p className="text-xs text-muted-foreground mb-3">
-                    Paid {formatCurrency(d.totalCents)} · refunded so far {formatCurrency(d.refundedCents)} · <span className="font-semibold text-foreground">{formatCurrency(Math.max(0, d.totalCents - d.refundedCents))} left</span>
-                  </p>
                   <RefundRequestReview
                     requestId={r.id}
                     status={r.status}
                     scope={r.scope}
-                    remainingCents={Math.max(0, d.totalCents - d.refundedCents)}
-                    cards={d.cards}
+                    cardIds={r.card_ids}
                     lastError={r.last_error}
+                    panel={panels[i]}
                   />
                 </li>
               );
