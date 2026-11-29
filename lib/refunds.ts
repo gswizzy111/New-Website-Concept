@@ -402,11 +402,12 @@ export async function refundOrder(
  * After cleaning starts it's refused (Terms Section 11).
  *
  * With `amountCents` (a partial refund for chosen cards, the "Refund or
- * cancel" panel): that amount for the card, at most what's left of its whole
- * price (its fee, tax, slab removal and pregrade, lib/refund-options.ts
- * cardRefundAmounts). The shop may give it back after work started (the
- * reason says why). The card is marked refunded only once its whole price has
- * gone back; a part keeps it in the work. `outcome` given: the order's status
+ * cancel" panel): that amount for the card, any amount up to what's left on
+ * the order; the panel starts it at what the customer paid for the card
+ * (lib/refund-options.ts cardRefundAmounts). The shop may give it back after
+ * work started (the reason says why). The card is marked refunded once what
+ * went back for it reaches that figure; less keeps it in the work, and more
+ * (the rest coming off the order) is fine. `outcome` given: the order's status
  * is left to the caller (lib/refund-action.ts); without it, a refund that
  * empties the order cancels it, as before.
  */
@@ -433,7 +434,7 @@ export async function refundCard(
   const { data: card } = await admin.from("cards").select("*").eq("id", cardId).single();
   if (!card) return fail("Card not found", 404);
   const { data: order } = await admin.from("orders")
-    .select("id, order_number, status, total_cents, refunded_cents, payment_status, restoration_tier, subtotal_cents, discount_cents, discount_percent, stripe_session_id, stripe_payment_intent_id, customer_name, customer_email, created_at")
+    .select("id, order_number, status, total_cents, refunded_cents, payment_status, restoration_tier, subtotal_cents, discount_cents, discount_percent, stripe_session_id, stripe_payment_intent_id, customer_name, customer_email, created_at, shipping_cents, inbound_method, add_signature_confirmation, insurance_declared_value_cents, insurance_type, instagram_feature, slab_crack_count")
     .eq("id", card.order_id).single();
   if (!order) return fail("Order not found", 404);
   const chosen = opts.amountCents != null;
@@ -510,14 +511,11 @@ export async function refundCard(
       return fail("Could not read the card's price. Nothing was refunded.", 502);
     }
     cardFullCents = full;
-    // The request's whole amount for the card: the page's amount, plus its earlier refunds that page counted
+    // The request's whole amount for the card: the page's amount, plus its earlier refunds that page counted.
+    // Any amount up to what's left on the order (the owner: "autofill for what the customer payed but then
+    // allow us to edit"): more than the card's figure comes off the rest of the order
     const seenPrior = opts.onTopOfRecorded ? history.priorInCardCents : 0;
     const asked = (opts.amountCents ?? 0) + seenPrior;
-    const cardLeft = full == null ? remaining : Math.max(0, full - history.cardRefundedBefore);
-    if (asked > cardLeft) {
-      const shown = Math.max(0, cardLeft - seenPrior);
-      return fail(shown > 0 ? `At most ${dollars(shown)} can go back for ${card.card_name}.` : `Nothing is left to refund for ${card.card_name}.`, 400);
-    }
     // Never quietly less than asked: what's left on the order changed since the page loaded
     if (asked > remaining) {
       return fail(`Only ${dollars(Math.max(0, remaining - seenPrior))} is left to refund on this order, less than the ${dollars(asked - seenPrior)} asked for ${card.card_name}: it changed since the page loaded. Nothing more was refunded. Reload the page and check before refunding.`, 409);
