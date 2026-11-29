@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { currentStageOf, refreshBagCompletionForCard } from "@/lib/intake/stages";
 import { completeOrderIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { returnCardsToBags } from "@/lib/intake/tracking/bag-places";
+import { REFUNDED_NO_STEP_TEXT } from "@/lib/intake/stage-plan";
 import type { TrackBagPlace } from "@/lib/intake/tracking/types";
 
 export type ToggleCardResult =
@@ -20,7 +21,10 @@ export type ToggleCardResult =
  * `orderCompletion` is its result). Un-doing a card never changes the
  * order's status or the card's place; its bag reopens, and a bag in the
  * Ready to ship bin goes back in the Open bags box (`unbinned`: "Take
- * REYES's bag out of the Ready to ship bin"). Admin access is checked by the route.
+ * REYES's bag out of the Ready to ship bin"). A refunded card is never marked
+ * done (owner, Nov 29 2026: the order page shows "Refunded" in place of its
+ * toggle): 409 REFUNDED_NO_STEP_TEXT, nothing written. Admin access is
+ * checked by the route.
  */
 export async function toggleCardCompletion(admin: SupabaseClient, input: { cardId: string; by: string | null }): Promise<ToggleCardResult> {
   const id = input.cardId;
@@ -28,7 +32,7 @@ export async function toggleCardCompletion(admin: SupabaseClient, input: { cardI
   // Read current value
   const { data: card, error: fetchErr } = await admin
     .from("cards")
-    .select("completed, order_id, current_round")
+    .select("completed, order_id, current_round, status")
     .eq("id", id)
     .single();
 
@@ -38,6 +42,8 @@ export async function toggleCardCompletion(admin: SupabaseClient, input: { cardI
   }
 
   const newState = !card.completed;
+  // Refunded: not worked on, so never marked done (a page from before the refund still shows the toggle)
+  if (newState && card.status === "refunded") return { ok: false, status: 409, error: REFUNDED_NO_STEP_TEXT };
 
   // Update and read back the actual persisted value
   const { data: updated, error: updateErr } = await admin

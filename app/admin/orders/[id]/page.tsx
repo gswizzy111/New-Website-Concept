@@ -22,6 +22,8 @@ import { AdminCardEditor } from "./admin-card-editor";
 import { AddCardButton } from "./add-card-button";
 import { ReferencePhoto } from "./reference-photo";
 import { RefundPanel } from "@/components/admin-ui/refund-panel";
+import { CardRefundBadge } from "@/components/admin-ui/refund-badge";
+import { REFUNDED_CARD_NOTE, cardDoneCount, cardRefundBadge, isCardRefunded } from "@/lib/card-refund-badge";
 import { loadRefundPanel } from "@/lib/refund-facts";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
@@ -432,7 +434,11 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             {(order.status === "in_progress" || order.status === "completed") && (
               <RestorationStageUpdater
                 orderId={order.id}
-                cards={(cards ?? []).map((c) => ({ id: c.id, card_name: c.card_name, completed: !!c.completed, round: c.current_round ?? 1 }))}
+                cards={(cards ?? []).map((c) => ({
+                  id: c.id, card_name: c.card_name, completed: !!c.completed, round: c.current_round ?? 1,
+                  // A refunded card isn't worked on: no steps, no Done, no new round; a partly refunded one is as any card
+                  refunded: isCardRefunded(c), refundBadge: cardRefundBadge(c),
+                }))}
                 stageByCard={stageByCard}
               />
             )}
@@ -494,18 +500,19 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             <div className="bg-white rounded-xl border border-border p-6">
               {(() => {
                 const total = cards?.length ?? 0;
-                const done = (cards ?? []).filter((c) => c.completed).length;
-                const allDone = total > 0 && done === total;
+                // Fully refunded cards are counted apart: "3/3 done · 1 refunded", green once every other card is done
+                const count = cardDoneCount(cards ?? []);
+                const { done, allDone } = count;
                 return (
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                     <h2 className="font-heading font-black text-lg text-foreground">
                       Cards ({total})
                     </h2>
                     {total > 0 && (
-                      <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-sm font-bold ${
+                      <div data-cards-done={allDone ? "all" : done > 0 ? "some" : "none"} className={`flex items-center gap-2 px-3 py-1 rounded-full text-sm font-bold ${
                         allDone ? "bg-green-100 text-green-700" : done > 0 ? "bg-yellow-100 text-yellow-700" : "bg-gray-100 text-gray-500"
                       }`}>
-                        <span>{done}/{total} done</span>
+                        <span>{count.text}</span>
                         {allDone && (
                           <svg viewBox="0 0 10 8" fill="none" className="w-3 h-3">
                             <path d="M1 4l3 3 5-6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -548,15 +555,20 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                     photos: JSON.stringify(card.photo_urls ?? []) !== JSON.stringify(orig.photo_urls ?? []),
                   } : null;
                   const anyChanged = changed && Object.values(changed).some(Boolean);
+                  // Refunded in full: greyed, "Refunded" where the done toggle sits (no toggle, so it can't be
+                  // marked done by mistake); partly refunded: its amount beside the tier, the toggle as usual
+                  const refunded = isCardRefunded(card);
+                  const done = !refunded && !!card.completed;
+                  const tone = refunded ? "bg-gray-100" : done ? "bg-green-50" : "bg-secondary/40";
 
                   return (
-                  <div key={card.id} className={`rounded-lg border transition-colors overflow-hidden ${
-                    card.completed ? "border-green-200" : "border-border"
+                  <div key={card.id} data-card-row={card.id} data-card-state={refunded ? "refunded" : done ? "done" : "open"} className={`rounded-lg border transition-colors overflow-hidden ${
+                    refunded ? "border-gray-300" : done ? "border-green-200" : "border-border"
                   }`}>
                     {/* Card header */}
-                    <div className={`flex items-start justify-between gap-3 px-4 pt-4 pb-2 ${card.completed ? "bg-green-50" : "bg-secondary/40"}`}>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className={`font-bold ${card.completed ? "text-green-700 line-through decoration-green-400" : "text-foreground"}`}>
+                    <div className={`flex items-start justify-between gap-3 px-4 pt-4 pb-2 ${tone}`}>
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <p className={`font-bold break-words ${refunded ? "text-gray-500" : done ? "text-green-700 line-through decoration-green-400" : "text-foreground"}`}>
                           {i + 1}. {card.card_name}
                         </p>
                         <TierSwitcher orderId={order.id} orderNumber={order.order_number} cardId={card.id} current={cardTier ?? null} bagged={!!card.bag_id} placeholder="Restoration — choose tier" className={`font-bold ${tierBadge?.cls ?? "border border-border bg-white"}`} />
@@ -566,9 +578,15 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                         {(card.current_round ?? 1) > 1 && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-600 text-white">Round {card.current_round}</span>
                         )}
+                        {!refunded && <CardRefundBadge card={card} />}
                       </div>
-                      <CardCompletionToggle key={`${card.id}:${card.current_round ?? 1}`} cardId={card.id} initialCompleted={!!card.completed} />
+                      {refunded ? (
+                        <CardRefundBadge card={card} className="shrink-0 text-sm px-2.5" />
+                      ) : (
+                        <CardCompletionToggle key={`${card.id}:${card.current_round ?? 1}`} cardId={card.id} initialCompleted={!!card.completed} />
+                      )}
                     </div>
+                    {refunded && <p className={`px-4 pb-2 text-xs font-semibold text-gray-600 ${tone}`}>{REFUNDED_CARD_NOTE}</p>}
 
                     {/* Side-by-side diff — only when admin has edited */}
                     {orig && anyChanged ? (
@@ -642,7 +660,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                       </div>
                     ) : (
                       /* No edits — single column display */
-                      <div className={`px-4 pb-3 flex flex-col gap-1 text-sm ${card.completed ? "bg-green-50" : "bg-secondary/40"}`}>
+                      <div className={`px-4 pb-3 flex flex-col gap-1 text-sm ${tone}`}>
                         {card.card_set && <p className="text-muted-foreground">Set: {card.card_set}</p>}
                         {(card as Record<string,unknown>).card_year && <p className="text-muted-foreground">Year: {(card as Record<string,unknown>).card_year as string}</p>}
                         {card.card_number && <p className="text-muted-foreground">Card #: {card.card_number}</p>}
@@ -666,7 +684,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
 
                     {/* Pre-grade: on cards that have one, or offered while the order has unassigned pre-grades */}
                     {(card.pregrade_selected || (cards ?? []).filter((c) => c.pregrade_selected).length < pregrades.owed) && (
-                      <div className={`px-4 py-2 border-t border-border ${card.completed ? "bg-green-50" : "bg-secondary/40"}`}>
+                      <div className={`px-4 py-2 border-t border-border ${tone}`}>
                         <PregradePanel
                           cardId={card.id}
                           pregrade={{
@@ -681,7 +699,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                     )}
 
                     {/* Edit button row */}
-                    <div className={`px-4 py-2 border-t border-border ${card.completed ? "bg-green-50" : "bg-secondary/40"}`}>
+                    <div className={`px-4 py-2 border-t border-border ${tone}`}>
                       <AdminCardEditor
                         card={{
                           id: card.id,

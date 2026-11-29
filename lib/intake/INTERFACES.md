@@ -931,6 +931,62 @@ with A-Z dividers by the customer's last name.
   order's line).
 - `TrackCardSummary.bagLocation` (optional): where the card's bag is.
 
+## Refunded cards (card status, Nov 29 2026)
+
+Owner, Nov 29 2026: "also when refunding a single card mark that card as
+refunded in bottom where we normally mark it as complete. Then on the
+customer end mark it as refunded when they look at the card status on their
+side of things". Only `cards.status` ('refunded': its whole price went back,
+whatever more went back) and `cards.refunded_cents` are read; how a card's
+price is worked out is the refund code's (lib/refunds.ts) business.
+
+- **Words** (`lib/card-refund-badge.ts`, pure): `cardRefundBadge(card)` ->
+  "Refunded" (tone `refunded`) / "Partly refunded $X" (`partial`) / null, in
+  the order badge's colours (`REFUND_BADGE_CLASSES`; admin pill
+  `CardRefundBadge` in `components/admin-ui/refund-badge.tsx`, customer pill
+  `CardRefundPill` in `components/account/portal.tsx`); `cardDoneCount(cards)`
+  -> the order page's pill "3/3 done · 1 refunded" (green once every card that
+  isn't refunded is done; "Every card refunded"); `REFUNDED_CARD_NOTE`
+  ("Refunded: it isn't worked on. It still goes back to the customer in its bag.").
+- **No step** (`stage-plan.ts`): `StepCard.status` (optional; rows without it
+  are read as before); `currentStepOf` / `currentStepsOf` give a refunded card
+  no step, as a done card; `cardStageState` of a refunded row: current null,
+  currentLabel `REFUNDED_LABEL` "Refunded" (over Done), currentIndex -1,
+  next null, remainingStages [], doneStages the steps it reached (history).
+  `setCardStage`, the Done toggle (`toggleCardCompletion`, marking done) and
+  `POST /api/admin/cards/[id]/round` answer 409 `REFUNDED_NO_STEP_TEXT`,
+  nothing written: no stage event, so no step email and no step text
+  (`queue_progress_sms` fires on any stage_update insert and doesn't read the
+  card). `planAdvance` and the tracking moves refused refunded cards already
+  (Take out still works).
+- **Its bag**: bag completion never counted refunded cards (`isBagComplete`,
+  `backlog_now()` neither). A refunded card still goes back to the customer in
+  its bag: the ship check (`shipCheckStatus` in tracking/summaries.ts) gives
+  one still out of its bag (refunded while in a holder or on a desk) `in_slot`
+  and one back in it `refunded`, with `ShipCheckCard.refunded` either way;
+  `ready` / each bag's `ok` need every refunded card back in the bag
+  (`shipCheckBlock`: "1 card is still in a holder (CLAMP 07)."); Ready to ship
+  (`putBagReadyToShip`) refuses with `refundedOutText` ("CD-2549-03 was
+  refunded and is still in CLAMP 07: take it out and put it back in the bag
+  first."); `bagPlaceOf().finished` and the scan landing's `bagSteps` wait for
+  it; the packing page lists it under "Refunded: goes back in this package as
+  it is" (`checkMark`: "Refunded · in the bag", "Refunded · still in CLAMP
+  07"; `checkPasses`, `refundedOut`); the ship check page
+  (components/intake/ship) ticks a refunded card that is here into the box
+  (`goesInBox`, `readyToShip`). A bag whose every card was refunded, on an
+  order that goes on, gets no label of its own (`REFUNDED_BAG_TEXT`: its cards
+  go back in another bag's package); a refunded order's bags ship as before.
+- **Pages**: the order page's Cards list (greyed, "Refunded" where the Done
+  toggle sits, no toggle; "Partly refunded $X" beside the tier, toggle kept)
+  and Restoration Stages (no steps, Done or new round); the Desk ("Refunded"
+  as its step; bulk Put / Done leave refunded cards out), the Scan page
+  (`REFUNDED_TEXT`, `REFUNDED_IN_BAG_HINT`), the scan landing ("Refunded · in
+  CLAMP 07", `refundedButOut`), the card, bag and photos pages, the support
+  page (no amounts), Fast Pass and prep orders; the customer's order page and
+  account order page (a pill on the card's row in "Your Cards").
+- Tests: `tests/intake/refund-card-status.test.ts`; e2e
+  `tests/intake/e2e/refund-card-status.mjs` (`refund-card-status-*`).
+
 ## Prepare labels (any order)
 
 The owner's request of Nov 24 2026: "I want to easily be able to just print it

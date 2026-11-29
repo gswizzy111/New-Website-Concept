@@ -8,7 +8,8 @@ import { addDays, etToday } from "@/lib/dashboard-metrics";
 import { etDateOf } from "@/lib/sales-report";
 import { fetchAll } from "@/lib/fetch-all";
 import { RefundBadge } from "@/components/admin-ui/refund-badge";
-import { refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { REFUND_BADGE_CLASSES, refundBadgeShowsStatus } from "@/lib/order-refund-badge";
+import { cardDoneCount, isCardRefunded } from "@/lib/card-refund-badge";
 import { loadRefundedCents } from "@/lib/order-refund-totals";
 
 export const dynamic = "force-dynamic";
@@ -98,12 +99,12 @@ export default async function FastPassPage({
 
   const orderIds = orders.map((o) => o.id);
   // A failed read shows the error page rather than a page that is quietly missing rows
-  type CardRow = { order_id: string; card_name: string; photo_urls: string[] | null; completed: boolean | null };
+  type CardRow = { order_id: string; card_name: string; photo_urls: string[] | null; completed: boolean | null; status: string | null };
   type EventRow = { order_id: string; created_at: string };
   type RefundRow = { order_id: string; amount_cents: number | null };
   const [allCards, receivedEvents, ledgerRefunds, refundedByOrder] = await Promise.all([
     forOrders<CardRow>(orderIds, (ids, from, to) => admin.from("cards")
-      .select("order_id, card_name, photo_urls, completed").in("order_id", ids)
+      .select("order_id, card_name, photo_urls, completed, status").in("order_id", ids)
       .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to)),
     // Find received-at for in-progress orders
     forOrders<EventRow>(orderIds, (ids, from, to) => admin.from("order_events")
@@ -124,11 +125,11 @@ export default async function FastPassPage({
     if (!receivedAtByOrder[ev.order_id]) receivedAtByOrder[ev.order_id] = ev.created_at;
   }
 
-  const cardsByOrder: Record<string, { name: string; photo: string | null; completed: boolean }[]> = {};
+  const cardsByOrder: Record<string, { name: string; photo: string | null; completed: boolean; refunded: boolean }[]> = {};
   for (const card of allCards) {
     if (!cardsByOrder[card.order_id]) cardsByOrder[card.order_id] = [];
     const photos: string[] = Array.isArray(card.photo_urls) ? card.photo_urls : [];
-    cardsByOrder[card.order_id].push({ name: card.card_name, photo: photos[0] ?? null, completed: card.completed ?? false });
+    cardsByOrder[card.order_id].push({ name: card.card_name, photo: photos[0] ?? null, completed: card.completed ?? false, refunded: isCardRefunded(card) });
   }
 
   const PAST = ["shipped_back", "delivered", "cancelled"];
@@ -253,14 +254,16 @@ export default async function FastPassPage({
               <tbody>
                 {sorted.map((order) => {
                   const cards = cardsByOrder[order.id] ?? [];
-                  const done = cards.filter((c) => c.completed).length;
+                  // Refunded cards counted apart: "2/2 · 1 refunded" is all done
+                  const count = cardDoneCount(cards.map((c) => ({ completed: c.completed, status: c.refunded ? "refunded" : null })));
+                  const done = count.done;
                   const receivedAt = receivedAtByOrder[order.id] ?? null;
                   const bizDaysIn = receivedAt ? businessDaysSince(receivedAt) : null;
                   const dueDate = receivedAt ? addBusinessDays(receivedAt, TURNAROUND_DAYS) : null;
                   const daysUntilDue = dueDate ? businessDaysUntil(dueDate) : null;
                   const isOverdue = daysUntilDue !== null && daysUntilDue < 0;
                   const isDueSoon = daysUntilDue !== null && daysUntilDue >= 0 && daysUntilDue <= 1;
-                  const allDone = cards.length > 0 && done === cards.length;
+                  const allDone = count.allDone;
 
                   return (
                     <tr
@@ -291,9 +294,10 @@ export default async function FastPassPage({
                                 // eslint-disable-next-line @next/next/no-img-element
                                 <img src={thumbnail(card.photo, 32)} alt={card.name} loading="lazy" decoding="async" className="w-8 h-8 object-cover rounded border border-border shrink-0" />
                               )}
-                              <span className={`text-xs truncate ${card.completed ? "line-through text-muted-foreground" : "text-foreground"}`}>
+                              <span className={`text-xs truncate ${card.refunded ? "text-muted-foreground" : card.completed ? "line-through text-muted-foreground" : "text-foreground"}`}>
                                 {card.name}
                               </span>
+                              {card.refunded && <span className={`shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-full ${REFUND_BADGE_CLASSES.refunded}`}>Refunded</span>}
                             </div>
                           ))}
                           {cards.length > 3 && (
@@ -303,8 +307,9 @@ export default async function FastPassPage({
                       </td>
                       <td className="px-4 py-3 text-center">
                         <span className={`font-bold text-sm ${allDone ? "text-green-600" : done > 0 ? "text-yellow-600" : "text-foreground"}`}>
-                          {done}/{cards.length}
+                          {count.total > 0 ? `${done}/${count.total}` : "—"}
                         </span>
+                        {count.refunded > 0 && <span className="block text-[11px] font-semibold text-muted-foreground">{count.refunded} refunded</span>}
                       </td>
                       <td className="px-4 py-3 text-center">
                         {bizDaysIn !== null

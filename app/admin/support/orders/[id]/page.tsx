@@ -15,6 +15,7 @@ import { ResendConfirmationButton } from "@/app/admin/orders/[id]/resend-confirm
 import { SupportNoteForm } from "./support-note-form";
 import { RefundRequestPanel, type PanelCard, type PanelRequest } from "./refund-request-panel";
 import { cardGate, gateFacts, type GateCard } from "@/lib/work-gates";
+import { cardDoneCount } from "@/lib/card-refund-badge";
 import { OPEN_REFUND_STATUSES, REQUEST_STATUS_LABELS, type RefundRequest } from "@/lib/refund-requests";
 
 export const dynamic = "force-dynamic";
@@ -98,7 +99,7 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
   const cards = (cardRows ?? []) as unknown as Card[];
   const events = (eventRows ?? []) as unknown as Event[];
 
-  // Each card's step now; a done card is at no step (it shows as Done)
+  // Each card's step now; a done or refunded card is at no step (it shows as Done / refunded)
   const stageByCard = currentStepsOf(cards, events);
   const cardName = new Map(cards.map((c) => [c.id, c.card_name]));
 
@@ -144,7 +145,8 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
 
   const address = order.ship_from_address;
   const stepIndex = STATUS_TIMELINE.indexOf(order.status as (typeof STATUS_TIMELINE)[number]);
-  const done = cards.filter((c) => c.completed).length;
+  // Refunded cards counted apart ("2/2 done · 1 refunded"; never an amount on this page)
+  const doneCount = cardDoneCount(cards);
   // Activity: everything but money, newest first; stage moves read as words
   const activity = events
     .filter((e) => !MONEY_EVENT_TYPES.includes(e.event_type))
@@ -202,7 +204,7 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
             <div className={box}>
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-heading font-black text-lg text-foreground">Cards ({cards.length})</h2>
-                {cards.length > 0 && <span className="text-sm font-bold text-muted-foreground">{done}/{cards.length} done</span>}
+                {cards.length > 0 && <span className="text-sm font-bold text-muted-foreground">{doneCount.text}</span>}
               </div>
               <div className="flex flex-col gap-4">
                 {cards.map((c) => {
@@ -222,7 +224,8 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
                           {c.status && c.status !== "active" && c.status !== "in_progress" && (
                             <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full capitalize ${c.status === "refunded" || c.status === "cancelled" ? "bg-red-100 text-red-700" : "bg-secondary text-foreground"}`}>{c.status.replace(/_/g, " ")}</span>
                           )}
-                          {c.completed ? (
+                          {/* A refunded card's pill above says so: no Done or step beside it */}
+                          {c.status === "refunded" ? null : c.completed ? (
                             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Done{c.completed_at ? ` ${etDate(c.completed_at)}` : ""}</span>
                           ) : stage ? (
                             <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">{friendlyStage(stage, c.current_round ?? 1)}</span>

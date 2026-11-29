@@ -6,6 +6,8 @@ import { CardCompletionToggle } from "./card-completion-toggle";
 
 import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import { DONE_NO_STEP_TEXT } from "@/lib/intake/stage-plan";
+import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
+import { REFUND_BADGE_CLASSES, type RefundBadge } from "@/lib/order-refund-badge";
 
 export { STAGES };
 
@@ -14,6 +16,10 @@ interface Card {
   card_name: string;
   completed: boolean;
   round: number;
+  /** Refunded in full (cards.status 'refunded'): not worked on, so no steps, Done or new round. */
+  refunded?: boolean;
+  /** "Refunded" / "Partly refunded $X" (lib/card-refund-badge.ts), or null. */
+  refundBadge?: RefundBadge | null;
 }
 
 /**
@@ -22,7 +28,9 @@ interface Card {
  * (lib/intake/stage-plan.ts): a done card is at no step, so it shows as
  * Done with no step highlighted and no step buttons (owner, Nov 28 2026:
  * "When a card is marked as done, mark it as done and remove it from any of
- * the steps"); un-marking Done brings its last step back.
+ * the steps"); un-marking Done brings its last step back. A refunded card
+ * (owner, Nov 29 2026) is at no step either: it shows "Refunded" with no step
+ * buttons, no Done toggle and no new round.
  */
 export function RestorationStageUpdater({
   orderId,
@@ -86,21 +94,26 @@ export function RestorationStageUpdater({
 
       <div className="flex flex-col divide-y divide-border">
         {cards.map((card) => {
-          // Done: at no step (stageByCard has none for it either)
-          const done = card.completed;
-          const currentStage = done ? null : stageByCard[card.id] ?? null;
+          // Done or refunded: at no step (stageByCard has none for it either)
+          const refunded = !!card.refunded;
+          const done = card.completed && !refunded;
+          const currentStage = done || refunded ? null : stageByCard[card.id] ?? null;
           const currentIdx = (STAGES as readonly string[]).indexOf(currentStage ?? "");
-          const canStartNextRound = done || currentStage === STAGES[STAGES.length - 1];
+          const canStartNextRound = !refunded && (done || currentStage === STAGES[STAGES.length - 1]);
+          const badge = card.refundBadge ?? null;
 
           return (
             <div key={card.id} className="py-4 first:pt-0 last:pb-0">
               <div className="flex items-center justify-between gap-2 mb-3">
-                <div className="flex items-center gap-2 min-w-0">
-                  <p className="text-sm font-bold text-foreground truncate">{card.card_name}</p>
+                {/* Wraps on a phone: a "Partly refunded $X" pill goes under the name instead of off the page */}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                  <p className={`text-sm font-bold truncate max-w-full ${refunded ? "text-gray-500" : "text-foreground"}`}>{card.card_name}</p>
                   {card.round > 1 && (
                     <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-600 text-white">Round {card.round}</span>
                   )}
-                  {done ? (
+                  {refunded ? (
+                    <span data-card-refund-badge="refunded" className={`shrink-0 text-xs font-bold px-2 py-0.5 rounded-full ${REFUND_BADGE_CLASSES.refunded}`}>Refunded</span>
+                  ) : done ? (
                     <span className="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Done</span>
                   ) : currentStage ? (
                     <span className="shrink-0 text-xs font-semibold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">
@@ -108,6 +121,9 @@ export function RestorationStageUpdater({
                     </span>
                   ) : (
                     <span className="shrink-0 text-xs text-muted-foreground">Not started</span>
+                  )}
+                  {!refunded && badge && (
+                    <span data-card-refund-badge={badge.tone} className={`shrink-0 text-xs font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${REFUND_BADGE_CLASSES[badge.tone]}`}>{badge.label}</span>
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -120,11 +136,13 @@ export function RestorationStageUpdater({
                       {loading === `${card.id}:round` ? "…" : `Start Round ${card.round + 1}`}
                     </button>
                   )}
-                  <CardCompletionToggle key={`${card.id}:${card.round}`} cardId={card.id} initialCompleted={card.completed} />
+                  {!refunded && <CardCompletionToggle key={`${card.id}:${card.round}`} cardId={card.id} initialCompleted={card.completed} />}
                 </div>
               </div>
 
-              {done ? (
+              {refunded ? (
+                <p className="text-xs text-muted-foreground">{REFUNDED_CARD_NOTE}</p>
+              ) : done ? (
                 <p className="text-xs text-muted-foreground">{DONE_NO_STEP_TEXT}</p>
               ) : (
                 <div className="flex flex-wrap gap-1.5">

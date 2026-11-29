@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   FINAL_DRY_DAYS, SLOT_DAYS, STALE_DAYS, ago, allCardsOk, bagPastDue, countsForBadge, daysSince, finalDryReadBefore, finalDrySince,
-  forgottenReasons, inNewSystem, isSlot, lastSeenText, latest, primaryRule, readyToShip, reasonText, shipCheckStatus, stillOutPhrase,
+  forgottenReasons, goesInBox, inNewSystem, isSlot, lastSeenText, latest, primaryRule, readyToShip, reasonText, shipCheckStatus, stillOutPhrase,
   shipCounts, type ForgottenCardFacts,
 } from "@/components/intake/ship/rules";
 import { INTAKE_START } from "@/lib/intake/start";
@@ -236,7 +236,14 @@ test("ship check status: refunded > never arrived > not done > still out of the 
   assert.equal(shipCheckStatus({ ...base, done: false }), "not_done");
   assert.equal(shipCheckStatus({ ...base, done: false, place: slot }), "not_done");
   assert.equal(shipCheckStatus({ ...base, done: false, awaiting: true }), "not_received");
-  assert.equal(shipCheckStatus({ ...base, refunded: true, place: slot }), "refunded");
+  // A refunded card isn't worked on but goes back in its bag (owner, Nov 29 2026): still in a holder, the package waits for it
+  assert.equal(shipCheckStatus({ ...base, refunded: true, place: slot }), "in_slot");
+  assert.equal(shipCheckStatus({ ...base, refunded: true, done: false, place: slot, received: true }), "in_slot");
+  assert.equal(shipCheckStatus({ ...base, refunded: true, done: false, place: null }), "refunded");
+  assert.equal(shipCheckStatus({ ...base, refunded: true, place: { code: "LOC-OPEN-BAGS", kind: "other" } }), "refunded");
+  // Never here (not received, or flagged awaiting): nothing to put back
+  assert.equal(shipCheckStatus({ ...base, refunded: true, done: false, place: slot, received: false }), "refunded");
+  assert.equal(shipCheckStatus({ ...base, refunded: true, done: false, awaiting: true, place: slot }), "refunded");
   // isBackInBag (the Ready to ship bin's rule): a desk or the old Done shelf is still out; shelves, the box, the bin are in
   assert.equal(shipCheckStatus({ ...base, place: { code: "LOC-DESK-GAVIN", kind: "other" } }), "in_slot");
   assert.equal(shipCheckStatus({ ...base, place: { code: "LOC-DONE", kind: "done" } }), "in_slot");
@@ -263,4 +270,20 @@ test("ship check: ready once every card is ok and ticked in the box", () => {
   assert.equal(readyToShip([...rows, { id: "c", status: "in_slot" }], { a: true, b: true, c: true }), false, "still in a slot");
   assert.equal(readyToShip([...rows, { id: "d", status: "not_done" }], { a: true, b: true, d: true }), false, "not done");
   assert.equal(readyToShip([{ id: "r", status: "refunded" }], {}), false, "nothing to ship");
+});
+
+test("ship check: a refunded card that is here goes in the box as it is (ticked too); one that never came doesn't", () => {
+  const rows = [
+    { id: "a", status: "ok" as const, received: true },
+    { id: "r", status: "refunded" as const, received: true },
+    { id: "x", status: "refunded" as const, received: false },
+  ];
+  assert.equal(goesInBox(rows[0]), true);
+  assert.equal(goesInBox(rows[1]), true, "refunded and here: it goes back");
+  assert.equal(goesInBox(rows[2]), false, "refunded and never here: nothing to pack");
+  assert.equal(goesInBox({ status: "not_received" }), false);
+  assert.equal(readyToShip(rows, { a: true }), false, "the refunded card that is here isn't ticked yet");
+  assert.equal(readyToShip(rows, { a: true, r: true }), true);
+  // Still in a holder: blocks until it is back in its bag
+  assert.equal(readyToShip([...rows, { id: "s", status: "in_slot" as const, received: true }], { a: true, r: true, s: true }), false);
 });

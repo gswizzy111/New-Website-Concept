@@ -542,7 +542,7 @@ test("a scan while a save is running waits for it, then is read against what the
 test("refusals: refunded or not-arrived cards and switched-off spots are refused before asking; the server's refusal keeps the card picked", () => {
   const refunded = scan(picking(card(1, { refunded: true })), CLAMP7.code, spotFound(spot(CLAMP7)), T0);
   assert.deepEqual([refunded.state.pending, refunded.step?.sound, refunded.state.message?.title], [null, "refused", "CD-2549-01 was refunded. Not moved."]);
-  assert.equal(subOf(panelOf(picking(card(1, { refunded: true })))), "Refunded cards aren't worked on. Take it out and set it aside.");
+  assert.equal(subOf(panelOf(picking(card(1, { refunded: true })))), "Refunded: it isn't worked on. It still goes back to the customer in its bag.");
   const notArrived = scan(picking(card(1, { received: false, awaiting: true })), DESK.code, spotFound(spot(DESK)), T0);
   assert.equal(notArrived.state.message?.title, "CD-2549-01 hasn't been received yet. Receive it first.");
   const off = scan(picking(card(1)), CLAMP7.code, spotFound(spot(CLAMP7, [], { active: false })), T0);
@@ -717,7 +717,8 @@ test("'Move to …' hints in plain words: its step's spot when it has none, the 
   // Done, refunded, not arrived
   assert.deepEqual(moveHints(card(1, { done: true })), [DONE_IN_BAG_HINT]);
   assert.deepEqual(moveHints(card(1, { ...at(CLAMP7), done: true })), [DONE_OUT_HINT]);
-  assert.deepEqual(moveHints(card(1, { refunded: true })), []);
+  // Refunded (owner, Nov 29 2026): not worked on, but it goes back to the customer in its bag
+  assert.deepEqual(moveHints(card(1, { refunded: true })), ["It's refunded: it stays in its bag and goes back to the customer with it."]);
   assert.deepEqual(moveHints(card(1, { ...at(CLAMP7), refunded: true })), [TAKE_OUT_HINT]);
   assert.deepEqual(moveHints(card(1, { awaiting: true, received: false })), []);
 });
@@ -800,7 +801,7 @@ test("a card picked in a switched-off holder or desk says so (panel and 'already
   assert.equal(on.screen.kind === "card" && "off" in on.screen, false);
   // Refunded and not-arrived lines come first
   const refunded = scan(startFlow(), CLAMP7.code, spotFound(spot(CLAMP7, [card(3, { refunded: true })], off)), T0).state;
-  assert.equal((panelOf(refunded) as { sub: string }).sub, "Refunded cards aren't worked on. Take it out and set it aside.");
+  assert.equal((panelOf(refunded) as { sub: string }).sub, "Refunded: it isn't worked on. It still goes back to the customer in its bag.");
 });
 
 // ─── Against the in-memory database ─────────────────────────────────────

@@ -59,31 +59,44 @@ export function stepEmailsCustomer(target: string, furthest: number): boolean {
   return i !== -1 && i > furthest;
 }
 
-/** A card as currentStepOf() reads it. */
-export type StepCard = { id: string; completed: boolean | null; current_round?: number | null };
+/**
+ * A card as currentStepOf() reads it. `status`: cards.status, when read (a
+ * 'refunded' card is at no step); rows without it are read as before.
+ */
+export type StepCard = { id: string; completed: boolean | null; current_round?: number | null; status?: string | null };
+
+/** The label of a refunded card's step: it has none (it isn't worked on). */
+export const REFUNDED_LABEL = "Refunded";
+
+/** A card whose whole price went back (cards.status 'refunded'): it isn't worked on. */
+const refundedCard = (card: { status?: string | null }) => card.status === "refunded";
 
 /**
  * A card's step right now, as EVERY view shows it (one rule, owner Nov 28
  * 2026: "When a card is marked as done, mark it as done and remove it from
  * any of the steps"): a done card is at no step (null: it is Done), whatever
- * its newest stage event says; any other card is at its newest stage event
- * of its current round (currentStages()), null when it has none (not
- * started, or a new round with no step yet). Stage events are never deleted,
- * so un-doing a card brings its last step back. `events`: the order's
- * order_events, NEWEST FIRST (other cards' and other kinds are ignored).
+ * its newest stage event says; so is a refunded card (owner, Nov 29 2026: a
+ * refunded card is marked Refunded where Done would be; it leaves the work
+ * steps as a done card does, and still goes back in its bag); any other card
+ * is at its newest stage event of its current round (currentStages()), null
+ * when it has none (not started, or a new round with no step yet). Stage
+ * events are never deleted, so un-doing a card brings its last step back.
+ * `events`: the order's order_events, NEWEST FIRST (other cards' and other
+ * kinds are ignored).
  */
 export function currentStepOf(card: StepCard, events: readonly StageEventRow[]): string | null {
-  if (card.completed) return null;
+  if (card.completed || refundedCard(card)) return null;
   return currentStages(events as StageEventRow[], { [card.id]: card.current_round ?? 1 })[card.id] ?? null;
 }
 
 /**
  * currentStepOf() for several cards at once (the order page, the support
- * page): card id -> its step; done cards and cards at no step are left out,
- * so a lookup of a done card finds nothing (never "Clamp Work").
+ * page): card id -> its step; done cards, refunded cards and cards at no step
+ * are left out, so a lookup of a done or refunded card finds nothing (never
+ * "Clamp Work").
  */
 export function currentStepsOf(cards: readonly StepCard[], events: readonly StageEventRow[]): Record<string, string> {
-  const live = cards.filter((c) => !c.completed);
+  const live = cards.filter((c) => !c.completed && !refundedCard(c));
   const steps = currentStages(events as StageEventRow[], Object.fromEntries(live.map((c) => [c.id, c.current_round ?? 1])));
   const out: Record<string, string> = {};
   for (const c of live) if (steps[c.id]) out[c.id] = steps[c.id];
@@ -95,6 +108,12 @@ export function currentStepsOf(cards: readonly StepCard[], events: readonly Stag
  * the order page): a done card is at no step. Shared with the order page.
  */
 export const DONE_NO_STEP_TEXT = "This card is done, so it isn't at any step. Un-mark Done (or start the next round) to put it at a step again.";
+
+/**
+ * Why a refunded card can't be put at a step, marked done or start another
+ * round (the order page's routes): it isn't worked on.
+ */
+export const REFUNDED_NO_STEP_TEXT = "This card was refunded, so it isn't worked on: no step, no Done, no new round. It still goes back to the customer in its bag.";
 
 /**
  * Why a done card can't go in a holder or on a desk (the Scan page, the
@@ -120,14 +139,19 @@ const timeOf = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 :
 /**
  * Where a card is now, what's done and left, and its history.
  * `events`: the order's order_events, NEWEST FIRST (as currentStages() wants);
- * only 'stage_update' and 'round_started' rows of this card are used.
+ * only 'stage_update' and 'round_started' rows of this card are used. A
+ * refunded card (`status` 'refunded', when the row has it) is at no step:
+ * currentLabel "Refunded", nothing left or next (doneStages keeps the steps
+ * it reached this round, for its history).
  */
 export function cardStageState(card: StageCard, events: readonly StageEventRow[]): CardStageState {
   const round = card.current_round ?? 1;
   const completed = !!card.completed;
-  // Done: at no step (currentStepOf, the rule every view follows)
+  // Refunded (when the row says so): at no step, whatever it reached, and nothing next
+  const refunded = refundedCard(card);
+  // Done or refunded: at no step (currentStepOf, the rule every view follows)
   const current = currentStepOf(card, events);
-  const idx = completed ? STAGES.length : stageIndex(current);
+  const idx = refunded ? -1 : completed ? STAGES.length : stageIndex(current);
 
   const history: StageHistoryEntry[] = [];
   let updatedAt: string | null = null;
@@ -166,11 +190,11 @@ export function cardStageState(card: StageCard, events: readonly StageEventRow[]
     completed,
     currentIndex: idx,
     current,
-    currentLabel: completed ? DONE_LABEL : current ? adminStageLabel(current) : NOT_STARTED_LABEL,
-    doneStages: completed ? [...STAGES] : STAGES.filter((s) => s !== current && reached.has(s)),
-    remainingStages: completed ? [] : STAGES.filter((s) => s !== current && !reached.has(s)),
+    currentLabel: refunded ? REFUNDED_LABEL : completed ? DONE_LABEL : current ? adminStageLabel(current) : NOT_STARTED_LABEL,
+    doneStages: refunded ? STAGES.filter((s) => reached.has(s)) : completed ? [...STAGES] : STAGES.filter((s) => s !== current && reached.has(s)),
+    remainingStages: refunded || completed ? [] : STAGES.filter((s) => s !== current && !reached.has(s)),
     furthestIndex: furthestStageIndex(card.id, round, events),
-    next: completed ? null : nextStepAfter(idx === -1 ? null : current),
+    next: refunded || completed ? null : nextStepAfter(idx === -1 ? null : current),
     updatedAt,
     history,
   };

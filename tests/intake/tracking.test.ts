@@ -285,7 +285,10 @@ test("capacity: null = no limit; cards already inside count once", () => {
 
 test("ship check: refunded > not done > still out of the bag > ok (isBackInBag, as the Ready to ship bin)", () => {
   const slot = { code: "LOC-CLAMP-07", kind: "station" as const };
-  assert.equal(shipCheckStatus({ refunded: true, done: false, location: slot }), "refunded");
+  // A refunded card goes back in its bag too (owner, Nov 29 2026): in a holder it holds the bag; in its bag it's listed apart
+  assert.equal(shipCheckStatus({ refunded: true, done: false, location: slot }), "in_slot");
+  assert.equal(shipCheckStatus({ refunded: true, done: false, location: null }), "refunded");
+  assert.equal(shipCheckStatus({ refunded: true, done: true, location: { code: "LOC-OPEN-BAGS", kind: "other" } }), "refunded");
   assert.equal(shipCheckStatus({ refunded: false, done: false, location: null }), "not_done");
   assert.equal(shipCheckStatus({ refunded: false, done: true, location: slot }), "in_slot");
   // Back in its bag: no place, a due-date shelf, the Open bags box, the Ready to ship bin

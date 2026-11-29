@@ -4,6 +4,8 @@ import { useState, useRef } from "react";
 import { X, Upload, ChevronDown, ChevronUp } from "lucide-react";
 import { MAX_CARD_PHOTOS } from "@/lib/site-config";
 import { cta } from "@/components/brand";
+import { CardRefundPill } from "@/components/account/portal";
+import type { RefundBadge } from "@/lib/order-refund-badge";
 
 interface Card {
   id: string;
@@ -19,6 +21,8 @@ interface Card {
 interface Props {
   orderId: string;
   initialCards: Card[];
+  /** Card id -> "Refunded" / "Partly refunded $X" (lib/card-refund-badge.ts), shown on the card's row. */
+  refundBadges?: Record<string, RefundBadge>;
   locked: boolean;
   lockReason?: string;
 }
@@ -105,7 +109,7 @@ function PhotoEditor({
   );
 }
 
-export function CardEditor({ orderId, initialCards, locked, lockReason }: Props) {
+export function CardEditor({ orderId, initialCards, refundBadges = {}, locked, lockReason }: Props) {
   const [cards, setCards] = useState<Card[]>(initialCards);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
@@ -148,9 +152,10 @@ export function CardEditor({ orderId, initialCards, locked, lockReason }: Props)
         <p>{lockReason ?? "Your package is in transit and can no longer be edited."}</p>
         <div className="mt-3 flex flex-col gap-2">
           {cards.map((card, i) => (
-            <div key={card.id} className="flex gap-2">
+            <div key={card.id} data-card-row={card.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="w-5 shrink-0 pt-0.5 text-xs font-bold text-ink-soft">{i + 1}.</span>
-              <span className="font-medium text-sm">{card.card_name}</span>
+              <span className={`min-w-0 break-words font-medium text-sm ${refundBadges[card.id]?.tone === "refunded" ? "text-ink-soft" : ""}`}>{card.card_name}</span>
+              <CardRefundPill badge={refundBadges[card.id] ?? null} />
             </div>
           ))}
         </div>
@@ -174,9 +179,10 @@ export function CardEditor({ orderId, initialCards, locked, lockReason }: Props)
               aria-expanded={open}
               className="flex min-h-14 w-full items-center justify-between bg-white px-5 py-4 text-left transition-colors hover:bg-chalk"
             >
-              <div>
-                <span className="label-caps mr-2.5 text-[14px] text-cobalt">Card {i + 1}</span>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span className="label-caps text-[14px] text-cobalt">Card {i + 1}</span>
                 <span className="text-[15px] font-semibold text-ink">{card.card_name || "Unnamed card"}</span>
+                <CardRefundPill badge={refundBadges[card.id] ?? null} />
               </div>
               {open ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
             </button>

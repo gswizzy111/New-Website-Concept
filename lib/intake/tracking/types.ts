@@ -466,7 +466,10 @@ export type HistoryResponse = { kind: CodeKind; code: string; moves: TrackMove[]
 
 /**
  * refunded > not_done > in_slot (done but still out of its bag: in a holder,
- * on a desk, on the old Done shelf, any other place; isBackInBag) > ok.
+ * on a desk, on the old Done shelf, any other place; isBackInBag) > ok. A
+ * refunded card is "refunded" once it is back in its bag (it goes back as it
+ * is) and "in_slot" while it is still out of it (shipCheckStatus in
+ * lib/intake/tracking/summaries.ts); ShipCheckCard.refunded marks it either way.
  */
 export type ShipCheckStatus = "ok" | "not_done" | "in_slot" | "refunded";
 
@@ -482,6 +485,12 @@ export type ShipCheckCard = {
   /** When it was last placed anywhere (located_at). */
   lastSeen: string | null;
   status: ShipCheckStatus;
+  /**
+   * The card was refunded (its whole price went back): not worked on, but it
+   * still goes back in its bag. Its status is "refunded" in the bag and
+   * "in_slot" while it is still out. Absent: read `status === "refunded"`.
+   */
+  refunded?: boolean;
 };
 
 /** GET /api/admin/track/ship-check?code=<bag|order code> (a Card ID checks its bag). */
@@ -491,7 +500,7 @@ export type ShipCheckResponse = {
   bags: { id: string; code: string; tier: string; tierName: string; cardCount: number; doneCount: number; location: LocationRef | null; ok: boolean }[];
   cards: ShipCheckCard[];
   counts: { ok: number; notDone: number; inSlot: number; refunded: number };
-  /** Every non-refunded card is done and back in its bag (and there is at least one). */
+  /** Every non-refunded card is done and back in its bag (and there is at least one), and every refunded card is back in its bag too. */
   ready: boolean;
 };
 

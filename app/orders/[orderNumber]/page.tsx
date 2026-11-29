@@ -15,7 +15,8 @@ import { FileDown } from "lucide-react";
 import { trackingCarrier, trackingLink } from "@/lib/tracking-carrier";
 import { hasUnappliedUpgrade } from "@/lib/pending-upgrade";
 import { Download, Printer } from "lucide-react";
-import { Eyebrow, PAGE_TITLE, PANEL, PANEL_TITLE, PORTAL_LINK, PortalHeader, StatusPill, StatusTrack, TrackingPanel } from "@/components/account/portal";
+import { CardRefundPill, Eyebrow, PAGE_TITLE, PANEL, PANEL_TITLE, PORTAL_LINK, PortalHeader, StatusPill, StatusTrack, TrackingPanel } from "@/components/account/portal";
+import { cardRefundBadge, isCardRefunded } from "@/lib/card-refund-badge";
 import { cta } from "@/components/brand";
 import { labelHref } from "@/lib/label-link";
 import { replyToAddress } from "@/lib/resend";
@@ -568,12 +569,19 @@ export default async function OrderDetailPage({
       <div className={PANEL}>
         <h2 className={`${PANEL_TITLE} mb-5`}>Your Cards ({cards?.length ?? 0})</h2>
         <div className="flex flex-col gap-2.5">
-          {cards?.map((card, i) => (
-            <div key={card.id} className="rounded-[14px] bg-chalk px-4 py-3 text-[15px]">
-              <p className="font-semibold text-ink">{i + 1}. {card.card_name}</p>
-              {card.card_set && <p className="text-sm text-ink-soft">{card.card_set}</p>}
-            </div>
-          ))}
+          {cards?.map((card, i) => {
+            // A refunded card says so on its row (owner, Nov 29 2026): "Refunded", or "Partly refunded $X"
+            const refunded = isCardRefunded(card);
+            return (
+              <div key={card.id} data-card-row={card.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 rounded-[14px] bg-chalk px-4 py-3 text-[15px]">
+                <div className="min-w-0">
+                  <p className={`font-semibold break-words ${refunded ? "text-ink-soft" : "text-ink"}`}>{i + 1}. {card.card_name}</p>
+                  {card.card_set && <p className="text-sm text-ink-soft">{card.card_set}</p>}
+                </div>
+                <CardRefundPill badge={cardRefundBadge(card)} />
+              </div>
+            );
+          })}
         </div>
       </div>
 

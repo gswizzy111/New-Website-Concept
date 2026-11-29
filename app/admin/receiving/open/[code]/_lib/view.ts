@@ -196,18 +196,23 @@ export function doneButOut(card: Pick<OpenCard, "state" | "location">): boolean 
   return card.state === "done" && !isBackInBag(card.location);
 }
 
+/** A refunded card still out of its bag (refunded while it sat in a holder or on a desk): it goes back in the bag too. */
+export function refundedButOut(card: Pick<OpenCard, "state" | "location">): boolean {
+  return card.state === "refunded" && !isBackInBag(card.location);
+}
+
 /**
  * Where a card is now, in plain words, for the desk `deskId` picked on this
  * page: "On your desk", "On DESK GAVIN" (another desk), "In CLAMP 07" (a
  * holder), "On the shelf", "On the Done shelf", "In Shipping", "At BENCH 2",
  * "In the bag" (no place yet), "Not in a holder"; a greyed card says what it
- * is: "Done", "Refunded", "Not here yet". A done card still out of its bag
- * says where: "Done · in CLAMP 07", "Done · on your desk".
+ * is: "Done", "Refunded", "Not here yet". A done or refunded card still out
+ * of its bag says where: "Done · in CLAMP 07", "Refunded · on your desk".
  */
 export function whereText(card: Pick<OpenCard, "state" | "location" | "bagId">, deskId: string | null): string {
-  if (doneButOut(card)) {
+  if (doneButOut(card) || refundedButOut(card)) {
     const loc = card.location!;
-    return `Done · ${deskId && loc.id === deskId ? "on your desk" : cardOutPhrase(loc)}`;
+    return `${card.state === "done" ? "Done" : "Refunded"} · ${deskId && loc.id === deskId ? "on your desk" : cardOutPhrase(loc)}`;
   }
   const greyed = stateText(card.state);
   if (greyed) return greyed;
@@ -543,6 +548,8 @@ export function bagSteps(
     if (bagSent(b.shipment)) return [{ ...step, inBin: false }];
     if (!binOpen) return [];
     if (!live.length || !live.every((c) => c.state === "done" && isBackInBag(c.location))) return [];
+    // A refunded card goes back in the bag too: the bag isn't finished while one is still out
+    if (cards.some((c) => c.bagId === b.id && refundedButOut(c))) return [];
     return [{ ...step, inBin: binned.has(b.id) || isReadyToShipPlace(b.location) }];
   });
 }

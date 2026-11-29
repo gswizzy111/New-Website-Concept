@@ -8,6 +8,7 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { productImage, thumbnail } from "@/lib/thumbnail";
 import { isCatalogImageUrl } from "@/lib/card-catalog";
 import { STAGES } from "@/lib/restoration-stages";
+import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 import { loadCard } from "@/lib/intake/data";
 import { isMissingIntakeSchema } from "@/lib/intake/completed";
 import { dayText, dueHint, daysUntil, nyDateTime } from "@/lib/intake/tracking-format";
@@ -161,7 +162,7 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
   // Any step, in any order; a done card is reopened from the order page (new round or the Done toggle)
   const canMove = !card.refunded && !card.awaitingArrival && !st.completed;
   const due = bag?.dueDate ?? null;
-  const overdue = (daysUntil(due) ?? 0) < 0 && !st.completed;
+  const overdue = (daysUntil(due) ?? 0) < 0 && !st.completed && !card.refunded;
 
   return (
     <div className="min-h-screen bg-secondary/30">
@@ -212,11 +213,14 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
             {/* Where it is now, and every step to pick from */}
             <section className={panel} aria-labelledby="current-step">
               <p id="current-step" className="text-xs font-bold uppercase tracking-wide text-muted-foreground">Current step</p>
-              <p className={`font-heading font-black text-3xl mt-0.5 ${st.completed ? "text-green-700" : "text-foreground"}`}>
-                {st.completed ? "Done ✓" : st.current ? `${st.currentIndex + 1}. ${st.currentLabel}` : "Not started"}
+              {/* Refunded: no step (it isn't worked on), as a done card has none */}
+              <p className={`font-heading font-black text-3xl mt-0.5 ${card.refunded ? "text-muted-foreground" : st.completed ? "text-green-700" : "text-foreground"}`}>
+                {card.refunded ? "Refunded" : st.completed ? "Done ✓" : st.current ? `${st.currentIndex + 1}. ${st.currentLabel}` : "Not started"}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {st.completed
+                {card.refunded
+                  ? "Not worked on: it goes back to the customer in its bag"
+                  : st.completed
                   ? `Finished ${nyDateTime(card.completedAt)}`
                   : st.current
                   ? `Step ${st.currentIndex + 1} of ${STAGES.length}${st.updatedAt ? ` · since ${nyDateTime(st.updatedAt)}` : ""}`
@@ -231,20 +235,23 @@ export default async function ReceivingCardPage({ params }: { params: Promise<{ 
                     <AdminLink href={`/admin/receiving/${order.id}`} className="font-semibold underline">receiving workspace</AdminLink> before moving it.
                   </Notice>
                 )}
-                {card.refunded && <Notice tone="amber">This card was refunded, so it isn&apos;t worked on.</Notice>}
-                <div>
-                  <p className="text-xs font-semibold text-muted-foreground mb-1.5">
-                    {canMove ? "Tap any step to move the card there, in any order." : "The 8 steps"}
-                  </p>
-                  <StepPicker
-                    orderId={order.id}
-                    cards={[{ id: card.id, current: st.current, completed: st.completed }]}
-                    reached={st.doneStages}
-                    label={`Step for ${card.name}`}
-                    disabled={!canMove}
-                  />
-                </div>
-                {st.completed && (
+                {card.refunded && <Notice tone="amber">{REFUNDED_CARD_NOTE}</Notice>}
+                {/* A refunded card offers no step at all */}
+                {!card.refunded && (
+                  <div>
+                    <p className="text-xs font-semibold text-muted-foreground mb-1.5">
+                      {canMove ? "Tap any step to move the card there, in any order." : "The 8 steps"}
+                    </p>
+                    <StepPicker
+                      orderId={order.id}
+                      cards={[{ id: card.id, current: st.current, completed: st.completed }]}
+                      reached={st.doneStages}
+                      label={`Step for ${card.name}`}
+                      disabled={!canMove}
+                    />
+                  </div>
+                )}
+                {st.completed && !card.refunded && (
                   <p className="text-sm text-muted-foreground">
                     To rework it, start the next round from the{" "}
                     <AdminLink href={`/admin/orders/${order.id}`} className="font-semibold text-primary hover:underline">order page</AdminLink>.

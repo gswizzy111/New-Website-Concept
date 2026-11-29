@@ -3,7 +3,8 @@
 import { CircleAlert, CircleCheck, ImageOff, LoaderCircle, PackageCheck } from "lucide-react";
 import { PhotoGrid } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
 import type { ToneLine } from "@/lib/intake/tracking/bag-home";
-import { canFinish, canMove, doneButOut, onDesk, stateText, whereText, type OpenCard } from "../_lib/view";
+import { canFinish, canMove, doneButOut, onDesk, refundedButOut, stateText, whereText, type OpenCard } from "../_lib/view";
+import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 
 /**
  * One card on the scan landing: big photos (tap for full screen, the photos
@@ -78,8 +79,9 @@ const NOTE_TONE = {
 } as const;
 
 export function OpenCardPanel({ card, deskId, pending, busy, note, eager, onMove, onDone }: Props) {
-  // A done card still in a holder or on a desk isn't greyed: it needs its Done (back in its bag) before the bag can ship
-  const out = doneButOut(card);
+  // A done card still in a holder or on a desk isn't greyed: it needs its Done (back in its bag) before the bag can ship;
+  // nor is a refunded one: it isn't worked on, but it goes back in its bag too
+  const out = doneButOut(card) || refundedButOut(card);
   const greyed = out ? null : stateText(card.state);
   const here = onDesk(card, deskId);
   // No desk to move to (none switched on): no Move button; the big button area says why
@@ -145,6 +147,8 @@ export function OpenCardPanel({ card, deskId, pending, busy, note, eager, onMove
           </Fact>
         )}
       </dl>
+
+      {card.state === "refunded" && <p className="mt-3 text-sm font-semibold text-muted-foreground">{REFUNDED_CARD_NOTE}</p>}
 
       {(card.notes || card.knownDefects) && (
         <div className="mt-3 flex flex-col gap-2">

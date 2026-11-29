@@ -141,6 +141,8 @@ function photoGroups(receiving: string[], customer: string[], catalogUrl: string
 function stepOf(c: IntakeCard): PhotoCard["step"] {
   const st = c.stage;
   const round = st.round > 1 ? `Round ${st.round}` : null;
+  // Refunded: not worked on, at no step (it still goes back in its bag)
+  if (c.refunded) return { label: "Refunded", detail: null, done: false };
   if (st.completed || c.completed) return { label: "Done", detail: round, done: true };
   if (st.current) {
     return { label: st.currentLabel, detail: [`Step ${st.currentIndex + 1} of ${STAGES.length}`, round].filter(Boolean).join(" · "), done: false };

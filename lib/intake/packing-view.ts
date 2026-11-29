@@ -61,29 +61,59 @@ export function shipToText(addr: Record<string, string | null | undefined> | nul
 
 export type CheckTone = "ok" | "bad" | "warn" | "refunded";
 
+/** The card was refunded (ShipCheckCard.refunded; older answers: its status). */
+export const isRefundedCheckCard = (c: Pick<ShipCheckCard, "status" | "refunded">): boolean => c.refunded ?? c.status === "refunded";
+
 /**
  * A card's big ✓ / ✗ in words: "Done", "Still in CLAMP 07" (a done card out
- * of its bag: "Still on DESK", "Still on the Done shelf"), "Not done", "Refunded".
+ * of its bag: "Still on DESK", "Still on the Done shelf"), "Not done",
+ * "Refunded" ("Refunded · in the bag" when it is in this bag: it goes back as
+ * it is; "Refunded · still in CLAMP 07" while it is out, so the bag waits).
  */
-export function checkMark(card: Pick<ShipCheckCard, "status" | "location">): { tone: CheckTone; text: string } {
+export function checkMark(card: Pick<ShipCheckCard, "status" | "location" | "refunded" | "bagId">): { tone: CheckTone; text: string } {
+  const where = card.location ? cardOutPhrase(card.location) : "in a holder";
+  if (isRefundedCheckCard(card)) {
+    if (card.status === "in_slot") return { tone: "warn", text: `Refunded · still ${where}` };
+    return { tone: "refunded", text: card.bagId ? "Refunded · in the bag" : "Refunded" };
+  }
   if (card.status === "ok") return { tone: "ok", text: "Done" };
-  if (card.status === "in_slot") return { tone: "warn", text: `Still ${card.location ? cardOutPhrase(card.location) : "in a holder"}` };
+  if (card.status === "in_slot") return { tone: "warn", text: `Still ${where}` };
   if (card.status === "not_done") return { tone: "bad", text: "Not done" };
   return { tone: "refunded", text: "Refunded" };
 }
 
-/** The cards that go in the package, and the refunded ones (listed apart). */
-export function splitCheck<C extends Pick<ShipCheckCard, "status">>(cards: readonly C[]): { live: C[]; refunded: C[] } {
-  return { live: cards.filter((c) => c.status !== "refunded"), refunded: cards.filter((c) => c.status === "refunded") };
+/**
+ * The cards worked on, and the refunded ones (listed apart: they go back in
+ * the package as they are, owner Nov 29 2026, once they are back in the bag).
+ */
+export function splitCheck<C extends Pick<ShipCheckCard, "status" | "refunded">>(cards: readonly C[]): { live: C[]; refunded: C[] } {
+  return { live: cards.filter((c) => !isRefundedCheckCard(c)), refunded: cards.filter(isRefundedCheckCard) };
 }
 
-/** "All 3 done", "The card is done", "2 of 3 ready", "Every card was refunded". */
+/** Refunded cards still out of the bag (in a holder, on a desk): the bag waits for them. */
+export function refundedOut<C extends Pick<ShipCheckCard, "status" | "refunded">>(cards: readonly C[]): C[] {
+  return splitCheck(cards).refunded.filter((c) => c.status === "in_slot");
+}
+
+/**
+ * "All 3 done", "The card is done", "2 of 3 ready", "Every card was
+ * refunded"; with a refunded card still out of the bag, "… · 1 refunded card
+ * still out" (the bag can't ship without it).
+ */
 export function checkSummary(check: Pick<ShipCheckResponse, "cards">): string {
   const { live } = splitCheck(check.cards);
-  if (live.length === 0) return "Every card was refunded";
+  const out = refundedOut(check.cards).length;
+  const outText = out ? ` · ${out} refunded ${out === 1 ? "card" : "cards"} still out` : "";
+  if (live.length === 0) return `Every card was refunded${outText}`;
   const ok = live.filter((c) => c.status === "ok").length;
-  if (ok === live.length) return live.length === 1 ? "The card is done" : `All ${live.length} done`;
-  return `${ok} of ${live.length} ready`;
+  if (ok === live.length) return `${live.length === 1 ? "The card is done" : `All ${live.length} done`}${outText}`;
+  return `${ok} of ${live.length} ready${outText}`;
+}
+
+/** The packing page's check is passing: every card worked on is done and in the bag, and every refunded card is in it too. */
+export function checkPasses(check: Pick<ShipCheckResponse, "cards">): boolean {
+  const { live } = splitCheck(check.cards);
+  return live.length > 0 && live.every((c) => c.status === "ok") && refundedOut(check.cards).length === 0;
 }
 
 /**
@@ -190,8 +220,8 @@ export function blockFixes(p: Pick<PackingResponse, "shipmentsReady" | "orderLab
   }
   if (orderStatusBlock(p.order.status)) return [{ href: links.order, text: "Open the order" }];
   if (!p.check.ready) {
-    // Every card refunded: nothing to fix here
-    if (splitCheck(p.check.cards).live.length === 0) return [{ href: links.order, text: "Open the order" }];
+    // Every card refunded (and in the bag): nothing to fix here
+    if (splitCheck(p.check.cards).live.length === 0 && refundedOut(p.check.cards).length === 0) return [{ href: links.order, text: "Open the order" }];
     return [
       { href: links.shipCheck, text: "Fix it on the ship check" },
       { href: links.open, text: "Open the bag" },

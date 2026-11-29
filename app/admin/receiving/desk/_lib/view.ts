@@ -108,7 +108,8 @@ export function deskPanelCard(c: DeskCard): DeskPanelCard {
     orderUrl: c.orderUrl,
     cardUrl: c.cardUrl,
     receivingUrl: `/admin/receiving/${encodeURIComponent(c.orderId)}#card-${c.id}`,
-    step: { label: c.done ? "Done" : c.stageLabel, round: c.round > 1 ? c.round : null, done: c.done },
+    // Refunded: no step (it isn't worked on), whatever it reached; Done: no step either
+    step: { label: c.refunded ? "Refunded" : c.done ? "Done" : c.stageLabel, round: c.round > 1 && !c.refunded ? c.round : null, done: c.done && !c.refunded },
     refunded: c.refunded,
     due,
     declaredValue: c.declaredValueCents ? formatCurrency(c.declaredValueCents) : null,
