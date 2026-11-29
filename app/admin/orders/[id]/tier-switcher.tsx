@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import { useTierChange } from "@/components/intake/tier-move-dialog";
 import { cardChangeAsksServer, orderChangeAsksServer } from "@/lib/intake/tier-move-ui";
+import { DNG_SWITCH_CONFIRM, DNG_TIER_OPTION } from "@/lib/intake/no-work";
 
 const OPTIONS = [
   { value: "prep",          label: "Prep" },
@@ -19,6 +20,8 @@ const OPTIONS = [
  * to a restoration. A card already in a tier bag moves into the order's bag
  * for the new tier: the server answers with the move and the dialog asks
  * first, then says which bag labels to print (components/intake/tier-move-dialog.tsx).
+ * A card's switch also offers DO NOT WORK / DNG ($0, its own bag X: the card
+ * isn't worked on); the order's doesn't (DNG is set card by card).
  */
 export function TierSwitcher({ orderId, orderNumber, cardId, current, bagged = false, baggedTiers = [], className, placeholder = "Restoration — no tier" }: {
   orderId: string;
@@ -42,11 +45,12 @@ export function TierSwitcher({ orderId, orderNumber, cardId, current, bagged = f
     returnFocusRef: selectRef,
   });
 
+  const options = cardId ? [...OPTIONS, DNG_TIER_OPTION] : OPTIONS;
   function save(next: string) {
-    const label = OPTIONS.find((o) => o.value === next)?.label ?? next;
+    const label = options.find((o) => o.value === next)?.label ?? next;
     // Bagged cards that move: the server sends the move to confirm (and writes nothing until then)
     const asksServer = cardId ? cardChangeAsksServer({ bagged, tier: current }, next) : orderChangeAsksServer(baggedTiers, current, next);
-    void change(next, asksServer ? null : `Switch ${cardId ? "this card" : "this order"} to ${label}? The price and payment stay the same, and the customer isn't emailed.`);
+    void change(next, asksServer ? null : next === DNG_TIER_OPTION.value ? DNG_SWITCH_CONFIRM : `Switch ${cardId ? "this card" : "this order"} to ${label}? The price and payment stay the same, and the customer isn't emailed.`);
   }
 
   return (
@@ -61,8 +65,8 @@ export function TierSwitcher({ orderId, orderNumber, cardId, current, bagged = f
         className={`text-xs rounded-lg px-2 py-1.5 focus:outline-none focus:border-primary/60 disabled:opacity-50 ${className ?? "border border-border bg-white"}`}
       >
         {!value && <option value="">{placeholder}</option>}
-        {OPTIONS.map((o) => (
-          <option key={o.value} value={o.value}>{o.value === "prep" ? o.label : `${o.label} restoration`}</option>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>{o.value === "prep" || o.value === DNG_TIER_OPTION.value ? o.label : `${o.label} restoration`}</option>
         ))}
       </select>
       {busy && <span className="text-xs text-muted-foreground">Saving…</span>}

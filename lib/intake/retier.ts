@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAll } from "@/lib/fetch-all";
 import { RESTORATION_TIERS } from "@/lib/restoration-tiers";
 import { nyToday } from "@/lib/intake/business-days";
+import { DNG_TIER, DNG_TIER_NAME } from "@/lib/intake/codes";
 import { loadTierNames } from "@/lib/intake/data";
 import { BAG_COLUMNS, loadHolidays, loadTurnarounds } from "@/lib/intake/due-dates";
 import { filingLetter } from "@/lib/intake/filing-letter";
@@ -46,12 +47,24 @@ import type { LocationRef, LocationRow } from "@/lib/intake/tracking/types";
 
 export type { MovePlan, MoveResult } from "@/lib/intake/retier-plan";
 
-/** The tiers the switches accept. */
-export const TIER_CHANGE_TIERS: readonly string[] = ["prep", ...Object.keys(RESTORATION_TIERS)];
+/**
+ * The tiers the card switch accepts: prep, the restoration tiers and DO NOT
+ * WORK / DNG ('dng': a card-level tier, $0, its own bag X; staff only).
+ */
+export const TIER_CHANGE_TIERS: readonly string[] = ["prep", ...Object.keys(RESTORATION_TIERS), DNG_TIER];
+/**
+ * The tiers the ORDER switch accepts: not DO NOT WORK / DNG. An order's
+ * restoration_tier is its paid service (prices, tier slots, reports, Stripe
+ * upgrades), so DNG is set card by card.
+ */
+export const ORDER_TIER_CHANGE_TIERS: readonly string[] = TIER_CHANGE_TIERS.filter((t) => t !== DNG_TIER);
+/** The order switch's answer to DNG (400). */
+export const DNG_ORDER_TIER_TEXT = `${DNG_TIER_NAME} is set card by card: change each card's tier instead.`;
 
 const TIER_LABELS: Readonly<Record<string, string>> = {
   prep: "Prep",
   prep_standard: "Prep",
+  [DNG_TIER]: DNG_TIER_NAME,
   ...Object.fromEntries(Object.values(RESTORATION_TIERS).map((t) => [t.id, t.name])),
 };
 /** The tier as the tier_changed line names it ("Gold", "Prep", "none"). */
@@ -375,7 +388,7 @@ function movedWords({ plan, done, cards }: Moved): MovedWords | null {
     name: one ? cardLabel(one) : null,
     fromCodes: plan.view.from.map((f) => f.bagCode),
     removedCodes: done.removedCodes,
-    to: { bagCode: done.result.to.bagCode, isNew: done.result.to.isNew, dueDate: done.result.to.dueDate },
+    to: { bagCode: done.result.to.bagCode, isNew: done.result.to.isNew, dueDate: done.result.to.dueDate, tier: plan.tier },
   };
 }
 
@@ -469,7 +482,8 @@ export async function changeOrderTier(
   input: { orderId: string; tier: string; confirmMove?: boolean; by: string | null },
 ): Promise<TierChangeResult> {
   const { tier, by } = input;
-  if (!TIER_CHANGE_TIERS.includes(tier)) return { ok: false, status: 400, error: "Invalid tier" };
+  if (tier === DNG_TIER) return { ok: false, status: 400, error: DNG_ORDER_TIER_TEXT };
+  if (!ORDER_TIER_CHANGE_TIERS.includes(tier)) return { ok: false, status: 400, error: "Invalid tier" };
   if (!UUID.test(input.orderId)) return { ok: false, status: 404, error: "Order not found" };
   const confirm = input.confirmMove === true;
   const o = await readOrder(admin, input.orderId);

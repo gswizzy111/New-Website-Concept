@@ -46,6 +46,12 @@ export function dngPlaceText(label: string): string {
   return `${label} is ${DNG_TIER_NAME}: it isn't worked on, so it stays in its bag and goes back to the customer as is.`;
 }
 
+/** The option every staff tier picker adds (cards only; never a checkout or public list). */
+export const DNG_TIER_OPTION = { value: "dng", label: DNG_TIER_NAME } as const;
+
+/** The confirm before a card is switched to DO NOT WORK / DNG (no bag move to show). */
+export const DNG_SWITCH_CONFIRM = `Switch this card to ${DNG_TIER_NAME}? It won't be worked on and goes back to the customer as is. No money moves and the customer isn't emailed: to refund a card that was paid for, use the Refund panel.`;
+
 /** The pill on the customer's order pages for a DO NOT WORK / DNG card (no price). */
 export const CUSTOMER_DNG_PILL = "Not being worked on";
 
