@@ -26,9 +26,9 @@ export const OPEN_BAGS_CODE = "LOC-OPEN-BAGS";
 /**
  * Places (kind 'other') that hold any number of cards, like a desk (the owner,
  * Nov 30 2026: "I want to be able to put unlimited cards into cracked and
- * waiting to be worked on").
+ * waiting to be worked on"); Nov 30: BOOK DRYING too).
  */
-export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON"]);
+export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BOOK-DRYING"]);
 
 /** What a one-card holder holds (holdsOneCard). */
 export const ONE_CARD = 1;
