@@ -309,3 +309,10 @@ test("two phones put a card in the same empty holder at the same moment: one car
     await tick();
   }
 });
+
+test("CRACKED AND WAITING TO BE WORKED ON holds any number of cards (owner, Nov 30 2026)", () => {
+  const place = { code: "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", kind: "other" as const };
+  assert.equal(holdsOneCard(place), false);
+  assert.equal(placeCapacity({ ...place, capacity: null }), null);
+  assert.equal(holdsOneCard({ code: "LOC-SOME-OTHER-PLACE", kind: "other" }), true);
+});
