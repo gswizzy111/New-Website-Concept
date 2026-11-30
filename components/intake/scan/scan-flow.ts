@@ -2,6 +2,7 @@ import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
 import { adminStageLabel } from "@/lib/restoration-stages";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
+import { MULTI_CARD_PLACE_CODES } from "@/lib/intake/tracking/places";
 import { openCodePath, packCodePath } from "@/lib/intake/codes";
 import { pickerNothingToMove, pickerOutcome, type PickerRequest, type PickerResponse } from "@/lib/intake/step-picker";
 import type {
@@ -75,15 +76,21 @@ export type SpotRole = "holder" | "desk" | "done" | "bags";
 export function spotRole(place: Pick<LocationRef, "kind" | "code">): SpotRole {
   if (place.kind === "done") return "done";
   if (place.kind === "shelf" || place.kind === "shipping" || isOpenBagsPlace(place)) return "bags";
-  if (place.kind === "other" && isDeskCode(place.code)) return "desk";
+  // A desk, or a place that holds any number of cards (CRACKED AND WAITING TO BE WORKED ON): never full
+  if (deskLike(place)) return "desk";
   return "holder";
+}
+
+/** A desk, or an 'other' place that holds any number of cards like a desk (places.ts MULTI_CARD_PLACE_CODES). */
+function deskLike(place: Pick<LocationRef, "kind" | "code">): boolean {
+  return place.kind === "other" && (isDeskCode(place.code) || MULTI_CARD_PLACE_CODES.has(place.code));
 }
 
 /** A spot a card waits to go to. */
 export type SpotRef = { code: string; name: string; kind: LocationKind; desk: boolean };
 
 function spotRef(place: Pick<LocationRef, "code" | "name" | "kind">): SpotRef {
-  return { code: place.code, name: place.name, kind: place.kind, desk: place.kind === "other" && isDeskCode(place.code) };
+  return { code: place.code, name: place.name, kind: place.kind, desk: deskLike(place) };
 }
 
 export type ListSource = "bag" | "order" | "desk" | "holder" | "search";

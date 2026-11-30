@@ -1466,3 +1466,8 @@ test("live: every card of a bag wherever it is (owner, Nov 28 2026): the Humidit
   assert.equal(from && seeAllLabel("bag", from.title, from.cards.length), "See all 4 cards in bag CD-6105-G");
   assert.equal(backToList(s).screen.kind, "list");
 });
+
+test("CRACKED AND WAITING TO BE WORKED ON scans like a desk: never full, a picked card waits to go in (owner, Nov 30 2026)", () => {
+  assert.equal(spotRole(place("LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "CRACKED AND WAITING TO BE WORKED ON", "other")), "desk");
+  assert.equal(spotRole(place("LOC-BENCH-2", "BENCH 2", "other")), "holder");
+});
