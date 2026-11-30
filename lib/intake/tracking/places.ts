@@ -23,6 +23,13 @@ export const SHIP_LOCATION_CODE = "LOC-SHIP";
 /** The Open bags box: one place (kind 'other') that holds bags, A-Z (bag-home.ts re-exports it). */
 export const OPEN_BAGS_CODE = "LOC-OPEN-BAGS";
 
+/**
+ * Places (kind 'other') that hold any number of cards, like a desk (the owner,
+ * Nov 30 2026: "I want to be able to put unlimited cards into cracked and
+ * waiting to be worked on").
+ */
+export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON"]);
+
 /** What a one-card holder holds (holdsOneCard). */
 export const ONE_CARD = 1;
 
@@ -40,8 +47,9 @@ export const ONE_CARD = 1;
 export function holdsOneCard(loc: Pick<LocationRow, "kind" | "code"> | null | undefined): boolean {
   if (!loc) return false;
   if (loc.kind === "station") return true;
-  return loc.kind === "other" && !isDeskCode(loc.code) && loc.code !== OPEN_BAGS_CODE;
+  return loc.kind === "other" && !isDeskCode(loc.code) && loc.code !== OPEN_BAGS_CODE && !MULTI_CARD_PLACE_CODES.has(loc.code);
 }
+
 
 /** The cards a place holds: 1 for a one-card holder (holdsOneCard) whatever is stored, else the stored capacity (null = no limit). */
 export function placeCapacity(loc: Pick<LocationRow, "kind" | "code" | "capacity">): number | null {
