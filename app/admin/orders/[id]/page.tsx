@@ -5,6 +5,7 @@ import { cachedTrackingStatus, type TrackingSnapshot } from "@/lib/tracking-cach
 import { ORDER_STATUSES, STATUS_TIMELINE, type OrderStatus } from "@/lib/constants";
 import { formatCurrency } from "@/lib/utils";
 import { INSTAGRAM_FEATURE_CENTS } from "@/lib/order-totals";
+import { paymentBreakdown, type BreakdownTone } from "@/lib/payment-breakdown";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { StatusUpdater } from "./status-updater";
@@ -295,6 +296,15 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             <PrintOrderLabels orderId={order.id} orderNumber={order.order_number} status={order.status} paymentStatus={order.payment_status} refunded={refundedForLabels} size="sm" refreshAfterBagging />
             <ResendConfirmationButton orderId={order.id} />
             <AccountInviteButton orderId={order.id} customerEmail={order.customer_email} />
+            {/* One PDF of everything on record for a carrier claim (USPS insurance): invoice, payment, values, shipping, photos */}
+            <a
+              href={`/api/admin/orders/${order.id}/claim-documents`}
+              download={`${order.order_number}-claim-documents.pdf`}
+              title="Download a PDF for a shipping claim: receipt, payment record, declared values, shipping and photos"
+              className="text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors bg-white text-foreground border-border hover:border-primary/40 hover:text-primary"
+            >
+              📄 Claim documents
+            </a>
             <DeleteOrderButton orderId={order.id} orderNumber={order.order_number} />
           </div>
         </div>
@@ -769,93 +779,24 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               </div>
             </div>
 
-            {/* Payment Breakdown */}
+            {/* Payment Breakdown (lib/payment-breakdown.ts: the claim documents PDF prints the same lines) */}
             {(() => {
-              const subtotalCents: number = (order.subtotal_cents as number) ?? 0;
-              const discountCents: number = (order.discount_cents as number) ?? 0;
-              const discountPct: number = (order.discount_percent as number) ?? 0;
-              const shippingCents: number = (order.shipping_cents as number) ?? 0;
-              const totalCents: number = order.total_cents ?? 0;
-
-              // Re-compute tax using same rate as checkout (tax is on subtotal after best discount)
-              const TAX_RATE = 0.06625;
-              // Compute effective discount early for tax base (loyalty overrides affiliate if higher)
-              const loyaltyPctEarly: number = (order.loyalty_discount_percent as number) ?? 0;
-              const loyaltyCentsEarly = loyaltyPctEarly > 0 ? Math.round(subtotalCents * loyaltyPctEarly / 100) : 0;
-              const effectiveDiscountForTax = Math.max(discountCents, loyaltyCentsEarly);
-              const taxCents = Math.round((subtotalCents - effectiveDiscountForTax) * TAX_RATE);
-
-              // Slab crack from DB column (saved by checkout + webhook)
-              const slabCount = (order.slab_crack_count as number) ?? 0;
-              const slabCents = slabCount * 700;
-
-              // Instagram feature from DB column
-              const instagramCents = (order.instagram_feature as boolean) ? instagramPaidCents : 0;
-
-              // Pregrade from its service line (saved by checkout)
-              const pregradeCount = pregradeService?.quantity ?? 0;
-              const pregradeCents = pregradeService ? pregradeService.price_cents * pregradeService.quantity : 0;
-
-              // Re-compute insurance using same formula as checkout (1.5% × 1.1 markup, min $2.50)
-              const declaredValueCents: number = (order.insurance_declared_value_cents as number) ?? 0;
-              const insuranceType: string | null = (order.insurance_type as string | null) ?? null;
-              let insuranceCents = 0;
-              if (declaredValueCents > 0 && insuranceType && insuranceType !== "none") {
-                const shippoCost = Math.max(Math.round(declaredValueCents * 0.015), 250);
-                const perDir = Math.round(shippoCost * 1.1);
-                insuranceCents = insuranceType === "round_trip" ? perDir * 2 : perDir;
-              }
-
-              // Signature confirmation — read from saved DB field (saved by webhook for new orders)
-              const signatureCents = (order.add_signature_confirmation as boolean) ? 500 : 0;
-
-              const gcApplied: number = (order.gift_card_discount_cents as number) ?? 0;
-              const loyaltyPct: number = (order.loyalty_discount_percent as number) ?? 0;
-              const loyaltyCents = loyaltyPct > 0 ? Math.round(subtotalCents * loyaltyPct / 100) : 0;
-              const effectiveDiscountCents = Math.max(discountCents, loyaltyCents);
-              // Paid again by payment link after a refund: in the total, not in its parts
-              const repaidCents = linkPanel.repaidCents;
-              const knownSum = subtotalCents - effectiveDiscountCents + taxCents + shippingCents + instagramCents + insuranceCents + slabCents + pregradeCents + signatureCents - gcApplied + repaidCents;
-              const residual = totalCents - knownSum;
-              // Any unaccounted residual > $0.50 is shown as a catch-all for older orders missing data
-              const unaccountedCents = residual > 50 ? residual : 0;
-
-              const rows: { label: string; cents: number; style?: string }[] = [];
-
-              // Restoration per card
-              if ((cards ?? []).length > 0 && subtotalCents > 0) {
-                const uniqueTiers = [...new Set((cards ?? []).map((c) => (c as Record<string,unknown>).tier ?? order.restoration_tier).filter(Boolean))];
-                if (uniqueTiers.length <= 1) {
-                  rows.push({ label: `Restoration — ${order.restoration_tier ?? "service"} (${cards?.length ?? 1} card${(cards?.length ?? 1) !== 1 ? "s" : ""})`, cents: subtotalCents });
-                } else {
-                  rows.push({ label: `Restoration (${cards?.length ?? 1} cards, mixed tiers)`, cents: subtotalCents });
-                }
-              } else if (subtotalCents > 0) {
-                rows.push({ label: "Restoration", cents: subtotalCents });
-              }
-
-              if (slabCents > 0) rows.push({ label: `Slab crack × ${slabCount}`, cents: slabCents });
-              if (pregradeCents > 0) rows.push({ label: `Pregrade × ${pregradeCount}`, cents: pregradeCents });
-              if (instagramCents > 0) rows.push({ label: "Instagram Feature", cents: instagramCents });
-              if (loyaltyCents > 0 && loyaltyCents >= discountCents) {
-                rows.push({ label: `Loyalty Discount (${loyaltyPct}% off)`, cents: -loyaltyCents, style: "text-green-600" });
-              } else if (effectiveDiscountCents > 0) {
-                rows.push({ label: `Discount${discountPct > 0 ? ` (${discountPct}% off)` : ""}`, cents: -effectiveDiscountCents, style: "text-green-600" });
-              }
-              rows.push({ label: "Sales Tax (6.625%)", cents: taxCents, style: "text-muted-foreground" });
-              if (shippingCents > 0) rows.push({ label: order.inbound_method === "self_ship" ? "Return shipping (customer ships in)" : "Shipping (prepaid label)", cents: shippingCents, style: "text-muted-foreground" });
-              if (insuranceCents > 0) rows.push({ label: `Insured Shipping (${insuranceType === "round_trip" ? "round trip" : insuranceType === "return" ? "return" : "inbound"})`, cents: insuranceCents, style: "text-muted-foreground" });
-              if (signatureCents > 0) rows.push({ label: "Signature Confirmation", cents: signatureCents, style: "text-muted-foreground" });
-              if (unaccountedCents > 0) rows.push({ label: "Other charges (slab crack, add-ons — check Stripe)", cents: unaccountedCents, style: "text-amber-700" });
-              if (gcApplied > 0) rows.push({ label: "Gift Card Applied", cents: -gcApplied, style: "text-green-600" });
-              if (repaidCents > 0) rows.push({ label: "Paid again by payment link (after the refund)", cents: repaidCents });
+              const ROW_STYLE: Record<BreakdownTone, string> = { discount: "text-green-600", muted: "text-muted-foreground", warn: "text-amber-700" };
+              const { rows, totalCents } = paymentBreakdown({
+                order,
+                cards: (cards ?? []).map((c) => ({ tier: ((c as Record<string, unknown>).tier as string | null | undefined) ?? null })),
+                instagramPaidCents,
+                pregradeService,
+                // Paid again by payment link after a refund: in the total, not in its parts
+                repaidCents: linkPanel.repaidCents,
+              });
 
               return (
                 <div className="bg-white rounded-xl border border-border p-6">
                   <h2 className="font-heading font-black text-lg text-foreground mb-4">Payment Breakdown</h2>
                   <div className="flex flex-col gap-2">
                     {rows.map((row, i) => (
-                      <div key={i} className={`flex justify-between text-sm ${row.style ?? "text-foreground"}`}>
+                      <div key={i} className={`flex justify-between text-sm ${row.tone ? ROW_STYLE[row.tone] : "text-foreground"}`}>
                         <span>{row.label}</span>
                         <span className={row.cents < 0 ? "font-semibold" : "font-medium"}>
                           {row.cents < 0 ? `−${formatCurrency(-row.cents)}` : formatCurrency(row.cents)}
