@@ -1471,3 +1471,7 @@ test("CRACKED AND WAITING TO BE WORKED ON scans like a desk: never full, a picke
   assert.equal(spotRole(place("LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "CRACKED AND WAITING TO BE WORKED ON", "other")), "desk");
   assert.equal(spotRole(place("LOC-BENCH-2", "BENCH 2", "other")), "holder");
 });
+
+test("BOOK DRYING scans like a desk: a picked card waits to go in (owner, Nov 30 2026)", () => {
+  assert.equal(spotRole(place("LOC-BOOK-DRYING", "BOOK DRYING", "other")), "desk");
+});

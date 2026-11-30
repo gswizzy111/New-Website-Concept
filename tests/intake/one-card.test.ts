@@ -316,3 +316,8 @@ test("CRACKED AND WAITING TO BE WORKED ON holds any number of cards (owner, Nov 
   assert.equal(placeCapacity({ ...place, capacity: null }), null);
   assert.equal(holdsOneCard({ code: "LOC-SOME-OTHER-PLACE", kind: "other" }), true);
 });
+
+test("BOOK DRYING holds any number of cards, like the desk (owner, Nov 30 2026)", () => {
+  assert.equal(holdsOneCard({ code: "LOC-BOOK-DRYING", kind: "other" }), false);
+  assert.equal(placeCapacity({ code: "LOC-BOOK-DRYING", kind: "other", capacity: null }), null);
+});
