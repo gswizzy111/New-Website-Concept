@@ -2,7 +2,7 @@ import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
 import { adminStageLabel } from "@/lib/restoration-stages";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, orderStartNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
-import { MULTI_CARD_PLACE_CODES } from "@/lib/intake/tracking/places";
+import { MULTI_CARD_PLACE_CODES, stepLeftSlotText } from "@/lib/intake/tracking/places";
 import { openCodePath, packCodePath } from "@/lib/intake/codes";
 import { pickerNothingToMove, pickerOutcome, type PickerRequest, type PickerResponse } from "@/lib/intake/step-picker";
 import { readScan, type ScannerRef } from "@/lib/intake/scanners";
@@ -561,22 +561,29 @@ function withCard(list: CardList | null, card: TrackCardSummary): CardList | nul
  * After a step save: at the step now (the card stays picked, its step shown;
  * "CD-2549-03 is at Humidor now" for MOVED_SHOW_MS, and the email line), or
  * the picker's line for a card left alone (moved on another screen, done
- * meanwhile, …); the page reads the card again either way.
+ * meanwhile, …); the page reads the card again either way. Taken out of a
+ * slot of another step (the server's `released`, owner Dec 1 2026): out, in
+ * hand, and the line says so until the next scan ("Took CD-2549-03 out of
+ * SLAB CRACK 01 (now Humidity Press). Scan the HUMIDITY PRESS slot to put
+ * it in.").
  */
 function afterStepSave(base: FlowState, save: Extract<Save, { kind: "step" }>, outcome: SaveOutcome, now: number): Step {
   const { card, target } = save;
   if (!outcome.ok) return { state: { ...base, message: { tone: "error", title: outcome.error, card } }, sound: "refused" };
   const res: PickerResponse = "stages" in outcome ? outcome.stages : {};
   const moved = Array.isArray(res.moved) && res.moved.includes(card.id);
-  if (!moved) return { state: { ...base, message: { tone: "warn", title: pickerOutcome(target, 1, res).text, card } }, sound: "refused" };
+  const left = (res.released ?? []).filter((r) => r.cardId === card.id);
+  if (!moved && !left.length) return { state: { ...base, message: { tone: "warn", title: pickerOutcome(target, 1, res).text, card } }, sound: "refused" };
   const label = adminStageLabel(target);
-  const atStep: TrackCardSummary = { ...card, stage: target, stageLabel: label };
+  const atStep: TrackCardSummary = { ...card, stage: target, stageLabel: label, ...(left.length ? { location: null, locatedAt: null } : {}) };
   const emailed = !!res.emailed && Array.isArray(res.newStep) && res.newStep.includes(card.id);
   const screen = base.screen.kind === "card" && base.screen.card.id === card.id
-    ? { ...base.screen, card: atStep, from: withCard(base.screen.from, atStep) }
+    // Out of its slot: a switched-off slot's note no longer applies
+    ? { ...base.screen, card: atStep, from: withCard(base.screen.from, atStep), ...(left.length ? { off: false } : {}) }
     : base.screen;
+  const title = left.length ? stepLeftSlotText(left) : stepSetTitle(card, label);
   return {
-    state: { ...base, screen, message: { tone: "ok", title: stepSetTitle(card, label), ...(emailed ? { sub: EMAILED_TEXT } : {}), card: atStep, until: now + MOVED_SHOW_MS } },
+    state: { ...base, screen, message: { tone: "ok", title, ...(emailed ? { sub: EMAILED_TEXT } : {}), card: atStep, ...(left.length ? {} : { until: now + MOVED_SHOW_MS }) } },
     sound: "moved",
   };
 }

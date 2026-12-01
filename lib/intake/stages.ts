@@ -12,7 +12,8 @@ import type { NextStep, StageEventRow } from "@/lib/intake/types";
 import { isDngCard } from "@/lib/intake/no-work";
 import { completeOrderIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { returnCardsToBags, unbinReopenedBags } from "@/lib/intake/tracking/bag-places";
-import type { TrackBagPlace } from "@/lib/intake/tracking/types";
+import { leaveOtherStations, readCardSpots, type CardSpot } from "@/lib/intake/tracking/step-slot";
+import type { LocationRef, StepRelease, TrackBagPlace } from "@/lib/intake/tracking/types";
 
 /**
  * Moving cards through the 8 steps and keeping bag completion in step, server
@@ -50,6 +51,10 @@ export type SetCardStageResult =
       email: boolean;
       /** The email went out. */
       emailed: boolean;
+      /** Taken out of a work-station slot of another step (out, in hand); left out when none. */
+      released?: StepRelease[];
+      /** Those slots, now empty; left out when none. */
+      freed?: LocationRef[];
     }
   | { ok: false; status: number; error: string };
 
@@ -65,7 +70,10 @@ export type SetCardStageResult =
  * email): un-do it or start the next round first. A refunded card isn't
  * worked on (owner, Nov 29 2026): 409 REFUNDED_NO_STEP_TEXT, nothing
  * written, so the customer gets no step email or text about it. The step is
- * the card's newest stage event of its round.
+ * the card's newest stage event of its round. A card in a work-station slot
+ * of another step comes out of it (owner, Dec 1 2026: lib/intake/tracking/
+ * step-slot.ts; `released`); also when it was at that step already (a retry
+ * finishes a move a failed write left half done).
  */
 export async function setCardStage(
   admin: SupabaseClient,
@@ -77,17 +85,20 @@ export async function setCardStage(
     { data: Record<string, unknown> | null; error: { message: string } | null },
     { data: Record<string, unknown> | null; error: { message: string } | null },
     StageEventRow[],
+    CardSpot[],
   ];
   try {
     read = await Promise.all([
       admin.from("cards").select("id, card_name, current_round, completed, status, tier").eq("id", cardId).eq("order_id", orderId).maybeSingle(),
       admin.from("orders").select("customer_email, customer_name, order_number").eq("id", orderId).maybeSingle(),
       loadStageEvents(admin, orderId),
+      // Where it is before the step changes (a slot of another step: it comes out, below)
+      readCardSpots(admin, [cardId]),
     ]);
   } catch (e) {
     return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${e instanceof Error ? e.message : e})` };
   }
-  const [{ data: card, error: cErr }, { data: order, error: oErr }, events] = read;
+  const [{ data: card, error: cErr }, { data: order, error: oErr }, events, spots] = read;
   const readErr = cErr ?? oErr;
   if (readErr) return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${readErr.message})` };
   if (!card || !order) return { ok: false, status: 404, error: "Card not found on this order" };
@@ -99,7 +110,18 @@ export async function setCardStage(
   if (card.completed) return { ok: false, status: 409, error: DONE_NO_STEP_TEXT };
 
   const round = (card.current_round as number | null) ?? 1;
-  if (currentStages(events, { [cardId]: round })[cardId] === stage) return { ok: true, changed: false, email: false, emailed: false };
+  const stageBefore = currentStages(events, { [cardId]: round })[cardId] ?? null;
+  // Out of a slot of another step (none: nothing written); the email rule and words are untouched
+  const leave = async () => {
+    const left = await leaveOtherStations(admin, { spots, cards: [{ id: cardId, stageBefore, stageAfter: stage }], by: input.by });
+    if (!left.ok) return left;
+    return { ...(left.released.length ? { released: left.released } : {}), ...(left.freed.length ? { freed: left.freed } : {}) };
+  };
+  if (stageBefore === stage) {
+    const left = await leave();
+    if ("ok" in left) return { ok: false, status: left.status, error: `Already at that step. ${left.error}` };
+    return { ok: true, changed: false, email: false, emailed: false, ...left };
+  }
   const email = stepEmailsCustomer(stage, furthestStageIndex(cardId, round, events));
 
   // The description keeps the old format for anything still reading it; the
@@ -113,7 +135,11 @@ export async function setCardStage(
     is_customer_visible: email,
   });
   if (error) return { ok: false, status: 500, error: error.message };
-  if (!email) return { ok: true, changed: true, email, emailed: false };
+  if (!email) {
+    const left = await leave();
+    if ("ok" in left) return { ok: false, status: left.status, error: `Step saved. ${left.error}` };
+    return { ok: true, changed: true, email, emailed: false, ...left };
+  }
 
   const friendly = friendlyStage(stage, round);
   const emailed = await sendOrderUpdateEmail(
@@ -122,7 +148,9 @@ export async function setCardStage(
     "Restoration Update",
     `<p><strong>${escapeHtml((card.card_name as string | null) ?? "Your card")}</strong> has moved to a new stage.</p>${stageBox(stage, friendly)}`,
   );
-  return { ok: true, changed: true, email, emailed };
+  const left = await leave();
+  if ("ok" in left) return { ok: false, status: left.status, error: `Step saved. ${left.error}` };
+  return { ok: true, changed: true, email, emailed, ...left };
 }
 
 export type AdvanceResult =
@@ -141,6 +169,10 @@ export type AdvanceResult =
       orderCompletion?: OrderAutoComplete;
       /** Cards were marked done: they went back in their bag (out of any holder); each bag and where it is. */
       bagPlaces?: TrackBagPlace[];
+      /** Cards put at a step taken out of a work-station slot of another step (out, in hand); left out when none. */
+      released?: StepRelease[];
+      /** Those slots, now empty; left out when none. */
+      freed?: LocationRef[];
     }
   | { ok: false; status: number; error: string };
 
@@ -161,7 +193,10 @@ export type AdvanceResult =
  * for "done", as before (the order's last card done completes the order,
  * with its completed email: orderCompletion). Cards marked done go back in their bag like the
  * tracking Done (out of any holder or desk; returnCardsToBags), and
- * `bagPlaces` says where each bag is.
+ * `bagPlaces` says where each bag is. Cards put at a step (and cards found
+ * at it already) that sit in a work-station slot of another step come out of
+ * it, out in hand (owner, Dec 1 2026: lib/intake/tracking/step-slot.ts;
+ * `released`, `freed`; `scannerId` goes on their card_moves rows).
  */
 export async function advanceCards(
   admin: SupabaseClient,
@@ -172,12 +207,15 @@ export async function advanceCards(
     fromStages?: Record<string, string | null>;
     toStage?: string | "complete";
     by: string | null;
+    /** The Scan page's scanner (checked by the route), stored on the card_moves rows of cards taken out of a slot. */
+    scannerId?: string | null;
   },
 ): Promise<AdvanceResult> {
   let read: [
     { data: Record<string, unknown> | null; error: { message: string } | null },
     Record<string, unknown>[],
     StageEventRow[],
+    CardSpot[],
   ];
   try {
     read = await Promise.all([
@@ -186,11 +224,13 @@ export async function advanceCards(
       fetchAll((from, to) => admin.from("cards").select("id, card_name, completed, current_round, status, tier, awaiting_arrival, bag_id")
         .eq("order_id", input.orderId).order("created_at").order("id").range(from, to)),
       loadStageEvents(admin, input.orderId),
+      // Where the cards are before their step changes (a slot of another step: they come out, below)
+      readCardSpots(admin, input.cardIds),
     ]);
   } catch (e) {
     return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${e instanceof Error ? e.message : e})` };
   }
-  const [{ data: order, error: oErr }, rows, evs] = read;
+  const [{ data: order, error: oErr }, rows, evs, spots] = read;
   if (oErr) return { ok: false, status: 500, error: `Couldn't read the order. Nothing was changed. (${oErr.message})` };
   if (!order) return { ok: false, status: 404, error: "Order not found" };
 
@@ -261,10 +301,17 @@ export async function advanceCards(
     emailed = await sendOrderUpdateEmail(order as { customer_email: string | null; customer_name: string | null; order_number: string }, subject, "Restoration Update", body);
   }
 
+  // Cards at their new step (or at it already: a retry) out of a slot of another step, out in hand
+  const current = new Map(advanceCardsIn.map((c) => [c.id, c.current]));
+  const atStep = [
+    ...plan.moves.map((m) => ({ id: m.cardId, stageBefore: current.get(m.cardId) ?? null, stageAfter: m.stage })),
+    ...plan.skipped.filter((k) => k.reason === "already_there" && k.current).map((k) => ({ id: k.cardId, stageBefore: k.current, stageAfter: k.current! })),
+  ];
+  const left = await leaveOtherStations(admin, { spots, cards: atStep, by: input.by, scannerId: input.scannerId });
+
   const bagIds = [...new Set(rows.filter((c) => completed.includes(c.id as string) && c.bag_id).map((c) => c.bag_id as string))];
   const { completed: bagsCompleted } = await refreshBagCompletion(admin, bagIds);
   // Done cards go back in their bag, out of any holder or desk (as the tracking Done)
-  const current = new Map(advanceCardsIn.map((c) => [c.id, c.current]));
   const home = completed.length
     ? await returnCardsToBags(admin, { cards: completed.map((id) => ({ id, stageBefore: current.get(id) ?? null })), by: input.by })
     : null;
@@ -272,6 +319,7 @@ export async function advanceCards(
   const orderCompletion = completed.length ? await completeOrderIfAllDone(admin, input.orderId, input.by) : undefined;
   // A card's move out of its holder not saved (or not logged): said, as the tracking routes do
   if (home && !home.ok) return { ok: false, status: home.status, error: `Marked done, but not put back in the bag: ${home.error}` };
+  if (!left.ok) return { ok: false, status: left.status, error: `Step saved. ${left.error}` };
 
   return {
     ok: true,
@@ -283,6 +331,8 @@ export async function advanceCards(
     bagsCompleted,
     ...(orderCompletion ? { orderCompletion } : {}),
     ...(home?.ok && home.bags.length ? { bagPlaces: home.bags } : {}),
+    ...(left.released.length ? { released: left.released } : {}),
+    ...(left.freed.length ? { freed: left.freed } : {}),
   };
 }
 
