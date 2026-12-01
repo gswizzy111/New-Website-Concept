@@ -59,10 +59,9 @@ export default async function ShipQueuePage({
   const admin = createAdminClient();
   // Check Shippo tracking after the page is sent (bounded, never blocks or throws): scanned packages leave the queue
   after(() => syncShippedQuietly(admin));
-  const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
   const kitColumns = "id, customer_name, customer_email, customer_phone, shipping_address, items, created_at, status, return_label_url, labels, tracking_number";
-  const [kitQuery, restorationQuery, shippedQuery, bagQueue, trackingCheckedAt] = await Promise.all([
+  const [kitQuery, restorationQuery, bagQueue, trackingCheckedAt] = await Promise.all([
     // Paid kits without a label, and kits being packed: 'processing' includes
     // those whose label was bought at checkout (the webhook sets it with the label)
     admin
@@ -77,14 +76,6 @@ export default async function ShipQueuePage({
       .eq("payment_status", "paid")
       .is("return_label_url", null)
       .order("created_at", { ascending: true }),
-    // shipped_at is stamped by a trigger when an order's status becomes 'shipped'
-    // (supabase/migrations/20261027_kits.sql); until that runs this list is empty
-    admin
-      .from("shop_orders")
-      .select(kitColumns)
-      .eq("status", "shipped")
-      .gte("shipped_at", twoDaysAgo)
-      .order("shipped_at", { ascending: true }),
     // Restoration bags finished (or with a label bought) and not shipped, each
     // with its packing page ("ship each bag when done"); their orders leave
     // the whole-order list
@@ -95,7 +86,6 @@ export default async function ShipQueuePage({
   const now = new Date();
   if (kitQuery.error) console.error("[ship queue] kit orders:", kitQuery.error.message);
   if (restorationQuery.error) console.error("[ship queue] restoration orders:", restorationQuery.error.message);
-  if (shippedQuery.error) console.error("[ship queue] recently shipped kits:", shippedQuery.error.message);
   if (bagQueue.error) console.error("[ship queue] restoration bags:", bagQueue.error);
 
   const readyToShip = kitQuery.data ?? [];
@@ -105,7 +95,6 @@ export default async function ShipQueuePage({
     ...restorationReady.map((order) => ({ kind: "order" as const, at: order.created_at as string, order })),
     ...bagQueue.bags.map((bag) => ({ kind: "bag" as const, at: bag.createdAt, bag })),
   ].sort((a, b) => a.at.localeCompare(b.at));
-  const recentlyShipped = shippedQuery.data ?? [];
   // What was refunded on each whole order listed, for its refund badge (lib/order-refund-totals.ts)
   const refundedByOrder = activeTab === "restoration"
     ? await loadRefundedCents(admin, restorationReady.map((o) => o.id as string))
@@ -205,10 +194,10 @@ export default async function ShipQueuePage({
                               <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">Subscription</span>
                             )}
                             {order.status === "processing" && (
-                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-700">Processing</span>
+                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">Label printed · needs to ship</span>
                             )}
                             {order.status === "paid" && (
-                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Paid</span>
+                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Paid · needs a label</span>
                             )}
                             {kitNotScanned && (
                               <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800" data-not-scanned>Not scanned yet</span>
@@ -249,54 +238,6 @@ export default async function ShipQueuePage({
               </div>
             )}
 
-            {/* Recently shipped kits — last 48h */}
-            {recentlyShipped.length > 0 && (
-              <div className="mt-10">
-                <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-3">Recently Shipped (last 48h)</p>
-                <div className="flex flex-col gap-3">
-                  {recentlyShipped.map((order) => {
-                    const addr = order.shipping_address as ShippingAddress | null;
-                    const items = (order.items as OrderItem[] | null) ?? [];
-                    return (
-                      <div key={order.id} className="bg-white rounded-xl border border-purple-200 p-5 opacity-80">
-                        <div className="flex flex-col sm:flex-row sm:items-start gap-4">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 mb-1 flex-wrap">
-                              <p className="font-heading font-black text-base text-foreground">{order.customer_name}</p>
-                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">Shipped</span>
-                            </div>
-                            <p className="text-sm text-muted-foreground">
-                              {items.length > 0 ? items.map((i) => `${i.product_name} ×${i.quantity}`).join(", ") : "—"}
-                            </p>
-                            {addr && (
-                              <p className="text-xs text-muted-foreground mt-1">
-                                {addr.street1}, {addr.city}, {addr.state} {addr.zip}
-                              </p>
-                            )}
-                            <div className="mt-2">
-                              <KitReturnLabelButton
-                                orderId={order.id}
-                                existingLabels={
-                                  Array.isArray((order as any).labels) && (order as any).labels.length > 0
-                                    ? (order as any).labels
-                                    : order.return_label_url
-                                      ? [{ labelUrl: order.return_label_url, trackingNumber: (order as any).tracking_number ?? null, createdAt: "" }]
-                                      : []
-                                }
-                                labelName="Shipping"
-                              />
-                            </div>
-                          </div>
-                          <div className="shrink-0">
-                            <ShipQueueStatusControl orderId={order.id} currentStatus={order.status} />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </>
         )}
 
