@@ -13,6 +13,7 @@ import { RefundBadge } from "@/components/admin-ui/refund-badge";
 import { loadRefundedCents } from "@/lib/order-refund-totals";
 import { CheckTrackingButton } from "./_components/check-tracking-button";
 import { isNotScannedYet, notScannedText, TRACKING_CHECKED_AT_KEY } from "./_lib/tracking-ui";
+import { isNotScannedYet as labelNotScannedYet, kitLabel } from "@/lib/intake/shipping/ship-scan-rules";
 
 export const dynamic = "force-dynamic";
 
@@ -190,6 +191,9 @@ export default async function ShipQueuePage({
                   const addr = order.shipping_address as ShippingAddress | null;
                   const items = (order.items as OrderItem[] | null) ?? [];
                   const isSubscription = items.some((i) => i.product_id === "subscription");
+                  // A bought label USPS hasn't scanned 2+ business days later (scanned kits leave the list: lib/intake/shipping/ship-scan.ts)
+                  const kitBoughtAt = order.status === "shipped" ? null : kitLabel(order)?.boughtAt ?? null;
+                  const kitNotScanned = labelNotScannedYet(kitBoughtAt, now);
 
                   return (
                     <div key={order.id} className="bg-white rounded-xl border border-border p-6">
@@ -206,7 +210,13 @@ export default async function ShipQueuePage({
                             {order.status === "paid" && (
                               <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Paid</span>
                             )}
+                            {kitNotScanned && (
+                              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800" data-not-scanned>Not scanned yet</span>
+                            )}
                           </div>
+                          {kitNotScanned && (
+                            <p className="text-xs font-semibold text-amber-800 mb-1">{notScannedText(kitBoughtAt)}</p>
+                          )}
                           <p className="text-sm font-medium text-foreground mb-2">
                             {items.length > 0 ? items.map((i) => `${i.product_name} ×${i.quantity}`).join(", ") : "—"}
                           </p>
