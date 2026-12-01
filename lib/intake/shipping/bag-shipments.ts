@@ -687,13 +687,38 @@ function joinWhy(o: ReturnType<typeof otherBags>[number], ownPackage: string | n
   return o.st.blocked;
 }
 
-/** The bags of a package whose label was set aside for another one with nothing bought since: buy them together again. */
-function replacedPackageMates(c: BagContext, bagId: string): string[] {
-  const pending = pendingReplacement(c.shipments, bagId);
-  if (!pending?.package_id) return [];
-  return c.shipments
-    .filter((s) => s.package_id === pending.package_id && s.status === "replaced" && s.bag_id !== bagId && !liveShipmentOf(c.shipments, s.bag_id))
-    .map((s) => s.bag_id);
+/**
+ * The other bags of the package this bag last went in, when nothing of it is
+ * live now: its label was set aside for another one ('replaced'), or its
+ * purchase was given up ('failed': released after it never finished, or
+ * Shippo refused it). Buying again buys ONE label for the same bags (each
+ * still without a label of its own). [] when the bag has a live label or its
+ * newest try wasn't a package's.
+ */
+function abandonedPackageMates(c: Pick<BagContext, "shipments">, bagId: string): string[] {
+  return abandonedPackage(c, bagId)?.mates ?? [];
+}
+
+/**
+ * abandonedPackageMates with the package's id. A mate whose row of that same
+ * package is still 'claimed' (another tap is releasing it right now) counts
+ * as a mate: buying this bag alone then would split the package.
+ */
+function abandonedPackage(c: Pick<BagContext, "shipments">, bagId: string): { packageId: string; mates: string[] } | null {
+  if (liveShipmentOf(c.shipments, bagId)) return null;
+  const newest = c.shipments
+    .filter((s) => s.bag_id === bagId && (s.status === "replaced" || s.status === "failed"))
+    .sort((a, b) => Date.parse(b.claimed_at) - Date.parse(a.claimed_at) || (a.id < b.id ? 1 : -1))[0];
+  const packageId = newest?.package_id;
+  if (!packageId) return null;
+  const mates = [...new Set(c.shipments
+    .filter((s) => s.package_id === packageId && s.bag_id !== bagId)
+    .filter((s) => {
+      const live = liveShipmentOf(c.shipments, s.bag_id);
+      return !live || live.package_id === packageId;
+    })
+    .map((s) => s.bag_id))];
+  return { packageId, mates };
 }
 
 /** The packing page's "ship together" part (ShipTogether). */
@@ -703,12 +728,12 @@ function togetherFor(c: BagContext, st: ReturnType<typeof baseBagState>, now: Da
     const why = joinWhy(o, ownPackage);
     return {
       bagId: o.bag.id, bagCode: o.bag.bag_code, tierName: tierDisplayName(o.bag.tier, c.ctx.tierNames),
-      cardCount: o.cardCount, doneCount: o.doneCount, canJoin: !st.live && c.packagesReady && o.st.next === "buy", why,
+      cardCount: o.cardCount, doneCount: o.doneCount, canJoin: !st.live && c.packagesReady && o.st.next === "buy", hasLabel: !!o.st.live, why,
     };
   });
   const waiting = st.next === "buy" ? togetherWait(c, others) : null;
   const joinable = new Set(list.filter((o) => o.canJoin).map((o) => o.bagId));
-  const mates = replacedPackageMates(c, c.bag.id).filter((id) => joinable.has(id));
+  const mates = abandonedPackageMates(c, c.bag.id).filter((id) => joinable.has(id));
   const suggested = st.next !== "buy" || !c.packagesReady ? []
     : mates.length ? mates
     : c.shipMode === "together" && !waiting ? [...joinable]
@@ -790,7 +815,7 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
   // One label for several bags, ticked at first: the bags of a package set aside for another label,
   // else a 'together' order whose every bag without a label can be bought now
   const buyable = rows.filter((r) => r.next === "buy").map((r) => r.bagId);
-  const setAside = buyable.map((id) => [id, ...replacedPackageMates({ ...base, bag: bags.find((b) => b.id === id)! }, id)].filter((x) => buyable.includes(x)))
+  const setAside = buyable.map((id) => [id, ...abandonedPackageMates(base, id)].filter((x) => buyable.includes(x)))
     .find((g) => g.length > 1);
   const suggestedTogether = !shipments.packagesReady ? []
     : setAside ? setAside
@@ -1168,6 +1193,12 @@ export async function buyBagLabel(
     replace?: { shipmentId: string; reason: ReplaceReason; note: string | null } | null;
     /** Other bags of the order to ship in the same package: ONE label for all ("Ship together with"). */
     together?: readonly string[] | null;
+    /**
+     * Staff chose to split: a 'together' order's label that leaves out a bag
+     * still to ship ("Ship this bag on its own"), or a bag bought alone after
+     * its package was set aside or given up. Without it such a buy is refused (409).
+     */
+    split?: boolean;
   },
   deps: Deps = {},
 ): Promise<ServiceAnswer<BuyBagLabelResponse>> {
@@ -1193,9 +1224,13 @@ export async function buyBagLabel(
   if (own && !isPackageLead(own)) {
     const lead = leadOf(c.shipments, own);
     if (lead && LIVE_SHIPMENT_STATUSES.includes(lead.status)) {
-      if (together.length) {
+      // The same package asked for again (another tap, or from another of its bags): answered as a repeat
+      const inPackage = new Set(packageRowsOf(c.shipments, own).map((r) => r.bag_id));
+      const same = together.length + 1 === inPackage.size && together.every((x) => inPackage.has(x));
+      if (together.length && !same) {
         return refuse(409, `Bag ${c.bag.bag_code} already goes in one package with ${packageCodes(c, c.shipments, own)?.filter((x) => x !== c!.bag.bag_code).join(", ") ?? "another bag"}. Nothing was bought.`);
       }
+      together = [];
       try {
         c = await loadBagContext(admin, lead.bag_id);
       } catch (e) {
@@ -1256,8 +1291,10 @@ export async function buyBagLabel(
     if (!reopened.ok) return refuse(500, `The order couldn't be set back to Completed for the new label (${reopened.error}). Nothing was bought.`);
     c = { ...c, order: await refreshOrder(admin, c.order) };
   }
-  const ctx = c;
+  let ctx = c;
   const { bag, order } = ctx;
+  /** The bag's own purchase (not a package's) never finished and was released to buy again: it was already split. */
+  let releasedSolo = false;
 
   // Already bought (or being bought): never a second label
   const live = liveShipmentOf(ctx.shipments, bag.id);
@@ -1302,6 +1339,22 @@ export async function buyBagLabel(
         `Never finished; released by ${input.by ?? "staff"} to buy again${lookup.kind === "none" ? " (Shippo had no label for it)" : ""}.`);
       if (!released.ok) return refuse(500, `Couldn't release the unfinished purchase (${released.error}). Nothing was bought.`);
     }
+    releasedSolo = !live.package_id;
+    // The released claims as they are now (failed): the package is bought again below for the same bags
+    const releasedIds = new Set(claims.map((r) => r.id));
+    const fresh = await readShipments(admin, [order.id]).catch(() => null);
+    ctx = { ...ctx, shipments: fresh?.rows ?? ctx.shipments.map((s) => (releasedIds.has(s.id) ? { ...s, status: "failed" as const } : s)) };
+  }
+
+  // A package released (a purchase that never finished, or one Shippo
+  // refused) or set aside for another label, with nothing of it live now:
+  // ONE label for the same bags again, unless staff split it. Two taps then
+  // claim the same bags and collide on the one-live-per-bag index.
+  const implicit = new Set<string>();
+  const abandoned = !together.length && !input.split && ctx.packagesReady ? abandonedPackage(ctx, bag.id) : null;
+  if (abandoned) {
+    for (const id of abandoned.mates) implicit.add(id);
+    together = [...implicit];
   }
 
   // The other bags going in this package ("Ship together with"): each a bag
@@ -1312,6 +1365,15 @@ export async function buyBagLabel(
     const m = ctx.bags.find((b) => b.id === id);
     if (!m) return refuse(400, "A bag ticked to ship together isn't a bag of this order. Reload the page. Nothing was bought.");
     if (m.id === bag.id) continue;
+    if (implicit.has(m.id)) {
+      const ml = liveShipmentOf(ctx.shipments, m.id);
+      // Another tap is still releasing the earlier package: never buy this bag alone meanwhile
+      if (ml && abandoned && ml.package_id === abandoned.packageId) {
+        return refuse(409, `Bag ${m.bag_code} of this package is still being sorted out by another tap. Wait a few seconds, then reload. Nothing was bought.`, { inProgress: true });
+      }
+      // (a bag of the earlier package that no longer goes back, or got its own label since, just stays out)
+      if (!returning.has(m.id) || ml) continue;
+    }
     if (!returning.has(m.id)) {
       return refuse(409, `Bag ${m.bag_code} doesn't go back in a package of its own (its cards ride in another bag's, or every card in it was refunded). Untick it. Nothing was bought.`);
     }
@@ -1339,18 +1401,39 @@ export async function buyBagLabel(
   }
   if (!returnAddress(order)?.street1) return refuse(400, noAddress(order));
 
+  // The customer asked for everything in one package: a label that leaves out
+  // another bag still to ship splits it, so it takes staff's explicit split.
+  // (Not for another label of a bag that already went on its own, or a retry
+  // of its own purchase that never finished.)
+  const replaces = pendingReplacement(ctx.shipments, bag.id);
+  if (ctx.shipMode === "together" && ctx.packagesReady && !input.split && !replaces && !releasedSolo) {
+    const inPackage = new Set(pkgBags.map((b) => b.id));
+    const cc = ctx;
+    const leftOut = cc.bags
+      .filter((b) => returning.has(b.id) && !inPackage.has(b.id) && !liveShipmentOf(cc.shipments, b.id))
+      .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.bag_code.localeCompare(b.bag_code));
+    if (leftOut.length) {
+      const ready = leftOut.filter((b) => !shipCheckBlock(bagCheck({ ...cc, bag: b }), { refundedOrder: cc.refundedOrder }));
+      const codes = (bs: readonly TrackBagRow[]) => cardList(bs.map((b) => b.bag_code), 6);
+      const these = pkgBags.length === 1 ? "this bag" : "these bags";
+      const error = ready.length
+        ? `The customer asked for everything in one package. Bag ${codes(ready)} ${ready.length === 1 ? "is" : "are"} ready to go in it too: tick ${ready.length === 1 ? "it" : "them"} to buy one label for every bag, or choose "Ship this bag on its own" to split it. Nothing was bought.`
+        : `The customer asked for everything in one package, and bag ${codes(leftOut)} ${leftOut.length === 1 ? "isn't" : "aren't"} ready yet. To ship ${these} on ${pkgBags.length === 1 ? "its" : "their"} own now, choose "Ship this bag now". Nothing was bought.`;
+      return refuse(409, error, { splitNeeded: true, leftOut: leftOut.map((b) => b.bag_code) });
+    }
+  }
+
   // Claim first: the unique index lets one live row per bag exist. A
   // package's rows go in ONE insert, so a bag that already has a live label
   // (or another tap's claim) fails it whole and nothing is bought
-  const replaces = pendingReplacement(ctx.shipments, bag.id);
   const packageId = mates.length ? crypto.randomUUID() : null;
   const claimedAt = now().toISOString();
+  // (a package's rows all name the same columns: a bulk insert sends NULL, not the default, for a column a row leaves out)
   const claimRows = pkgBags.map((b, i) => {
     const prior = pendingReplacement(ctx.shipments, b.id);
     return {
-      ...(packageId ? { package_id: packageId, ...(i === 0 ? { id: packageId } : {}) } : {}),
+      ...(packageId ? { id: i === 0 ? packageId : crypto.randomUUID(), package_id: packageId, replaces_id: prior?.id ?? null } : prior ? { replaces_id: prior.id } : {}),
       bag_id: b.id, order_id: order.id, status: "claimed", created_by: input.by, claimed_at: claimedAt,
-      ...(prior ? { replaces_id: prior.id } : {}),
     };
   });
   const { data: claimedRows, error: claimErr } = await admin.from("bag_shipments")
@@ -1819,14 +1902,25 @@ export async function syncBagDeliveries(
  * Bag shipments whose label has no tracking number yet (sync-return-tracking
  * fills them from Shippo by label URL). [] before the migration.
  */
-export async function shipmentsMissingTracking(admin: SupabaseClient): Promise<Pick<BagShipmentRow, "id" | "order_id" | "label_url" | "status">[]> {
+export async function shipmentsMissingTracking(admin: SupabaseClient): Promise<Pick<BagShipmentRow, "id" | "order_id" | "label_url" | "status" | "package_id">[]> {
+  type Row = Pick<BagShipmentRow, "id" | "order_id" | "label_url" | "status" | "package_id">;
+  // (package_id: a package's rows share one label, so the caller logs it once, on the lead; absent before 20261201_ship_together.sql)
+  const read = (columns: string) => fetchAll<Row>((from, to) =>
+    admin.from("bag_shipments").select(columns)
+      .in("status", ["purchased", "shipped"]).not("bag_id", "is", null).is("tracking_number", null).not("label_url", "is", null)
+      .order("id").range(from, to) as unknown as PromiseLike<{ data: Row[] | null; error: { message: string } | null }>);
   try {
-    return await fetchAll<Pick<BagShipmentRow, "id" | "order_id" | "label_url" | "status">>((from, to) =>
-      admin.from("bag_shipments").select("id, order_id, label_url, status")
-        .in("status", ["purchased", "shipped"]).not("bag_id", "is", null).is("tracking_number", null).not("label_url", "is", null)
-        .order("id").range(from, to));
+    return await read("id, order_id, label_url, status, package_id");
   } catch (e) {
     const message = errText(e);
+    if (isMissingPackageColumn({ message })) {
+      try {
+        return await read("id, order_id, label_url, status");
+      } catch (e2) {
+        console.error("[sync-return-tracking] bag shipments not read:", errText(e2));
+        return [];
+      }
+    }
     if (!isMissingShipmentsTable({ message })) console.error("[sync-return-tracking] bag shipments not read:", message);
     return [];
   }

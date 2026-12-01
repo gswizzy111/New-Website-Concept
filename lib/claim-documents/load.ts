@@ -4,7 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { stripe } from "@/lib/stripe";
 import { orderPayments } from "@/lib/order-payments";
 import {
-  photoPlan, type ClaimAgreement, type ClaimBagShipment, type ClaimBusiness, type ClaimCard, type ClaimData, type ClaimEvent,
+  collapsePackages, photoPlan, type ClaimAgreement, type ClaimBagShipment, type ClaimBusiness, type ClaimCard, type ClaimData, type ClaimEvent,
   type ClaimInboundLabel, type ClaimOrder, type ClaimPhoto, type ClaimRefund, type ClaimService, type ClaimSignature,
   type StripePaymentRecord, type StripeRead,
 } from "./model";
@@ -46,6 +46,26 @@ export function claimBusiness(): ClaimBusiness {
 }
 
 /** A read that may fail (a table not migrated yet): its rows, or [] with the error logged. */
+type BagShipmentClaimRow = ClaimBagShipment & { bag_id?: string | null; id?: string | null; package_id?: string | null };
+const BAG_SHIPMENT_COLUMNS = "bag_id, status, carrier, service, tracking_number, tracking_url, label_url, cost_cents, insurance_cents, order_label, purchased_at, shipped_at, delivered_at, replaced_at, replaced_reason, replaced_note, created_at";
+
+/**
+ * The order's return labels, with the package each went in (bags shipped
+ * together share bag_shipments.package_id); before
+ * 20261201_ship_together.sql, without it (each label its own package).
+ */
+async function readBagShipments(admin: SupabaseClient, orderId: string): Promise<BagShipmentClaimRow[]> {
+  const read = (columns: string) => admin.from("bag_shipments").select(columns).eq("order_id", orderId);
+  try {
+    const first = await read(`id, package_id, ${BAG_SHIPMENT_COLUMNS}`);
+    if (!first.error || !/package_id/.test(first.error.message ?? "")) return rows<BagShipmentClaimRow>("bag shipments", Promise.resolve(first));
+  } catch (e) {
+    console.error("[claim documents] bag shipments not read:", errText(e));
+    return [];
+  }
+  return rows<BagShipmentClaimRow>("bag shipments", read(BAG_SHIPMENT_COLUMNS));
+}
+
 async function rows<T>(label: string, q: PromiseLike<{ data: unknown; error: { message: string } | null }>): Promise<T[]> {
   try {
     const { data, error } = await q;
@@ -226,7 +246,7 @@ export async function loadClaimData(admin: SupabaseClient, orderId: string, deps
     admin.from("refunds").select("amount_cents, refunded_at, status, stripe_refund_id, card_id, kind, reason").eq("order_id", orderId).order("refunded_at", { ascending: true }),
     rows<ClaimSignature & { terms_version_id?: string | null }>("signatures", admin.from("signatures").select("type, typed_full_name, signed_at, card_snapshot, order_item_id, document_title, terms_version_id").eq("order_id", orderId).order("signed_at", { ascending: true })),
     rows<ClaimAgreement>("agreements", admin.from("order_agreements").select("kind, version, signer_name, signed_at, card_name, declared_value_cents").eq("order_id", orderId).order("signed_at", { ascending: true })),
-    rows<ClaimBagShipment & { bag_id?: string | null }>("bag shipments", admin.from("bag_shipments").select("bag_id, status, carrier, service, tracking_number, tracking_url, label_url, cost_cents, insurance_cents, order_label, purchased_at, shipped_at, delivered_at, replaced_at, replaced_reason, replaced_note, created_at").eq("order_id", orderId)),
+    readBagShipments(admin, orderId),
     rows<ClaimInboundLabel>("inbound labels", admin.from("inbound_labels").select("status, carrier, service, tracking_number, tracking_url, label_url, cost_cents, insurance_cents, signature, tracking_status, purchased_at, delivered_at, created_at, note").eq("order_id", orderId).order("created_at", { ascending: true })),
     rows<{ dropoff_number: number | string | null }>("show drop-off", admin.from("show_dropoffs").select("dropoff_number").eq("order_id", orderId).limit(1)),
   ]);
@@ -258,7 +278,8 @@ export async function loadClaimData(admin: SupabaseClient, orderId: string, deps
     refunds: refundsRes.error ? null : ((refundsRes.data ?? []) as ClaimRefund[]),
     signatures: sigRows.map(({ terms_version_id, ...s }) => ({ ...s, terms_version: terms_version_id ? versionOf.get(terms_version_id) ?? null : null })),
     agreements,
-    bagShipments: bagRows.map(({ bag_id, ...b }) => ({ ...b, bag_code: bag_id ? bagCode.get(bag_id) ?? null : null })),
+    // (bags shipped together are one package: collapsePackages)
+    bagShipments: collapsePackages(bagRows.map(({ bag_id, ...b }) => ({ ...b, bag_code: bag_id ? bagCode.get(bag_id) ?? null : null }))),
     inboundLabels,
     stripe: stripeResult,
     showDropoff: dropoffs[0] ?? null,

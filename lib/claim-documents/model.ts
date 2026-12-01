@@ -119,7 +119,10 @@ export type ClaimAgreement = {
   card_name?: string | null; declared_value_cents?: number | null;
 };
 export type ClaimBagShipment = {
-  bag_code?: string | null; status?: string | null; carrier?: string | null; service?: string | null;
+  bag_code?: string | null;
+  /** Bags shipped together in this one package (one label), the lead's first; absent for a bag alone. */
+  bag_codes?: string[] | null;
+  status?: string | null; carrier?: string | null; service?: string | null;
   tracking_number?: string | null; tracking_url?: string | null; label_url?: string | null;
   cost_cents?: number | null; insurance_cents?: number | null; order_label?: boolean | null;
   purchased_at?: string | null; shipped_at?: string | null; delivered_at?: string | null;
@@ -131,6 +134,34 @@ export type ClaimInboundLabel = {
   signature?: boolean | null; tracking_status?: string | null; purchased_at?: string | null; delivered_at?: string | null;
   created_at?: string | null; note?: string | null;
 };
+
+/**
+ * Bags shipped together (bag_shipments.package_id, one label for several
+ * bags) are ONE package on the claim: the row that bought the label (the
+ * lead: id = package_id) with its carrier, service, cost and insurance, and
+ * every Bag ID in it (`bag_codes`). A bag shipped alone is as it is. Pure.
+ */
+export function collapsePackages<R extends ClaimBagShipment & { id?: string | null; package_id?: string | null }>(rows: readonly R[]): ClaimBagShipment[] {
+  const plain = (r: R): ClaimBagShipment => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "id" && k !== "package_id")) as ClaimBagShipment;
+  const groups = new Map<string, R[]>();
+  for (const r of rows) if (r.package_id) groups.set(r.package_id, [...(groups.get(r.package_id) ?? []), r]);
+  const out: ClaimBagShipment[] = [];
+  const done = new Set<string>();
+  for (const r of rows) {
+    const pkg = r.package_id;
+    if (!pkg) {
+      out.push(plain(r));
+      continue;
+    }
+    if (done.has(pkg)) continue;
+    done.add(pkg);
+    const group = groups.get(pkg) ?? [r];
+    const lead = group.find((g) => g.id === pkg) ?? group[0];
+    const codes = [lead, ...group.filter((g) => g !== lead)].map((g) => g.bag_code).filter((c): c is string => !!c);
+    out.push({ ...plain(lead), ...(codes.length > 1 ? { bag_codes: codes } : {}) });
+  }
+  return out;
+}
 
 /** One Stripe payment, read-only (load.ts). */
 export type StripePaymentRecord = {
@@ -768,7 +799,7 @@ export function buildClaimDoc(d: ClaimData): ClaimDoc {
       ship.push({
         type: "fields",
         rows: [
-          ["Package", `${i + 1}${b.bag_code ? `: bag ${b.bag_code}` : b.order_label ? ": the whole order" : ""}${b.status ? ` (${b.status})` : ""}`],
+          ["Package", `${i + 1}${(b.bag_codes?.length ?? 0) > 1 ? `: bags ${b.bag_codes!.join(" + ")} (one package)` : b.bag_code ? `: bag ${b.bag_code}` : b.order_label ? ": the whole order" : ""}${b.status ? ` (${b.status})` : ""}`],
           ["Carrier and service", [str(b.carrier), str(b.service)].filter(Boolean).join(" ") || NOT_ON_RECORD],
           ["Tracking number", or(b.tracking_number)],
           ...(str(b.tracking_url) ? [["Tracking link", str(b.tracking_url)] as [string, string]] : []),

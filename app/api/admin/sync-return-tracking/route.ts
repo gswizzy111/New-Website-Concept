@@ -3,6 +3,7 @@ import { shippo } from "@/lib/shippo";
 import { isAdmin } from "@/lib/admin-auth";
 import { fetchAll } from "@/lib/fetch-all";
 import { latestShippedBags, shipmentsMissingTracking } from "@/lib/intake/shipping/bag-shipments";
+import { isPackageLead } from "@/lib/intake/shipping/types";
 
 type LabelOrder = { id: string; order_number: string; return_label_url: string | null };
 
@@ -83,6 +84,11 @@ export async function POST() {
         .update({ tracking_number: tracking }).eq("id", s.id).is("tracking_number", null).select("id");
       if (error || !filled?.length) continue;
       filledBags.set(s.id, tracking);
+      // Bags shipped together share one label: the customer's timeline gets one line, from the row that bought it
+      if (!isPackageLead(s)) {
+        results.push({ order_number: orderNumber, tracking, status: "updated" });
+        continue;
+      }
       await admin.from("order_events").insert({
         order_id: s.order_id,
         event_type: "tracking_synced",

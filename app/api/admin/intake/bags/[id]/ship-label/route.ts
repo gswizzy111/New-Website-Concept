@@ -26,6 +26,10 @@ import { parseReplace, parseTogether } from "@/lib/intake/shipping/types";
  *   and have no label of its own, else 409 and nothing is bought. Every bag
  *   in the package then has that shipment. 409 `packagesReady: false` before
  *   supabase/migrations/20261201_ship_together.sql.
+ *   `split: true`: staff chose to split. A 'together' order's label that
+ *   leaves out a bag still to ship is refused without it (409 `splitNeeded`);
+ *   a package released or set aside with nothing live is bought again for
+ *   the same bags unless it is sent.
  */
 
 export const dynamic = "force-dynamic";
@@ -76,6 +80,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const answer = await buyBagLabel(createAdminClient(), {
     bagId: id,
     together: together.bagIds,
+    split: body.split === true,
     by: who.by,
     rateObjectId: (body.rateObjectId as string | null | undefined) ?? null,
     insuranceDeclaredValueCents: body.insuranceDeclaredValueCents,

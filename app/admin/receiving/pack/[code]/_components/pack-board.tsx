@@ -9,8 +9,8 @@ import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
 import {
-  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
-  packState, rateText, readError, refundedCheckSummary, serviceName, shipModeLine, shipOutcome, splitCheck, splitQuestion, STALE_RETRY_QUESTION,
+  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, leftOutOf, markShippedQuestion, money, oneTapText, packageRows,
+  packagesHeadline, packState, partialQuestion, rateText, readError, refundedCheckSummary, serviceName, shipModeLine, shipOutcome, splitCheck, splitQuestion, STALE_RETRY_QUESTION,
   togetherBuyText, togetherMoneyLine, trackingHref, whenText,
   type CheckTone, type PackExtras, type PackFix, type PackState, type PackageTone,
 } from "@/lib/intake/packing-view";
@@ -29,6 +29,14 @@ import { DNG_BADGE_CLASSES, DNG_NOTE } from "@/lib/intake/no-work";
  */
 
 type Busy = null | "buy" | "rates" | "ship" | "reload";
+type BuyBody = {
+  rateObjectId?: string;
+  retryStaleClaim?: boolean;
+  replace?: { shipmentId: string; reason: string; note?: string };
+  together?: string[];
+  /** Staff chose to split a 'together' order (the API refuses without it). */
+  split?: boolean;
+};
 type Notice = { tone: "ok" | "error"; text: string; labelUrl?: string | null };
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
@@ -64,6 +72,8 @@ function Person({ packing, extras }: { packing: PackingResponse; extras: PackExt
   const live = packing.refundedOrder ? packing.check.cards.length : split.live.length || split.dng.length;
   const multi = packing.packages.length > 1;
   const at = packing.packages.findIndex((p) => p.bagId === packing.bag.id);
+  // A 'together' order no bag of which has a label yet: one package is the plan, so no "Package 1 of 2"
+  const onePlanned = packing.together?.mode === "together" && packing.together.ready && packing.packages.every((p) => p.status === "none");
   return (
     <section aria-labelledby="pack-customer" className={`${panel} lg:col-span-2`}>
       <p className={eyebrow}>Pack and ship</p>
@@ -93,7 +103,7 @@ function Person({ packing, extras }: { packing: PackingResponse; extras: PackExt
           </dd>
         </div>
       </dl>
-      {multi && !packing.together?.packageBags && (
+      {multi && !packing.together?.packageBags && !onePlanned && (
         <p className="mt-3 rounded-xl bg-secondary/60 px-3 py-2 text-sm font-semibold text-foreground">
           {at >= 0 ? `Package ${at + 1} of ${packing.packages.length} of this order` : `This order ships in ${packing.packages.length} packages`}
         </p>
@@ -436,7 +446,9 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
   const [rates, setRates] = useState<ShipRate[] | null>(null);
   const [ratesError, setRatesError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another" | "split">(null);
+  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another" | "split" | "partial">(null);
+  // A label that splits a 'together' order, waiting for "Yes" (what to post then)
+  const [pendingBuy, setPendingBuy] = useState<BuyBody | null>(null);
   const [printed, setPrinted] = useState(false);
   // The other bags ticked to go in this package (the API's suggestion first: a 'together' order's bags)
   const [ticked, setTicked] = useState<string[]>(() => initial.together?.suggested ?? []);
@@ -448,6 +460,9 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
   // Only the bags that can still join (a reload may have changed that)
   const joining = ticked.filter((id) => together?.others.some((o) => o.bagId === id && o.canJoin));
   const withTicks = joining.length ? { together: joining } : {};
+  // A 'together' order's bags still to ship that this label would leave out: it asks first, then sends split
+  const leftOut = leftOutOf(together, joining);
+  const codeOf = (id: string) => together?.others.find((o) => o.bagId === id)?.bagCode ?? "a bag";
   const packageCodes = together?.packageBags?.map((b) => b.bagCode) ?? null;
   // A label bought but not kept: saving it buys nothing, so no second-label warning
   const stale = state.kind === "wait" && !unsavedLabel && (state.stale || staleSeen);
@@ -484,10 +499,27 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
     }
   }
 
-  function buy(body: { rateObjectId?: string; retryStaleClaim?: boolean; replace?: { shipmentId: string; reason: string; note?: string }; together?: string[] }) {
+  /**
+   * Buy, or first ask when the label leaves out bags of a 'together' order
+   * (then it posts split: true). A suggested bag left unticked (an earlier
+   * package bought again) posts split: true too, so the API buys only what
+   * is ticked.
+   */
+  function requestBuy(body: BuyBody) {
+    if (leftOut.length) {
+      setPendingBuy(body);
+      setConfirm("partial");
+      return;
+    }
+    const dropped = (together?.suggested ?? []).some((id) => !joining.includes(id));
+    return buy(dropped ? { ...body, split: true } : body);
+  }
+
+  function buy(body: BuyBody) {
     return run("buy", async () => {
       setNotice(null);
       setConfirm(null);
+      setPendingBuy(null);
       const res = await fetch(`${apiBase(bagId)}/ship-label`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -574,7 +606,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
             question={splitQuestion(packing.bag.code)}
             yes="Yes, ship this bag now"
             busy={busy === "buy"}
-            onYes={() => buy({})}
+            onYes={() => buy({ split: true })}
             onNo={() => setConfirm(null)}
           />
         ) : (
@@ -600,11 +632,25 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
             The last try{whenText(packing.lastFailure.at) ? ` (${whenText(packing.lastFailure.at)})` : ""} didn&apos;t buy a label: {packing.lastFailure.error}
           </p>
         )}
-        {!rates ? (
+        {confirm === "partial" && pendingBuy ? (
+          <Confirm
+            question={partialQuestion([packing.bag.code, ...joining.map(codeOf)], leftOut.map((o) => o.bagCode))}
+            yes={joining.length ? `Yes, buy one label for ${joining.length + 1} bags` : "Yes, ship this bag on its own"}
+            busy={busy === "buy"}
+            onYes={() => buy({ ...pendingBuy, split: true })}
+            onNo={() => { setConfirm(null); setPendingBuy(null); }}
+          />
+        ) : !rates ? (
           <div className="mt-4">
-            <button type="button" onClick={() => buy({ ...withTicks })} disabled={busy !== null} aria-busy={busy === "buy" || undefined} className={bigPrimary}>
+            <button
+              type="button"
+              onClick={() => requestBuy({ ...withTicks })}
+              disabled={busy !== null}
+              aria-busy={busy === "buy" || undefined}
+              className={leftOut.length && !joining.length ? bigOutline : bigPrimary}
+            >
               {busy === "buy" ? <Spinner /> : <PackageCheck className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />}
-              {busy === "buy" ? "Buying the label…" : togetherBuyText(joining.length)}
+              {busy === "buy" ? "Buying the label…" : leftOut.length && !joining.length ? "Ship this bag on its own" : togetherBuyText(joining.length)}
             </button>
             <p className="mt-2 text-sm text-muted-foreground">{oneTapText(extras.paidService)}</p>
             <button type="button" onClick={chooseRate} disabled={busy !== null} aria-busy={busy === "rates" || undefined} className={`${smallButton} mt-3`}>
@@ -632,7 +678,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
             </fieldset>
             <button
               type="button"
-              onClick={() => chosenRate && buy({ rateObjectId: chosenRate.objectId, ...withTicks })}
+              onClick={() => chosenRate && requestBuy({ rateObjectId: chosenRate.objectId, ...withTicks })}
               disabled={busy !== null || !chosenRate}
               aria-busy={busy === "buy" || undefined}
               className={`${bigPrimary} mt-4`}

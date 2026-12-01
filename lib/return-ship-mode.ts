@@ -4,24 +4,36 @@ import { isMissingColumnError, returnShipMode, type ReturnShipMode } from "@/lib
 type Admin = ReturnType<typeof createAdminClient>;
 
 /**
- * Whether orders.return_ship_mode exists (supabase/migrations/
- * 20261201_ship_together.sql). Until it does, the restoration checkout doesn't
- * offer "Everything together" (components/order-builder/builder.tsx) and
- * treats a request for it as 'separate' (app/api/checkout/route.ts), so an
- * order is never charged for one package while recorded as one per tier.
- * Any other read error counts as not ready too (the customer pays per tier,
- * as before). Server only.
+ * Whether orders.return_ship_mode can record a choice (supabase/migrations/
+ * 20261201_ship_together.sql): 'ready'; 'missing' only when the database
+ * says the column isn't there (before the migration); 'error' for any other
+ * failure (a timeout, PostgREST down), which says nothing about the column.
+ * Server only.
  */
-export async function shipTogetherReady(admin: Admin): Promise<boolean> {
+export type ShipTogetherColumn = "ready" | "missing" | "error";
+
+export async function shipTogetherColumn(admin: Admin): Promise<ShipTogetherColumn> {
   try {
     const { error } = await admin.from("orders").select("return_ship_mode").limit(1);
-    if (!error) return true;
-    if (!isMissingColumnError(error, "return_ship_mode")) console.error("Ship-together check failed:", error.message);
-    return false;
+    if (!error) return "ready";
+    if (isMissingColumnError(error, "return_ship_mode")) return "missing";
+    console.error("Ship-together check failed:", error.message);
+    return "error";
   } catch (err) {
     console.error("Ship-together check failed:", err);
-    return false;
+    return "error";
   }
+}
+
+/**
+ * Whether the order builder offers "Everything together"
+ * (components/order-builder/builder.tsx): only when the column is ready. A
+ * failed check just leaves the choice out of the page (the customer pays per
+ * tier, as before). The checkout itself uses shipTogetherColumn, which tells
+ * a missing column from a failed read. Server only.
+ */
+export async function shipTogetherReady(admin: Admin): Promise<boolean> {
+  return (await shipTogetherColumn(admin)) === "ready";
 }
 
 /**

@@ -31,7 +31,7 @@ import {
   chosenReturnShipMode, isMissingColumnError, returnBagsLabel, returnGroups, returnShipmentsCharged, returnShippingName, shippingCharge,
   type ReturnShipMode,
 } from "@/lib/return-shipping";
-import { shipTogetherReady } from "@/lib/return-ship-mode";
+import { shipTogetherColumn } from "@/lib/return-ship-mode";
 
 const AddressSchema = z.object({
   street1: z.string().min(1),
@@ -173,17 +173,31 @@ async function createRestorationCheckout(request: Request) {
   // (lib/return-shipping.ts). One tier: one package, priced as always. Cards
   // on 2+ tiers can instead come back together, in one package charged once
   // (the owner, Dec 1 2026), once orders.return_ship_mode exists to record it
-  // (supabase/migrations/20261201_ship_together.sql); before that, 'separate'.
+  // (supabase/migrations/20261201_ship_together.sql).
   const returnTierGroups = returnGroups(cardTiers);
   let returnShipMode: ReturnShipMode = chosenReturnShipMode(data.return_ship_mode, cardTiers);
-  if (returnShipMode === "together" && !(await shipTogetherReady(admin))) returnShipMode = "separate";
+  /** 'together' was asked for and can't be recorded yet (the column is missing): priced per tier, as before */
+  let togetherUnavailable = false;
+  if (returnShipMode === "together") {
+    const column = await shipTogetherColumn(admin);
+    if (column === "error") {
+      // The check itself failed: never charge per tier for a customer who
+      // chose one package. Nothing is saved or charged; they try again.
+      return Response.json({ error: "Couldn't confirm your return-shipping choice. Please try again.", code: "RETURN_SHIP_MODE_UNAVAILABLE" }, { status: 503 });
+    }
+    if (column === "missing") {
+      returnShipMode = "separate";
+      togetherUnavailable = true;
+    }
+  }
   const together = returnShipMode === "together";
   /**
    * Cards on 2+ tiers and the builder asked how they come back (it only does
    * once the column exists): the signed text says what was chosen. Without
-   * the question the text is exactly as before.
+   * the question, or when 'together' couldn't be recorded yet, the text is
+   * exactly as before: it never claims a choice the customer didn't make.
    */
-  const shipModeChosen = returnTierGroups.length > 1 && (data.return_ship_mode !== undefined || together);
+  const shipModeChosen = returnTierGroups.length > 1 && data.return_ship_mode !== undefined && !togetherUnavailable;
   const returnShipments = returnShipmentsCharged(cardTiers, returnShipMode);
 
   // The admin's tier settings: open or closed, slots, and the prices charged

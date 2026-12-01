@@ -161,6 +161,8 @@ const SHOP_ZIP = "07450";
 const CUSTOMER_ZIP = "10001";
 /** Simulate the database before supabase/migrations/20261201_ship_together.sql */
 let shipModeMissing = false;
+/** Simulate the checkout's column check failing for another reason: PostgREST answering 503, or the request itself failing */
+let shipModeCheckFails: "http" | "throw" | null = null;
 const realFetch = globalThis.fetch;
 
 before(async () => {
@@ -182,6 +184,10 @@ before(async () => {
       const body = typeof init?.body === "string" ? init.body : "";
       const named = body.includes("return_ship_mode") || decodeURIComponent(url).includes("return_ship_mode");
       if (named) shipModeRequests.push(`${init?.method ?? "GET"} ${decodeURIComponent(url)}`);
+      if (shipModeCheckFails && named && (init?.method ?? "GET") === "GET") {
+        if (shipModeCheckFails === "throw") throw new TypeError("fetch failed");
+        return new Response(JSON.stringify({ code: "PGRST000", message: "Could not connect to the database: connection timed out", details: null, hint: null }), { status: 503, headers: { "content-type": "application/json" } });
+      }
       if (shipModeMissing && body.includes("return_ship_mode")) {
         return new Response(JSON.stringify({ code: "PGRST204", message: "Could not find the 'return_ship_mode' column of 'orders' in the schema cache", details: null, hint: null }), { status: 400, headers: { "content-type": "application/json" } });
       }
@@ -237,6 +243,7 @@ beforeEach(() => {
   emails = [];
   shipModeRequests = [];
   shipModeMissing = false;
+  shipModeCheckFails = null;
 });
 
 const signing = { terms: { version: TERMS_VERSION, signer_name: "Test Customer", agreed: true as const }, esign_consent: true };
@@ -364,19 +371,59 @@ test("checkout, one tier: 'together' is ignored, everything exactly as before", 
   assert.deepEqual(shipModeRequests, []);
 });
 
-test("checkout before the migration: 'together' falls back to 'separate' (priced per tier), the column is never sent", async () => {
+test("checkout before the migration: 'together' falls back to 'separate' (priced per tier), the column is never sent, the signed text claims no choice", async () => {
   shipModeMissing = true;
-  const { res, json, session, order, signedText } = await place({ ...mixed, return_ship_mode: "together" });
+  const { res, json, session, order, signedText, snapshot } = await place({ ...mixed, return_ship_mode: "together" });
   assert.equal(res.status, 200, JSON.stringify(json));
   assert.equal(order.shipping_cents, 3885);
   assert.equal(order.return_shipments_charged, 2);
   assert.equal("return_ship_mode" in order, false);
   assert.equal(stripeTotal(session), order.total_cents);
   assert.equal(session?.metadata.return_ship_mode, undefined);
-  assert.ok(signedText.includes("Return shipping: each tier separately"));
+  // What is charged (a package per tier) is in the order lines; no "Return shipping: ..." choice line at all
+  assert.ok(signedText.includes("- Return shipping × 2 (Gold bag, Silver bag), USPS Priority Mail, $12.95 each: $25.90"), signedText);
+  assert.ok(!signedText.includes("Return shipping: "), signedText);
+  assert.equal("return_ship_mode" in snapshot, false);
   // Only the check read the column; the order insert never named it
   assert.ok(shipModeRequests.length >= 1);
   assert.ok(shipModeRequests.every((r) => r.startsWith("GET ")), shipModeRequests.join("\n"));
+});
+
+for (const failure of ["http", "throw"] as const) {
+  test(`checkout, 'together' and the column check fails (${failure === "http" ? "PostgREST answers 503" : "the request fails"}): 503, nothing saved, nothing charged`, async () => {
+    let holds = 0;
+    mock.store.rpcHandlers.hold_gift_card = () => {
+      holds += 1;
+      return [{ hold_id: "hold_1", card_id: "gc_1", held_cents: 5000, wanted_cents: 5000, available_cents: 100000 }];
+    };
+    shipModeCheckFails = failure;
+    const { res, json } = await place({ ...mixed, return_ship_mode: "together", gift_card_code: "GIFT-TEST" });
+    assert.equal(res.status, 503);
+    assert.equal(json.error, "Couldn't confirm your return-shipping choice. Please try again.");
+    assert.equal(json.code, "RETURN_SHIP_MODE_UNAVAILABLE");
+    assert.equal(sessions.length, 0, "no Stripe session");
+    assert.equal(holds, 0, "no gift card hold");
+    assert.deepEqual(mock.store.table("orders"), []);
+    assert.deepEqual(mock.store.table("cards"), []);
+    assert.deepEqual(mock.store.table("signatures"), []);
+    assert.deepEqual(mock.store.table("order_events"), []);
+
+    // The same customer trying again once the database answers: one package, as chosen
+    shipModeCheckFails = null;
+    const again = await place({ ...mixed, return_ship_mode: "together" });
+    assert.equal(again.res.status, 200, JSON.stringify(again.json));
+    assert.equal(again.order.shipping_cents, 2590);
+    assert.equal(again.order.return_ship_mode, "together");
+  });
+}
+
+test("checkout, a failing column check never touches orders that didn't ask for 'together'", async () => {
+  shipModeCheckFails = "http";
+  for (const over of [{ ...mixed }, { ...mixed, return_ship_mode: "separate" }, { restoration_tier: "premium", cards: [restorationCard("premium")], return_ship_mode: "together" }]) {
+    const { res, json } = await place(over);
+    assert.equal(res.status, 200, JSON.stringify(json));
+  }
+  assert.deepEqual(shipModeRequests, []);
 });
 
 test("checkout, together: a gift card's cap and the tip follow the one package", async () => {

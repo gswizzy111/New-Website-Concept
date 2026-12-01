@@ -1,6 +1,6 @@
 import {
   bagCodesText, CLAIM_STALE_MS, orderStatusBlock, paidPackagesText, shipModeText, TOGETHER_MONEY_NOTE,
-  type BagShipment, type BagShipmentStatus, type PackageSummary, type PackingResponse, type ReturnShipMode, type ShipRate,
+  type BagShipment, type BagShipmentStatus, type PackageSummary, type PackingResponse, type ReturnShipMode, type ShipRate, type ShipTogether,
 } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard, ShipCheckResponse } from "@/lib/intake/tracking/types";
 import { packCodePath } from "@/lib/intake/codes";
@@ -427,6 +427,26 @@ export function togetherQuestion(codes: readonly string[], paid: number | null):
 /** The question before shipping a bag on its own when the customer asked for one package. */
 export function splitQuestion(code: string): string {
   return `The customer asked for everything in one package. Ship bag ${code} on its own now? Its label is bought now; the other bags get theirs later. ${TOGETHER_MONEY_NOTE}`;
+}
+
+/**
+ * The question before a label that leaves out bags of a 'together' order
+ * (`codes`: the bags in this package, `leftOut`: the ones still to ship).
+ * One bag alone reads as splitQuestion.
+ */
+export function partialQuestion(codes: readonly string[], leftOut: readonly string[]): string {
+  if (codes.length <= 1) return splitQuestion(codes[0] ?? "this bag");
+  return `The customer asked for everything in one package. Ship bags ${bagCodesText(codes)} without ${bagCodesText(leftOut)}? ${leftOut.length === 1 ? "It gets its" : "They get their"} own label later. ${TOGETHER_MONEY_NOTE}`;
+}
+
+/**
+ * A 'together' order's bags still to ship that a label for `inPackage` (this
+ * bag and the ticked ones) would leave out: buying it splits the customer's
+ * one package, so it asks first and sends `split: true`. [] otherwise.
+ */
+export function leftOutOf(together: Pick<ShipTogether, "mode" | "ready" | "others"> | null | undefined, ticked: readonly string[]): ShipTogether["others"] {
+  if (!together?.ready || together.mode !== "together") return [];
+  return together.others.filter((o) => !o.hasLabel && !ticked.includes(o.bagId));
 }
 
 /** "In one package with CD-2549-S" (the other Bag IDs of a bag's package), or null for a bag alone. */

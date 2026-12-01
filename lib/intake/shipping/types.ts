@@ -408,6 +408,8 @@ export type TogetherBag = {
   doneCount: number;
   /** It can go in this package now (done, in its bag, no label of its own). */
   canJoin: boolean;
+  /** It has a label of its own (being bought, bought, shipped or delivered), or is in this package already. */
+  hasLabel: boolean;
   /** Why not (plain words: "2 of 3 done", "Has its own label"), else null. */
   why: string | null;
 };
