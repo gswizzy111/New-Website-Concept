@@ -11,7 +11,7 @@ import type { LocationRef } from "@/lib/intake/tracking/types";
 import { bagSent } from "@/lib/intake/packing-view";
 import {
   BIN_BUTTON, IN_BIN_TEXT, PACK_LINK_TEXT, alreadyText, bagStepTitle, bagSteps, chooseDesk, chunkedMoveOutcome, doneAllIds, doneAllLabel,
-  doneAllQuestion, doneOutcome, moveAllLabel, moveAllState, moveChunks, openBagsLine, shippedTitleParts, stepLabelNote, stepWaitsForBin,
+  doneAllQuestion, doneOutcome, moveAllLabel, moveAllState, moveChunks, openBagsLine, shippedTitleParts, startNotes, stepLabelNote, stepWaitsForBin,
   type BagStep, type DonePart, type MoveLine, type MovePart, type OpenBagState, type OpenDesk, type OpenGroup,
 } from "../_lib/view";
 import { storeDesk, useStoredDesk } from "./desk-choice";
@@ -190,11 +190,13 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, recei
         parts.push({ ok: false, error: res.error, count: ids.length - sent });
         break;
       }
-      parts.push({ ok: true, results: res.data.results, bags: res.data.bags });
+      parts.push({ ok: true, results: res.data.results, bags: res.data.bags, orderStarts: res.data.orderStarts });
       sent += chunk.length;
     }
     const out = chunkedMoveOutcome(parts);
     const next = openBagsLine(parts);
+    // The order now In Progress (its first card out of the bag): "CD-2549 is now In Progress."
+    const started = startNotes(parts);
     if (out.movedIds.length) {
       const ref = deskRef(target);
       setPlaced((p) => {
@@ -204,12 +206,12 @@ export function OpenBoard({ person, personMore, groups, bags, orderStatus, recei
       });
     }
     if (all) {
-      setFeedback({ ...out, next, notes: [], moved: true });
+      setFeedback({ ...out, next, notes: started, moved: true });
     } else if (out.failed.length) {
-      setCardNotes((n) => ({ ...n, [ids[0]]: { tone: "error", text: out.failed.map((f) => f.message).join(" "), notes: [] } }));
-    } else if (next) {
-      // The first card out of its bag: where the bag goes now
-      setCardNotes((n) => ({ ...n, [ids[0]]: { tone: "ok", text: `On your desk. ${next}`, notes: [] } }));
+      setCardNotes((n) => ({ ...n, [ids[0]]: { tone: "error", text: out.failed.map((f) => f.message).join(" "), notes: started } }));
+    } else if (next || started.length) {
+      // The first card out of its bag: where the bag goes now, and the order now In Progress
+      setCardNotes((n) => ({ ...n, [ids[0]]: { tone: "ok", text: next ? `On your desk. ${next}` : "On your desk.", notes: started } }));
       focusCard(ids[0], "note");
     } else {
       // The button is gone with the move: keep keyboard focus on the card, which now says "On your desk"

@@ -1,5 +1,5 @@
 import { openCodePath } from "@/lib/intake/codes";
-import { isReadyToShipPlace, orderCompletionNotes, ownerName, type ToneLine } from "@/lib/intake/tracking/bag-home";
+import { isReadyToShipPlace, orderCompletionNotes, orderStartNotes, ownerName, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import type { TrackActionResponse } from "@/lib/intake/tracking/types";
 
 /**
@@ -7,8 +7,9 @@ import type { TrackActionResponse } from "@/lib/intake/tracking/types";
  * sentence for the whole request (after Done it ends with where each card's
  * bag is: "Done. Put it back in REYES's bag: Open bags box, under R."), each
  * card's own message when there is more than one card (or one was refused),
- * and what else happened (a step email; the order completed, green, or why
- * not, amber; a finished bag's page, where it goes in the Ready to ship bin).
+ * and what else happened (a step email; the order now In Progress; the order
+ * completed, green, or why not, amber; a finished bag's page, where it goes
+ * in the Ready to ship bin).
  * Pure (safe in client components and tests).
  */
 
@@ -19,7 +20,7 @@ export type Outcome = {
   title: string;
   lines: OutcomeLine[];
   notes: string[];
-  /** The order auto-complete lines ("Order completed. Pat Collector emailed."). */
+  /** The order lines: "CD-2549 is now In Progress." (a move), "Order completed. Pat Collector emailed." (Done). */
   orderNotes?: ToneLine[];
   /** Finished bags not in the Ready to ship bin yet: their scan landing ("Open REYES's bag"), where the bin button is. */
   bagLinks?: { key: string; href: string; label: string }[];
@@ -44,7 +45,8 @@ export function outcomeOf(res: TrackActionResponse): Outcome {
     if (bags === 1) notes.push("1 bag is now all done.");
     else if (bags > 1) notes.push(`${bags} bags are now all done.`);
   }
-  const orderNotes = orderCompletionNotes(res.orderCompletions);
+  // The order now In Progress (a card put in a holder or on a desk), then the order completed, or why not
+  const orderNotes = [...orderStartNotes(res.orderStarts), ...orderCompletionNotes(res.orderCompletions)];
   const bagLinks = (res.bags ?? []).filter((b) => b.finished && b.returned > 0 && !isReadyToShipPlace(b.location)).map((b) => {
     const owner = ownerName(b.customer);
     return { key: b.id, href: openCodePath(b.code), label: owner ? `Open ${owner}'s bag` : `Open bag ${b.code}` };

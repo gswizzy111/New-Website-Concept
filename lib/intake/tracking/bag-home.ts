@@ -1,5 +1,6 @@
 import { customerLastName, filingLetter } from "@/lib/intake/filing-letter";
 import type { OrderAutoComplete } from "@/lib/intake/order-autocomplete";
+import type { OrderStart } from "@/lib/intake/order-start";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { OPEN_BAGS_CODE, SHIP_LOCATION_CODE } from "@/lib/intake/tracking/places";
 import type { LocationRef, TrackBagPlace } from "@/lib/intake/tracking/types";
@@ -355,6 +356,20 @@ export function orderCompletionNotes(list: readonly (Pick<OrderAutoComplete, "co
   for (const r of list ?? []) {
     const text = r?.message?.trim();
     if (text && !out.some((l) => l.text === text)) out.push({ tone: r!.completed ? "ok" : "warn", text });
+  }
+  return out;
+}
+
+/**
+ * The order In Progress lines after a move (lib/intake/order-start.ts
+ * `message`): green "CD-2549 is now In Progress." when the request started
+ * the order, amber when the status change failed (the move is saved).
+ */
+export function orderStartNotes(list: readonly (Pick<OrderStart, "started" | "message"> | null | undefined)[] | null | undefined): ToneLine[] {
+  const out: ToneLine[] = [];
+  for (const r of list ?? []) {
+    const text = r?.message?.trim();
+    if (text && !out.some((l) => l.text === text)) out.push({ tone: r!.started ? "ok" : "warn", text });
   }
   return out;
 }
