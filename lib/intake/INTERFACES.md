@@ -747,6 +747,27 @@ scan on the spot along with the photo"):
     the holder picker on this page, stacks with tick boxes, "Put a card in
     CLAMP 07", the old place view's action bar and the session list on
     screen ("Recent scans (N)" stays, collapsed).
+- **Pre-grades** (owner, Dec 1 2026: "when I pull up the scan page and scan
+  on an order I need to be able to see if it needs a pregrade";
+  `tracking/pregrade.ts`, pure; drawn by `components/intake/pregrade-bits.tsx`;
+  tests `tests/intake/scan-pregrade.test.ts`, e2e `scan-pregrade`). Each card
+  the page lists or picks (and each card on the scan landing) has
+  "PREGRADE" (strong amber: `cards.pregrade_selected`, not submitted, not
+  refunded) or "Pregrade done" / "Pregrade done · 9" (`pregrade_submitted_at`,
+  `pregrade_result`), else nothing. A bag's or order's list (and the
+  landing's top, and the picked card's bag line when it was picked at once)
+  says "2 cards need a pregrade" (" · 1 done"; "Pregrade done on 2 cards"),
+  and when the order paid for more than its marked cards (an older order:
+  only the `order_services` 'pregrade' / 'pre_grade_assessment' quantity)
+  "This order paid for 3 pre-grades: check which cards." with "1 of 3 done.
+  Marked on 2 cards so far." and a link to the order page (where they are
+  marked); a picked card with none of its own in such an order says the
+  same line. Counted as the order page counts them (lib/pregrade.ts
+  `pregradeCount`). Data: `TrackCardSummary.pregrade` and `orderPregrade`
+  (optional), read only by the Scan page's reads and the landing
+  (`loadOrdersContext(admin, ids, { pregrade: true })`:
+  `TRACK_CARD_PREGRADE_COLUMNS` plus the order's pre-grade service lines).
+  Read only: nothing here flags or submits a pre-grade.
 - **Notes with the photos.** The picked card shows its notes next to its
   photos without a tap, each in a labelled box as the scan landing's:
   "Notes on this card" (`cards.notes`, the customer's note on it, grey),

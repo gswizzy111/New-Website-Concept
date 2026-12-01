@@ -2,6 +2,7 @@
 
 import { CircleAlert, CircleCheck, ImageOff, LoaderCircle, PackageCheck } from "lucide-react";
 import { PhotoGrid } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
+import { PregradeBadge } from "@/components/intake/pregrade-bits";
 import type { ToneLine } from "@/lib/intake/tracking/bag-home";
 import { canFinish, canMove, doneButOut, onDesk, refundedButOut, stateText, whereText, type OpenCard } from "../_lib/view";
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
@@ -103,6 +104,11 @@ export function OpenCardPanel({ card, deskId, pending, busy, note, eager, onMove
         <div className="min-w-0 flex-1">
           <h3 id={headingId} className={`font-heading text-2xl font-black leading-tight break-words ${greyed ? "text-muted-foreground" : "text-foreground"}`}>{card.name}</h3>
           <p className="mt-0.5 text-sm text-muted-foreground break-words">{card.details}</p>
+          {card.pregrade && (
+            <p className="mt-1.5">
+              <PregradeBadge pregrade={card.pregrade} />
+            </p>
+          )}
         </div>
         {(greyed || out) && (
           <span data-dng-badge={card.state === "dng" ? "" : undefined} className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${card.state === "done" ? "bg-green-100 text-green-800" : card.state === "refunded" ? "bg-gray-900 text-white" : card.state === "dng" ? `border text-sm font-black ${DNG_BADGE_CLASSES}` : "bg-amber-100 text-amber-900"}`}>

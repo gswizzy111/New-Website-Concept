@@ -6,10 +6,12 @@ import {
   MapPin, PackageCheck, ScanLine, StickyNote, TriangleAlert, X,
 } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
+import { PregradeBadge, PregradeSummary } from "@/components/intake/pregrade-bits";
 import { ReceiveAndPrint } from "@/components/intake/receive-and-print";
 import { DONE_TARGET, pickerChips } from "@/lib/intake/step-picker";
 import { DNG_BADGE_CLASSES } from "@/lib/intake/no-work";
 import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
+import { cardsPregradeView, pregradeBannerTitle, unmarkedPregrades } from "@/lib/intake/tracking/pregrade";
 import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/types";
 import { CardPhotos, cardPhotoLabel } from "./card-photos";
 import { placeSubtitle } from "./format";
@@ -329,6 +331,8 @@ export function PickedCard({
           )}
         </div>
       )}
+      {/* The bag's or order's pre-grades, as its list says them (the list wasn't shown: the one card was picked at once) */}
+      {direct && bagSource && from && <PregradeSummary view={cardsPregradeView(from.cards)} className="px-1" />}
       <article className="rounded-2xl border border-border bg-white p-3 sm:p-4">
         {/* Phone: a float, so the notes sit beside the photos and a note past them takes the width (flow-root
             holds the float); computer: a grid, the photos on the left, the name over the notes on the right */}
@@ -346,8 +350,14 @@ export function PickedCard({
             {details && <p className="mt-0.5 text-base text-muted-foreground break-words">{details}</p>}
             <p className="mt-1.5 flex flex-wrap items-center gap-2">
               <span className="rounded-lg bg-secondary px-2 py-0.5 font-mono text-lg font-black text-foreground">{card.code ?? "No Card ID"}</span>
-              <Badges card={card} />
+              <Badges card={card} big />
             </p>
+            {/* No pre-grade marked on this card, but its order paid for some not marked on any card (an older order) */}
+            {!card.pregrade && card.orderPregrade && unmarkedPregrades(card.orderPregrade) > 0 && !(direct && bagSource && from) && (
+              <p data-pregrade-order className="mt-2 rounded-lg border-2 border-amber-500 bg-amber-50 px-3 py-1.5 text-sm font-bold text-amber-950 break-words">
+                {pregradeBannerTitle(card.orderPregrade.owed)}
+              </p>
+            )}
           </div>
         </div>
         <ul className="mt-3 flex flex-col gap-1 border-t border-border pt-3 text-base text-foreground">
@@ -477,9 +487,12 @@ function StepChips({ card, disabled, onStep }: { card: TrackCardSummary; disable
   );
 }
 
-function Badges({ card }: { card: TrackCardSummary }) {
+/** `big`: the picked card (its PREGRADE badge larger). */
+function Badges({ card, big = false }: { card: TrackCardSummary; big?: boolean }) {
   return (
     <>
+      {/* Pre-grade first: "PREGRADE" (still to do, strong amber) or "Pregrade done · 9" */}
+      <PregradeBadge pregrade={card.pregrade} size={big ? "lg" : "md"} />
       {card.done && (
         <span className="inline-flex items-center gap-0.5 rounded-full bg-green-100 px-2 py-0.5 text-xs font-bold text-green-800">
           <Check className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -580,6 +593,8 @@ export function CardListView({ list, now, onPick, onReceived }: {
             {bagDue && <span className={bagDue.late ? "text-red-700" : undefined}> · {bagDue.text}</span>}
           </p>
         )}
+        {/* "2 cards need a pregrade", and an older order's "This order paid for 3 pre-grades: check which cards." */}
+        {bagList && <PregradeSummary view={cardsPregradeView(list.cards)} className="mt-2" />}
         {list.awaiting && (
           <div data-receive-order className="mt-3 flex flex-col gap-1">
             {/* Kept while the list is read again after the tap: its panel says what happened and has the Print button */}

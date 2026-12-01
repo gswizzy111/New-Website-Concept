@@ -2,9 +2,10 @@ import { catalogThumb, isCatalogImageUrl } from "@/lib/card-catalog";
 import { effectiveTier, isDngTier, orderPhotosPath, tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { cardStageState, isBagComplete } from "@/lib/intake/stage-plan";
 import { isBackInBag } from "@/lib/intake/tracking/bag-home";
+import { cardPregrade } from "@/lib/intake/tracking/pregrade";
 import type { StageEventRow } from "@/lib/intake/types";
 import type {
-  LocationRef, ShipCheckCard, ShipCheckResponse, ShipCheckStatus, TrackBagSummary, TrackCardPhoto, TrackCardSummary,
+  LocationRef, ShipCheckCard, ShipCheckResponse, ShipCheckStatus, TrackBagSummary, TrackCardPhoto, TrackCardSummary, TrackOrderPregrade,
 } from "@/lib/intake/tracking/types";
 import { productImage } from "@/lib/thumbnail";
 
@@ -57,6 +58,10 @@ export type TrackCardRow = {
   variation?: string | null;
   notes?: string | null;
   known_defects?: string | null;
+  /** Read only with TRACK_CARD_PREGRADE_COLUMNS (the Scan page and the scan landing: lib/intake/tracking/pregrade.ts). */
+  pregrade_selected?: boolean | null;
+  pregrade_result?: string | null;
+  pregrade_submitted_at?: string | null;
 };
 export type TrackOrderRow = {
   id: string;
@@ -120,6 +125,13 @@ export type SummaryContext = {
   events: ReadonlyMap<string, readonly StageEventRow[]>;
   locations: ReadonlyMap<string, LocationRef>;
   tierNames?: Readonly<Record<string, string>>;
+  /**
+   * Each order's pre-grades (lib/intake/tracking/pregrade.ts orderPregrade;
+   * null: none), read with the pre-grade columns (loadOrdersContext
+   * `pregrade`): card summaries then carry `pregrade` and `orderPregrade`.
+   * Absent: not read, and summaries have no pre-grade fields.
+   */
+  pregrades?: ReadonlyMap<string, TrackOrderPregrade | null>;
 };
 
 /** At most this many photos per card in a summary (a search answers up to 30 cards). */
@@ -216,6 +228,7 @@ export function cardSummary(card: TrackCardRow, ctx: SummaryContext): TrackCardS
     photosUrl: orderPhotosPath(card.order_id, card.bag_id),
     cardUrl: `/admin/receiving/card/${encodeURIComponent(card.id)}`,
     ...cardNotes(card, order),
+    ...(ctx.pregrades ? { pregrade: cardPregrade(card), orderPregrade: ctx.pregrades.get(card.order_id) ?? null } : {}),
   };
 }
 

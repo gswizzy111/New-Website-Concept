@@ -5,6 +5,7 @@ import { codeKind, normalizeCode } from "@/lib/intake/codes";
 import { resolveCode } from "@/lib/intake/data";
 import { loadBagShipStates } from "@/lib/intake/shipping/bag-states";
 import { loadOrdersContext } from "@/lib/intake/tracking/context";
+import { cardPregrade } from "@/lib/intake/tracking/pregrade";
 import { DESK_CODE, deskCardView, deskPlaces, ensureDesk, pickDesk, type DeskCardRow, type DeskOrderRow, type DeskPlace } from "@/lib/intake/tracking/desk";
 import { bagSummary, byBag, bySeq } from "@/lib/intake/tracking/summaries";
 import type { OpenDesk, OpenInput } from "./view";
@@ -43,7 +44,8 @@ export async function loadOpen(admin: SupabaseClient, raw: string): Promise<Open
     if (!orderId) return { ok: false, status: 404 };
 
     const [ctx, extras, notes, shipments] = await Promise.all([
-      loadOrdersContext(admin, [orderId]),
+      // With the pre-grades (each card's, and the order's paid for): the page shows which cards need one
+      loadOrdersContext(admin, [orderId], { pregrade: true }),
       fetchAll<ExtraRow>((from, to) => admin.from("cards").select(EXTRA_CARD_COLUMNS).eq("order_id", orderId).order("id").range(from, to)),
       admin.from("orders").select("id, customer_notes, payment_status").eq("id", orderId).maybeSingle(),
       // Each bag's live label (never throws: none before the bag_shipments migration)
@@ -77,6 +79,10 @@ export async function loadOpen(admin: SupabaseClient, raw: string): Promise<Open
         },
         bags,
         cards,
+        pregrade: {
+          cards: Object.fromEntries(ctx.cards.map((row) => [row.id, cardPregrade(row)])),
+          order: ctx.pregrades?.get(orderId) ?? null,
+        },
       },
     };
   } catch (e) {

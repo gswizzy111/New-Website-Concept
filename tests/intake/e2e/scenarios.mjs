@@ -10191,6 +10191,73 @@ const SCAN_PLAIN_SCENARIOS = {
     }
     await runAt("1440", page, null);
   },
+
+  // Pre-grades on the Scan page (owner, Dec 1 2026: "when I pull up the scan page and scan on an order I need
+  // to be able to see if it needs a pregrade"; lib/intake/tracking/pregrade.ts): CD-2549-01 paid for one (not
+  // done), CD-2549-02's is done ("9"), and the order's service line says 3 (one not marked on any card)
+  async "scan-pregrade"({ ctx, s, browser, appUrl, mockUrl }) {
+    let t = null;
+    await s.step("setup: CD-2549-01 needs a pre-grade, CD-2549-02's is done (9), the order paid for 3", async () => {
+      t = await plainSetup(ctx, mockUrl);
+      await mockUpdate(mockUrl, "cards", { pregrade_selected: true }, "card_code", "CD-2549-01");
+      await mockUpdate(mockUrl, "cards", { pregrade_selected: true, pregrade_result: "9", pregrade_submitted_at: "2026-11-30T18:00:00.000Z", pregrade_submitted_by: "gavin" }, "card_code", "CD-2549-02");
+      const order = t.orders.find((o) => o.order_number === BO_ORDER);
+      const { error } = await mockDb(mockUrl).from("order_services").insert({
+        id: "00000000-0000-4000-8000-00000000ab01", order_id: order.id, service_id: "pregrade", service_name: "Pre-Grade", quantity: 3, price_cents: 1500,
+      });
+      assert(!error, `order_services: ${error?.message}`);
+    }, { critical: true, shot: false });
+    const { p, scan, shot, noErrors, ctx: pc } = await plainPhone(browser, appUrl, "scan-pregrade");
+    const noSideScroll = async (where) => {
+      const w = await p.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+      assert(w[0] <= w[1], `${where}: the page scrolls sideways (${w[0]} px wide at ${w[1]})`);
+    };
+    const badge = (code) => p.locator(`[data-card-row="${code}"] [data-pregrade]`).first();
+    try {
+      await s.step("390: the bag's list says \"1 card needs a pregrade · 1 done\" and the order's banner; PREGRADE on 01, \"Pregrade done · 9\" on 02", async () => {
+        await goto(p, ROUTES.scan);
+        await UI.scanReady(p).waitFor({ timeout: 60_000 });
+        await scan("CD-2549-G");
+        await plainShows(p, BO_GOLD);
+        await plainSays(p, /1 card needs a pregrade · 1 done/, "the list's pre-grade line");
+        await plainSays(p, /This order paid for 3 pre-grades: check which cards\. 1 of 3 done\. Marked on 2 cards so far\./, "the order's banner");
+        eq(flat(await badge("CD-2549-01").innerText()), "PREGRADE", "CD-2549-01's badge");
+        eq(flat(await badge("CD-2549-02").innerText()), "Pregrade done · 9", "CD-2549-02's badge");
+        eq(await p.locator(`[data-card-row="CD-2549-03"] [data-pregrade]`).count(), 0, "CD-2549-03 (none): no badge");
+        await noSideScroll("the bag's list");
+        await shot("01-bag", false);
+      }, { critical: true, shot: false });
+      await s.step("390: the order's list says it too", async () => {
+        await scan(BO_ORDER);
+        await plainSays(p, /1 card needs a pregrade · 1 done/, "the order's pre-grade line");
+        await plainSays(p, /This order paid for 3 pre-grades: check which cards\./, "the order's banner");
+        await noSideScroll("the order's list");
+        await shot("02-order", false);
+      }, { shot: false });
+      await s.step("390: the picked card CD-2549-01 shows PREGRADE", async () => {
+        await scan("CD-2549-G");
+        await plainShows(p, BO_GOLD);
+        await p.locator(`[data-pick-card="${cardIdOf(t, "CD-2549-01")}"]`).click();
+        const picked = p.locator(`[data-picked-card="${cardIdOf(t, "CD-2549-01")}"] [data-pregrade="needed"]`).first();
+        await picked.waitFor({ timeout: 15_000 });
+        eq(flat(await picked.innerText()), "PREGRADE", "the picked card's badge");
+        await noSideScroll("the picked card");
+        await shot("03-picked", false);
+      }, { shot: false });
+      await s.step("390: the scan landing (the bag's QR) says it too", async () => {
+        await goto(p, ROUTES.open("CD-2549-G"));
+        await plainSays(p, /1 card needs a pregrade · 1 done/, "the landing's pre-grade line", 60_000);
+        await plainSays(p, /This order paid for 3 pre-grades: check which cards\./, "the landing's banner");
+        eq(flat(await p.locator(`[data-open-card="${cardIdOf(t, "CD-2549-01")}"] [data-pregrade]`).first().innerText()), "PREGRADE", "CD-2549-01 on the landing");
+        eq(flat(await p.locator(`[data-open-card="${cardIdOf(t, "CD-2549-02")}"] [data-pregrade]`).first().innerText()), "Pregrade done · 9", "CD-2549-02 on the landing");
+        await noSideScroll("the scan landing");
+        await shot("04-landing", false);
+      }, { shot: false });
+      await s.step("no browser errors", async () => noErrors(), { shot: false });
+    } finally {
+      await pc.close();
+    }
+  },
 };
 Object.assign(SCENARIOS, SCAN_PLAIN_SCENARIOS);
 

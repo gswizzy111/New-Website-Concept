@@ -4,6 +4,7 @@ import { ExternalLink, Images, Package } from "lucide-react";
 import { requireAdmin, staffName } from "@/lib/admin-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { AdminLink } from "@/components/admin-ui/admin-link";
+import { PregradeSummary } from "@/components/intake/pregrade-bits";
 import { nyToday } from "@/lib/intake/business-days";
 import { removedBagNote } from "@/lib/intake/codes";
 import { movedAwayBagCodes } from "@/lib/intake/retier";
@@ -89,6 +90,8 @@ function PersonTop({ header }: { header: OpenHeader }) {
           <span className="break-words">Bag: {bag.place}</span>
         </p>
       )}
+      {/* "2 cards need a pregrade", and an older order's "This order paid for 3 pre-grades: check which cards." */}
+      <PregradeSummary view={header.pregrade} className="mt-3" />
     </section>
   );
 }

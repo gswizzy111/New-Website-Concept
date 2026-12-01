@@ -9,7 +9,8 @@ import {
 import type { DeskCard } from "@/lib/intake/tracking/desk";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { bagSent, labelStateText, shippedText, type BagShipState } from "@/lib/intake/packing-view";
-import type { LocationRef, TrackActionResponse } from "@/lib/intake/tracking/types";
+import { pregradeListView, type PregradeListView } from "@/lib/intake/tracking/pregrade";
+import type { LocationRef, TrackActionResponse, TrackCardPregrade, TrackOrderPregrade } from "@/lib/intake/tracking/types";
 import { formatCurrency } from "@/lib/utils";
 import { deskPhotoGroups } from "@/app/admin/receiving/desk/_lib/view";
 import type { PhotoGroup } from "@/app/admin/receiving/[orderId]/photos/photo-grid";
@@ -68,6 +69,8 @@ export type OpenCard = {
   /** The slot or place it is in now (null: in its bag, or nowhere). */
   location: LocationRef | null;
   photos: PhotoGroup[];
+  /** Its pre-grade: "PREGRADE" (needed) or "Pregrade done · 9"; null: none (lib/intake/tracking/pregrade.ts). */
+  pregrade: TrackCardPregrade | null;
 };
 
 export type OpenDue = { text: string; overdue: boolean };
@@ -128,6 +131,8 @@ export type OpenHeader = {
   bag: OpenBagLine | null;
   /** An order code: each of its bags. */
   bags: OpenBagLine[];
+  /** "2 cards need a pregrade" for the cards in scope, and an older order's "This order paid for 3 pre-grades: check which cards." */
+  pregrade: PregradeListView;
 };
 
 export type OpenView = {
@@ -157,6 +162,11 @@ export type OpenInput = {
   }[];
   /** Every card of the order, in card number order. */
   cards: DeskCard[];
+  /**
+   * Pre-grades (lib/intake/tracking/pregrade.ts): each card's by id (absent
+   * or null: none) and the order's. Optional: none read, nothing shown.
+   */
+  pregrade?: { cards: Readonly<Record<string, TrackCardPregrade | null>>; order: TrackOrderPregrade | null };
 };
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -382,8 +392,8 @@ export function chooseDesk(desks: readonly OpenDesk[], storedCode: string | null
 
 const text = (v: string | null | undefined) => (typeof v === "string" && v.trim() ? v.trim() : null);
 
-/** One card as its panel shows it (server: the photo addresses). */
-export function openCard(c: DeskCard): OpenCard {
+/** One card as its panel shows it (server: the photo addresses); `pregrade`: its pre-grade (null: none). */
+export function openCard(c: DeskCard, pregrade: TrackCardPregrade | null = null): OpenCard {
   const name = text(c.name) ?? "Card";
   const label = c.code ? `${c.code} ${name}` : name;
   const details = [text(c.year), text(c.set), text(c.number) ? `#${text(c.number)}` : null, c.variation]
@@ -403,6 +413,7 @@ export function openCard(c: DeskCard): OpenCard {
     bagId: c.bagId,
     location: c.location,
     photos: onePhotoRow(deskPhotoGroups(c, label)),
+    pregrade,
   };
 }
 
@@ -425,7 +436,7 @@ function refundedLast<T extends { state: OpenCardState }>(cards: T[]): T[] {
  */
 export function buildOpenView(input: OpenInput, today: string): OpenView {
   const { order } = input;
-  const all = input.cards.map(openCard);
+  const all = input.cards.map((c) => openCard(c, input.pregrade?.cards[c.id] ?? null));
   const letter = filingLetter(order.customer);
   const line = (b: OpenInput["bags"][number]): OpenBagLine => ({
     id: b.id, code: b.code, tier: b.tier, tierName: b.tierName, due: dueText(b.dueDate, today, b.complete), cardCount: b.cardCount,
@@ -471,6 +482,7 @@ export function buildOpenView(input: OpenInput, today: string): OpenView {
       countText: countWithDng(doneCount, live.length, dngCount),
       bag: bag ? line(bag) : null,
       bags: bag ? [] : input.bags.filter((b) => b.cardCount > 0).map(line),
+      pregrade: pregradeListView(scoped, input.pregrade?.order ?? null, order.id),
     },
     groups,
     bags: (bag ? [bag] : input.bags).map((b) => ({ id: b.id, code: b.code, location: b.location, shipment: b.shipment ?? null })),
