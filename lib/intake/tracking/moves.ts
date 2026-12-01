@@ -6,6 +6,7 @@ import { refreshBagCompletion } from "@/lib/intake/stages";
 import { completeOrdersIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { chunks, loadOrdersContext, type OrdersContext } from "@/lib/intake/tracking/context";
 import { getLocationByCode, getLocationById } from "@/lib/intake/tracking/locations";
+import { checkScannerUse } from "@/lib/intake/scanners-server";
 import {
   holderTakenText, oneCardOnlyText, oneCardRefusal, overCapacity, planCards,
   type CardPlan, type PlanAction, type PlanCard, type PlanLocation, type PlannedMove,
@@ -73,7 +74,16 @@ export type TrackResult =
   | ({ ok: true } & TrackActionResponse)
   | { ok: false; status: number; error: string; conflict?: CapacityConflict; full?: HolderFull };
 
-type Common = { by: string | null; sessionId?: string | null };
+/**
+ * Who asks: `by` (the admin's username), the Scan page's `sessionId`, and
+ * `scannerId`, the handheld scanner whose prefix the Scan page took off the
+ * scan (lib/intake/scanners.ts). assign, move, release and done check it
+ * again here (checkScannerUse): a scanner that belongs to another login or is
+ * switched off is refused (409) before anything is read or written; one that
+ * passes is stored on each card_moves row (scanner_id). Before the scanners
+ * update is applied it is ignored.
+ */
+type Common = { by: string | null; sessionId?: string | null; scannerId?: string | null };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -201,9 +211,11 @@ export async function assignCards(
 ): Promise<TrackResult> {
   const bad = cardIdsProblem(input.cardIds);
   if (bad) return { ok: false, status: 400, error: bad };
+  const scanner = await checkScannerUse(admin, input.scannerId, input.by);
+  if (!scanner.ok) return scanner;
   const place = await placeByCode(admin, input.locationCode);
   if (!("loc" in place)) return place;
-  return planAndRun(admin, "assign", place.loc, input.cardIds, input, [], input.force, input.fromBag ? BAG : null);
+  return planAndRun(admin, "assign", place.loc, input.cardIds, { ...input, scannerId: scanner.scannerId }, [], input.force, input.fromBag ? BAG : null);
 }
 
 /**
@@ -221,6 +233,8 @@ export async function moveSlot(
     const bad = cardIdsProblem(input.cardIds);
     if (bad) return { ok: false, status: 400, error: bad };
   }
+  const scanner = await checkScannerUse(admin, input.scannerId, input.by);
+  if (!scanner.ok) return scanner;
   // The from-place may be switched off: its cards can still leave it (only the place they go to must be on)
   const from = await fromPlace(admin, input.fromCode);
   if (!("loc" in from)) return from;
@@ -240,7 +254,7 @@ export async function moveSlot(
   }
   const notInside: TrackCardResult[] = wanted.filter((id) => !inside.includes(id))
     .map((id) => ({ cardId: id, code: null, name: null, ok: false, changed: false, message: `Not in ${from.loc.name} any more.` }));
-  return planAndRun(admin, "move", to.loc, moving, input, notInside, input.force);
+  return planAndRun(admin, "move", to.loc, moving, { ...input, scannerId: scanner.scannerId }, notInside, input.force);
 }
 
 /**
@@ -283,13 +297,15 @@ export function notInPlaceText(placeName: string, now: Pick<LocationRef, "code" 
 export async function releaseCards(admin: SupabaseClient, input: Common & { cardIds: readonly string[]; fromCode?: string | null }): Promise<TrackResult> {
   const bad = cardIdsProblem(input.cardIds);
   if (bad) return { ok: false, status: 400, error: bad };
+  const scanner = await checkScannerUse(admin, input.scannerId, input.by);
+  if (!scanner.ok) return scanner;
   let only: LocationRow | null = null;
   if (input.fromCode != null) {
     const from = await fromPlace(admin, input.fromCode);
     if (!("loc" in from)) return from;
     only = from.loc;
   }
-  return planAndRun(admin, "release", null, input.cardIds, input, [], undefined, only);
+  return planAndRun(admin, "release", null, input.cardIds, { ...input, scannerId: scanner.scannerId }, [], undefined, only);
 }
 
 /**
@@ -313,13 +329,15 @@ export async function markCardsDone(
 ): Promise<TrackResult> {
   const bad = cardIdsProblem(input.cardIds);
   if (bad) return { ok: false, status: 400, error: bad };
+  const scanner = await checkScannerUse(admin, input.scannerId, input.by);
+  if (!scanner.ok) return scanner;
   let only: Only = input.fromBag ? BAG : null;
   if (input.fromCode != null) {
     const from = await fromPlace(admin, input.fromCode);
     if (!("loc" in from)) return from;
     only = from.loc;
   }
-  return planAndRun(admin, "done", null, input.cardIds, input, [], undefined, only);
+  return planAndRun(admin, "done", null, input.cardIds, { ...input, scannerId: scanner.scannerId }, [], undefined, only);
 }
 
 /**
@@ -341,7 +359,8 @@ export async function placeCards(
     return { ok: false, status: 500, error: `Couldn't read the place. Nothing was changed. (${errText(e)})` };
   }
   if (!loc) return { ok: false, status: 404, error: "Place not found" };
-  return planAndRun(admin, "assign", loc, input.cardIds, input, [], input.force ?? true);
+  // Receiving and other pages: no scanner (only the Scan page's routes check and store one)
+  return planAndRun(admin, "assign", loc, input.cardIds, { ...input, scannerId: null }, [], input.force ?? true);
 }
 
 /** Where the cards of a request must still be: that place (`fromCode`), or with their bag (`fromBag`). */
@@ -533,6 +552,8 @@ async function writePlan(
   if (!plan.moves.length) return out;
   const by = input.by;
   const sessionId = input.sessionId && UUID.test(input.sessionId) ? input.sessionId : null;
+  // Checked by checkScannerUse; only written when there is one (the column comes with the scanners update)
+  const scannerId = input.scannerId && UUID.test(input.scannerId) ? input.scannerId : null;
   const now = new Date().toISOString();
 
   // 1. Where the cards are (the old slot frees up). Only a card still where
@@ -578,6 +599,7 @@ async function writePlan(
       action: m.action,
       by,
       session_id: sessionId,
+      ...(scannerId ? { scanner_id: scannerId } : {}),
     })));
     if (error) return { ok: false, status: 500, error: `Couldn't save the move. (${error.message})` };
   }
