@@ -52,6 +52,14 @@ export default async function ReceivingSettingsPage() {
           <PlaceLabelSamples />
         </section>
 
+        <section aria-labelledby="scanners-h" className={panel}>
+          <h2 id="scanners-h" className="font-heading font-black text-lg text-foreground">Scanners</h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Each handheld scanner types its own prefix before every scan. Give each one to a login so only that login can scan with it, on the{" "}
+            <AdminLink href="/admin/receiving/scanners" className="font-bold text-primary hover:underline">Scanners</AdminLink> page.
+          </p>
+        </section>
+
         <section aria-labelledby="holidays-h" className={panel}>
           <h2 id="holidays-h" className="font-heading font-black text-lg text-foreground">Business holidays</h2>
           <p className="text-sm text-muted-foreground mt-1 mb-5">

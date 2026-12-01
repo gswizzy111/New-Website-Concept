@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { nyToday } from "@/lib/intake/business-days";
 import { codeKind, normalizeCode, normalizeTier, tierRank } from "@/lib/intake/codes";
+import { withoutScannerPrefix } from "@/lib/intake/scanners-server";
 import { MIGRATION_NOTICE } from "../_components/schema";
 import { loadBoard, type BoardBag, type ReadyBag } from "./load-board";
 import { BagRow, ReadyRow, ROW_COLUMNS } from "./bag-row";
@@ -127,9 +128,12 @@ function Notice({ tone, children }: { tone: "amber" | "red"; children: React.Rea
 export default async function BagsBoardPage({ searchParams }: { searchParams: Promise<Params> }) {
   await requireAdmin();
   const sp = await searchParams;
-  const f = parseFilters(sp);
+  const admin = createAdminClient();
+  // A handheld scanner's prefix ("S2CD-2549-P") comes off a scan first (lib/intake/scanners.ts)
+  const q = await withoutScannerPrefix(admin, first(sp.q));
+  const f = parseFilters({ ...sp, q });
   const showAll = first(sp.show) === "all";
-  const result = await loadBoard(createAdminClient());
+  const result = await loadBoard(admin);
 
   const today = nyToday();
   const ctx: Ctx = { today, weekEnd: endOfWeek(today) };

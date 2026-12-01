@@ -837,6 +837,56 @@ scan on the spot along with the photo"):
   `HolderFull` answer and a 409 `overCapacity` from before the rule alike;
   `afterSave` in `scan-flow.ts`).
 
+## Scanners (one per login)
+
+Owner, Dec 1 2026: "I want to basicly assign each scanner to a user ... and
+then not be able to switch around"; then "okay each scanner now has a prefix
+to it. can I assign them to users on the website". Each Eyoyo scanner types
+its own prefix before every scan (`S2HTTPS://THECARDDOC1.COM/Q/CD-2549-P`).
+
+- **Schema** (`supabase/migrations/20261201_scanners.sql`, additive and
+  rerunnable, not applied by agents): `scanners` (name, `prefix` unique on
+  `lower(prefix)`, `assigned_username` → `admin_users(username)` on delete
+  set null, `active`, `created_at`, `created_by`, `last_scan_at`,
+  `last_scan_by`; RLS on, no policies) and `card_moves.scanner_id` (plain
+  uuid: card_moves is insert-only). Before it is applied every scanner
+  feature is off and nothing errors (`isMissingScannerSchema`).
+- **Pure** (`lib/intake/scanners.ts`): `matchScanner(raw, scanners)` (the
+  longest registered prefix at the start, any case, taken off only when what
+  follows is a link or one of our CD-/LOC- codes, so a typed name is never
+  cut), `stripScannerPrefix(raw, prefixes)`, `scannerRefusal(scanner, me)`
+  ("Scanner 2 belongs to ofitch. Sign in as ofitch to use it.", "Scanner 2 is
+  switched off. Switch it on in Scanners first."; given to no one: anyone),
+  `readScan`, `detectPrefix(raw)` (the text before "http", or before the
+  code), `prefixProblem` (blank, over 30, or how our codes and links start:
+  C, CD…, L, LO, LOC…, H…, HTTP…).
+- **Server** (`lib/intake/scanners-server.ts`): `loadScanners`,
+  `withoutScannerPrefix` (the Receiving, Bags and Orders search boxes),
+  `checkScannerUse(admin, scannerId, by)` (409 another login's or switched
+  off; a removed one or none: null, not stored; stamps `last_scan_*`),
+  `createScanner`, `updateScanner`, `deleteScanner`, `loadAdminUsernames`.
+- **Routes**: `GET/POST/PATCH/DELETE /api/admin/scanners` (full admins only;
+  GET `{ available, scanners, me }`). `assign`, `move`, `release`, `done`
+  take `scannerId?`, check it again (`moves.ts`, before anything is read or
+  written) and store it as `card_moves.scanner_id`; `GET resolve&scanner=`
+  checks it beside the lookup and stamps the last scan; `POST
+  /api/admin/intake/stages` takes `scannerId?` and checks it.
+- **Scan page**: the page passes the scanners and the username to `ScanApp`
+  (read again when the page comes back into view). `scannerRead` (scan-flow)
+  takes the prefix off each scan; a refused scanner shows its sentence
+  (`afterScanProblem`: nothing looked up, nothing moved, a waiting move
+  dropped). `saveCall(save, scannerId)` adds it to every save; a tap carries
+  the scanner of the scan that picked the card.
+- **Desk holder picker**: `holderBoxText` (desk `_lib/holders.ts`) takes the
+  prefix off and refuses another login's scanner before "Put in".
+- **Page**: `/admin/receiving/scanners` (menu "Scanners", Receiving's nav,
+  Receiving Settings): add (name, "Scan any label with this scanner" fills
+  in the prefix, or type it; Belongs to), Belongs to per scanner (saves on
+  change), Rename, New prefix, Switch off / on, Remove (asks first), last
+  scan and who. Tests: `tests/intake/scanners.test.ts`,
+  `scanners-services.test.ts`; e2e `tests/intake/e2e/scanners-page.mjs`
+  (1440 and 390 px).
+
 ## Finished cards and bags (done flow)
 
 Owner, Nov 25 2026: a finished card goes back **in its own bag** (cards have

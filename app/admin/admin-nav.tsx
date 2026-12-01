@@ -22,6 +22,7 @@ const NAV_ITEMS = [
   { href: "/admin/receiving/forgotten", label: "Check", icon: "🔍" },
   { href: "/admin/receiving/bags", label: "Bags",    icon: "🗂️" },
   { href: "/admin/receiving/completed", label: "Completed Bags", icon: "✅" },
+  { href: "/admin/receiving/scanners", label: "Scanners", icon: "📟" },
   { href: "/admin/ship-queue",  label: "Ship Queue", icon: "🚚" },
   { href: "/admin/unclaimed",   label: "Unclaimed",  icon: "⏳" },
   { href: "/admin/partners",    label: "Partners",   icon: "🤝" },

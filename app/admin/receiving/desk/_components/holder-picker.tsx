@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { fillText } from "@/components/intake/scan/format";
 import type { CapacityConflict, LocationsResponse, StationType, TrackLocationWithCount } from "@/lib/intake/tracking/types";
-import { holderFromText, holderGroups, isTakenHolder, oneEachText, takenText } from "../_lib/holders";
+import type { ScannerRef } from "@/lib/intake/scanners";
+import { holderBoxText, holderFromText, holderGroups, isTakenHolder, oneEachText, takenText } from "../_lib/holders";
 import { deskButtons } from "./desk-card-panel";
 
 /**
@@ -57,6 +58,22 @@ async function loadHolders(): Promise<Loaded | { error: string }> {
   }
 }
 
+/**
+ * The registered handheld scanners and who is signed in (GET
+ * /api/admin/scanners), so a scanner's prefix comes off what it types into
+ * the box. Best effort: none when it can't be read (the box then works as
+ * before).
+ */
+async function loadScanners(): Promise<{ scanners: ScannerRef[]; me: string | null }> {
+  try {
+    const res = await fetch("/api/admin/scanners", { cache: "no-store" });
+    const body = (await res.json().catch(() => null)) as { scanners?: ScannerRef[]; me?: string | null } | null;
+    return res.ok && Array.isArray(body?.scanners) ? { scanners: body.scanners, me: body.me ?? null } : { scanners: [], me: null };
+  } catch {
+    return { scanners: [], me: null };
+  }
+}
+
 /** "DESK already holds Charizard. Add anyway?" (a desk with a limit set; the server's sentence when it names no card). */
 function conflictText(name: string, conflict: CapacityConflict): string {
   const names = conflict.occupants.map((c) => c.name ?? c.code ?? "a card");
@@ -76,6 +93,9 @@ export function HolderPicker({ cardIds, what, deskId, onPick, onClose }: Props) 
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ holder: Holder; text: string; conflict: CapacityConflict } | null>(null);
+  const [scanners, setScanners] = useState<{ scanners: ScannerRef[]; me: string | null }>({ scanners: [], me: null });
+  // The box without a scanner's prefix (and the refusal for another login's scanner)
+  const box = useMemo(() => holderBoxText(query, scanners.scanners, scanners.me), [query, scanners]);
 
   async function reload() {
     setList({ status: "loading" });
@@ -107,6 +127,9 @@ export function HolderPicker({ cardIds, what, deskId, onPick, onClose }: Props) 
     loadHolders().then((got) => {
       if (live) setList("error" in got ? { status: "error", error: got.error } : { status: "ready", ...got });
     });
+    loadScanners().then((got) => {
+      if (live) setScanners(got);
+    });
     return () => {
       live = false;
     };
@@ -121,8 +144,8 @@ export function HolderPicker({ cardIds, what, deskId, onPick, onClose }: Props) 
   }
 
   const groups = useMemo(
-    () => (list.status === "ready" ? holderGroups(list.locations, list.stations, { excludeId: deskId, need, query }) : []),
-    [list, deskId, need, query],
+    () => (list.status === "ready" ? holderGroups(list.locations, list.stations, { excludeId: deskId, need, query: box.refusal ? "" : box.text }) : []),
+    [list, deskId, need, box],
   );
 
   async function pick(holder: Holder, force = false) {
@@ -143,7 +166,12 @@ export function HolderPicker({ cardIds, what, deskId, onPick, onClose }: Props) 
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    const choice = holderFromText(query, list.status === "ready" ? list.locations : [], deskId);
+    // Another login's scanner, or one switched off: nothing is put anywhere
+    if (box.refusal) {
+      setProblem(box.refusal);
+      return;
+    }
+    const choice = holderFromText(box.text, list.status === "ready" ? list.locations : [], deskId);
     if (!choice) {
       setProblem("Type or scan a holder, like clamp 7. Or tap one below.");
       return;

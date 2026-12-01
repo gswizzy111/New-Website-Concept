@@ -75,9 +75,13 @@ function post<T>(url: string, body: unknown): Promise<ApiResult<T>> {
   return call<T>(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
-/** A slot or place (and its cards), a bag or order (cards with their slots), or a typed Card ID. */
-export function resolve(code: string) {
-  return call<ResolveResponse>(`/api/admin/track/resolve?code=${encodeURIComponent(code)}`);
+/**
+ * A slot or place (and its cards), a bag or order (cards with their slots), or
+ * a typed Card ID. `scannerId`: the scanner that read it (its last scan is
+ * stamped; the server refuses one this login may not use).
+ */
+export function resolve(code: string, scannerId?: string | null) {
+  return call<ResolveResponse>(`/api/admin/track/resolve?code=${encodeURIComponent(code)}${scannerId ? `&scanner=${encodeURIComponent(scannerId)}` : ""}`);
 }
 
 /** Cards by Card ID, card name, customer or order number (2+ characters). */
@@ -106,7 +110,7 @@ export function done(body: DoneRequest) {
  * /api/admin/intake/stages): the card goes to that step and stays where it
  * is; a card whose step changed meanwhile is left alone (`skipped`).
  */
-export function stages(body: PickerRequest) {
+export function stages(body: PickerRequest & { scannerId?: string | null }) {
   return post<PickerResponse>("/api/admin/intake/stages", body);
 }
 
