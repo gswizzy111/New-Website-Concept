@@ -84,7 +84,7 @@ export function spotRole(place: Pick<LocationRef, "kind" | "code">): SpotRole {
 
 /** A desk, or an 'other' place that holds any number of cards like a desk (places.ts MULTI_CARD_PLACE_CODES). */
 function deskLike(place: Pick<LocationRef, "kind" | "code">): boolean {
-  return place.kind === "other" && (isDeskCode(place.code) || MULTI_CARD_PLACE_CODES.has(place.code));
+  return (place.kind === "other" && isDeskCode(place.code)) || MULTI_CARD_PLACE_CODES.has(place.code);
 }
 
 /** A spot a card waits to go to. */
