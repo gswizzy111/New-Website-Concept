@@ -7,6 +7,7 @@ import { likeExact } from "@/lib/like-exact";
 import { fetchAll } from "@/lib/fetch-all";
 import { cleanSearch, etDate, orderNumberFrom, statusLabel, tierLabel } from "@/lib/support-view";
 import { codeKind, normalizeCode } from "@/lib/intake/codes";
+import { withoutScannerPrefix } from "@/lib/intake/scanners-server";
 import { RECEIVED_EVENT } from "@/lib/intake/migration";
 import { INTAKE_START } from "@/lib/intake/start";
 import { isRefundedOrder } from "@/lib/intake/refunded-order";
@@ -186,10 +187,11 @@ function codeFrom(q: string): string | null {
 export default async function ReceivingPage({ searchParams }: { searchParams: Promise<{ q?: string; queue?: string; page?: string }> }) {
   await requireAdmin();
   const sp = await searchParams;
-  const query = searchText(sp.q);
+  const admin = createAdminClient();
+  // A handheld scanner's prefix ("S2CD-2549-P") comes off a scan first (lib/intake/scanners.ts)
+  const query = searchText(await withoutScannerPrefix(admin, sp.q));
   const queue = (Object.keys(QUEUES) as QueueKey[]).find((k) => k === sp.queue) ?? null;
   const page = Math.max(1, Math.min(1000, Number.parseInt(sp.page ?? "1", 10) || 1));
-  const admin = createAdminClient();
 
   let schemaMissing = false;
   let loadError = "";
@@ -325,6 +327,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
             <AdminLink href="/admin/receiving/shelf" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">Shelf</AdminLink>
             <AdminLink href="/admin/receiving/bags" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">Bags</AdminLink>
             <AdminLink href="/admin/receiving/locations" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">Places</AdminLink>
+            <AdminLink href="/admin/receiving/scanners" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">Scanners</AdminLink>
             <AdminLink href="/admin/receiving/printing" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">How to print</AdminLink>
             <AdminLink href="/admin/receiving/completed" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">Completed bags</AdminLink>
             <AdminLink href="/admin/receiving/settings" className="inline-flex items-center min-h-11 px-4 rounded-lg border border-border bg-white hover:border-primary/40">Settings</AdminLink>

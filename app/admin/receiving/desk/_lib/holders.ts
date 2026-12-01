@@ -3,6 +3,7 @@ import { roomLeft } from "@/components/intake/scan/format";
 import { OPEN_BAGS_CODE } from "@/lib/intake/tracking/bag-home";
 import { DONE_LOCATION_CODE, SHIP_LOCATION_CODE, holdsOneCard, placeCapacity } from "@/lib/intake/tracking/places";
 import type { StationType, TrackLocationWithCount } from "@/lib/intake/tracking/types";
+import { readScan, type ScannerRef } from "@/lib/intake/scanners";
 
 /**
  * The Desk page's holder picker ("Put in holder"), without React: which
@@ -168,4 +169,17 @@ export function takenText(l: Pick<TrackLocationWithCount, "cardCount" | "cardCod
 /** Over the list when 2+ cards are being put away: holders take one card each, so only desks are listed. */
 export function oneEachText(n: number): string {
   return `Each holder takes one card: put these ${n} cards in one at a time, or on another desk.`;
+}
+
+/**
+ * The picker's box with a handheld scanner's prefix taken off (a slot's QR
+ * read by a scanner that types "S2" first: "S2HTTPS://…/Q/LOC-CLAMP-07"
+ * picks CLAMP 07), and why it is refused when that scanner belongs to
+ * another login or is switched off (lib/intake/scanners.ts). No registered
+ * prefix: the text as typed.
+ */
+export function holderBoxText(text: string, scanners: readonly ScannerRef[], me: string | null | undefined): { text: string; refusal: string | null } {
+  if (!scanners.length || !text.trim()) return { text, refusal: null };
+  const read = readScan(text, scanners, me);
+  return read.scanner ? { text: read.text, refusal: read.refusal } : { text, refusal: null };
 }

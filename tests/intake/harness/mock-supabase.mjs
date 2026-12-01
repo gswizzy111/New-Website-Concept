@@ -155,6 +155,18 @@ export const SCHEMA = {
     },
     immutable: true,
   },
+  // Handheld scanners (20261201_scanners.sql): the prefix is unique in any case there (lower(prefix));
+  // here exactly (the app checks any case before it writes). card_moves.scanner_id is a plain uuid.
+  scanners: {
+    pk: ["id"],
+    unique: [{ name: "scanners_prefix_lower_key", cols: ["prefix"] }],
+    notNull: ["name", "prefix", "active"],
+    checks: {
+      scanners_name_check: (r) => typeof r.name === "string" && r.name.trim().length >= 1 && r.name.trim().length <= 40,
+      scanners_prefix_check: (r) => typeof r.prefix === "string" && r.prefix.length >= 1 && r.prefix.length <= 30 && r.prefix === r.prefix.trim(),
+    },
+    defaults: () => ({ active: true }),
+  },
   // Return labels (20261125_bag_shipments.sql): claimed before Shippo is called,
   // one live row per bag (partial unique index), one live order label per order; a row
   // with no bag is the order page's whole-order label (one claim, one current record

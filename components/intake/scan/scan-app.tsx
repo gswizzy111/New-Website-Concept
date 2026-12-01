@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Keyboard, PackageCheck, Volume2, VolumeX } from "lucide-react";
 import type { TrackActionResponse, TrackCardSummary } from "@/lib/intake/tracking/types";
+import type { ScannerRef } from "@/lib/intake/scanners";
 import * as api from "./api";
 import { SCAN_READ_EVENT } from "./card-photos";
 import { audioUnlocked, beep, unlockAudio } from "./feedback";
@@ -13,7 +14,7 @@ import { createScanGate, parseScan, scanReadLabel, typedSlotGuess } from "./pars
 import { ScanInput, useKeyboardWedge } from "./scan-input";
 import {
   afterLookup, afterSave, afterScanProblem, backToList, cancelPending, clearShownMessage, expirePending, hideMessage, panelOf,
-  listOfOrder, pickCard, planScan, quickRepeat, refreshCard, refreshList, saveCall, startFlow, startSave, tapSave, tapStep, type FlowSound, type FlowState, type Found, type Panel,
+  listOfOrder, pickCard, planScan, quickRepeat, refreshCard, refreshList, saveCall, scannerRead, startFlow, startSave, tapSave, tapStep, type FlowSound, type FlowState, type Found, type Panel,
   type Save, type SaveOutcome, type Step, PENDING_MS,
 } from "./scan-flow";
 import { addLogItem, logStore, scanSessionId, soundStore, useScanLog, useSound } from "./session-store";
@@ -45,6 +46,16 @@ import { Flash, SessionLog, useNow, type FlashState } from "./views";
  * (a code, "clamp 7", "desk", or a search). The URL holds only ?mode=ship;
  * ?loc=<place code> (a place's QR opened in a phone's camera app, through
  * /q/<CODE>) is read once, as a scan, then dropped.
+ *
+ * Scanners (lib/intake/scanners.ts; owner, Dec 1 2026): each handheld
+ * scanner types its own prefix first. A registered prefix comes off every
+ * scan (scannerRead); a scanner given to another login ("Scanner 2 belongs to
+ * ofitch. Sign in as ofitch to use it.") or switched off is refused and
+ * nothing moves. The scanner's id goes with the lookup (its last scan) and
+ * every save (the routes check it again and store it on the move); a tap
+ * carries the scanner of the scan that picked the card. The list comes from
+ * the page, and is read again (GET /api/admin/scanners) whenever the page
+ * comes back into view. No scanners (or before the scanners update): as before.
  */
 
 type Source = "wedge" | "typed" | "paste" | "link";
@@ -81,8 +92,21 @@ function sameScreen(a: FlowState, b: FlowState): boolean {
   return true;
 }
 
-export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null; initialShip: boolean }) {
+type ScanAppProps = {
+  initialLoc: string | null;
+  initialShip: boolean;
+  /** The registered scanners (on and off); none before the scanners update. */
+  scanners?: ScannerRef[];
+  /** The signed-in admin's username (a scanner given to another login is refused). */
+  me?: string | null;
+};
+
+export function ScanApp({ initialLoc, initialShip, scanners = [], me = null }: ScanAppProps) {
   const router = useRouter();
+  /** The scanners, read again whenever the page comes back into view (one added or given to someone meanwhile). */
+  const scannersRef = useRef<ScannerRef[]>(scanners);
+  /** The scanner of the last scan taken (a tap's save carries it); null: typed, or no registered prefix. */
+  const lastScanner = useRef<string | null>(null);
   const now = useNow();
   const [flow, setFlowState] = useState<FlowState>(startFlow);
   const flowRef = useRef<FlowState>(flow);
@@ -132,6 +156,22 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
   useEffect(() => () => {
     if (flashTimer.current) clearTimeout(flashTimer.current);
     if (readTimer.current) clearTimeout(readTimer.current);
+  }, []);
+
+  // The scanners again when the page comes back into view (best effort: the list it has stays on a failure)
+  useEffect(() => {
+    async function refresh() {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await fetch("/api/admin/scanners", { cache: "no-store" });
+        const body = (await res.json().catch(() => null)) as { scanners?: ScannerRef[] } | null;
+        if (res.ok && Array.isArray(body?.scanners)) scannersRef.current = body.scanners;
+      } catch {
+        // keep the list it has
+      }
+    }
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
   }, []);
 
   // "CD-2549-03 is in CLAMP 07 now" shows for a few seconds, then the page is plain
@@ -268,10 +308,10 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
    * picked card is read again (where it really is now) and stays picked.
    */
   const runSave = useCallback(
-    async (save: Save) => {
+    async (save: Save, scannerId: string | null) => {
       setAsking(false);
       setFlow(startSave(flowRef.current, save));
-      const call = saveCall(save);
+      const call = saveCall(save, scannerId);
       const sessionId = scanSessionId();
       let outcome: SaveOutcome;
       if (call.route === "stages") {
@@ -329,7 +369,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
 
   /** A code (scanned, typed or a place's link): the double scan saves at once, else it is looked up. */
   const handleCode = useCallback(
-    async (code: string, source: Source, readKey: number | null): Promise<void> => {
+    async (code: string, source: Source, readKey: number | null, scannerId: string | null): Promise<void> => {
       let plan = planScan(flowRef.current, code, Date.now());
       // A save still running (the queue normally keeps this from happening): this scan is read after it
       for (let i = 0; plan.do === "wait" && i < 300; i += 1) {
@@ -339,10 +379,10 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
       if (plan.do === "wait") return;
       if (plan.do === "save") {
         doneReading(readKey);
-        await runSave(plan.save);
+        await runSave(plan.save, scannerId);
         return;
       }
-      const res = await api.resolve(code);
+      const res = await api.resolve(code, scannerId);
       doneReading(readKey);
       if (!res.ok) {
         // Scanning it again right away must work (a dropped connection, a retry)
@@ -376,7 +416,19 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
   /** Every scan, typed code, pasted link and search comes in here. */
   const onInput = useCallback(
     (raw: string, source: Source) => {
-      const text = raw.trim();
+      if (!raw.trim()) return;
+      // A registered scanner's prefix comes off; another login's scanner, or one switched off, is
+      // refused and nothing moves (a move waiting for its second scan is dropped too)
+      const read = source === "link" ? { ok: true as const, text: raw.trim(), scannerId: null } : scannerRead(raw, scannersRef.current, me);
+      if (!read.ok) {
+        window.dispatchEvent(new Event(SCAN_READ_EVENT));
+        setAsking(false);
+        setBusyNote("");
+        scanProblem(read.text);
+        return;
+      }
+      const text = read.text;
+      const scannerId = read.scannerId;
       if (!text) return;
       const parsed = parseScan(text);
       // Typed "clamp 7" is the slot CLAMP 07 (it also has an order code's shape, CLAMP-7)
@@ -405,8 +457,9 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
         if (source !== "link") {
           beep("read", soundStore.get());
           key = gotIt(parsed.code);
+          lastScanner.current = scannerId;
         }
-        enqueue(() => handleCode(parsed.code, source, key));
+        enqueue(() => handleCode(parsed.code, source, key, scannerId));
         return;
       }
       if (source === "wedge") {
@@ -414,11 +467,12 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
         return;
       }
       // Typed: a slot by its name ("clamp 7"; twice moves the picked card there), else a search
+      lastScanner.current = scannerId;
       enqueue(async () => {
         if (slotGuess) {
           const plan = planScan(flowRef.current, slotGuess, Date.now());
           if (plan.do === "save") {
-            await runSave(plan.save);
+            await runSave(plan.save, scannerId);
             return;
           }
           const res = await api.resolve(slotGuess);
@@ -430,7 +484,7 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
         await runSearch(text);
       });
     },
-    [enqueue, found, gotIt, handleCode, repeatDropped, runSave, runSearch, scanProblem],
+    [enqueue, found, gotIt, handleCode, me, repeatDropped, runSave, runSearch, scanProblem],
   );
 
   // The scanner: caught anywhere on the page, nothing needs focus (true once it is listening)
@@ -457,7 +511,8 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
       return;
     }
     const save = t.save;
-    enqueue(() => runSave(save));
+    const scannerId = lastScanner.current;
+    enqueue(() => runSave(save, scannerId));
   }
 
   /** A step tapped on the picked card ("Change step"): as a tap that saves. */
@@ -471,7 +526,8 @@ export function ScanApp({ initialLoc, initialShip }: { initialLoc: string | null
       return;
     }
     const save = t.save;
-    enqueue(() => runSave(save));
+    const scannerId = lastScanner.current;
+    enqueue(() => runSave(save, scannerId));
   }
 
   /**
