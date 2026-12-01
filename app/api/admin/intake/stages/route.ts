@@ -3,6 +3,7 @@ import { isAdmin, getAdminSession } from "@/lib/admin-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { STAGES } from "@/lib/restoration-stages";
 import { advanceCards } from "@/lib/intake/stages";
+import { checkScannerUse } from "@/lib/intake/scanners-server";
 
 const Stage = z.enum(STAGES);
 
@@ -18,6 +19,9 @@ const Body = z
     // Any of the 8 steps, earlier or later than now, or "done". Left out: the
     // step after `fromStage` (the old one-tap advance).
     toStage: z.union([Stage, z.literal("done")]).optional(),
+    // The Scan page: the scanner of the scan that picked the card (checked again here: one that
+    // belongs to another login or is switched off is 409; lib/intake/scanners-server.ts)
+    scannerId: z.string().uuid().nullable().optional(),
   })
   .refine((b) => b.fromStage !== undefined || (b.fromStages !== undefined && b.toStage !== undefined), {
     message: "Say which step the cards are at now",
@@ -51,10 +55,15 @@ export async function POST(request: Request) {
   if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const parsed = Body.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return Response.json({ error: "Invalid request" }, { status: 400 });
-  const { orderId, cardIds, fromStage, fromStages, toStage } = parsed.data;
+  const { orderId, cardIds, fromStage, fromStages, toStage, scannerId } = parsed.data;
 
   const by = (await getAdminSession())?.username ?? null;
-  const result = await advanceCards(createAdminClient(), {
+  const client = createAdminClient();
+  if (scannerId) {
+    const check = await checkScannerUse(client, scannerId, by);
+    if (!check.ok) return Response.json({ error: check.error }, { status: check.status });
+  }
+  const result = await advanceCards(client, {
     orderId,
     cardIds,
     fromStage,

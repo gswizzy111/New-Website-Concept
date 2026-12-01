@@ -17,10 +17,13 @@ export async function POST(request: Request) {
   if (!body || !isStringArray(body.cardIds)) return json({ error: "Invalid request" }, 400);
   // fromCode is optional (older pages leave it out); null counts as left out
   if (body.fromCode != null && typeof body.fromCode !== "string") return json({ error: "Invalid request" }, 400);
+  // scannerId: the scanner whose prefix the Scan page took off (checked again on the server; optional)
+  if (body.scannerId != null && typeof body.scannerId !== "string") return json({ error: "Invalid request" }, 400);
   const result = await releaseCards(createAdminClient(), {
     cardIds: body.cardIds,
     fromCode: optString(body.fromCode),
     sessionId: optString(body.sessionId),
+    scannerId: optString(body.scannerId),
     by: admin.by,
   });
   return trackResponse(result);

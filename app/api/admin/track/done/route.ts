@@ -30,11 +30,14 @@ export async function POST(request: Request) {
   if (body.fromCode != null && typeof body.fromCode !== "string") return json({ error: "Invalid request" }, 400);
   if (body.fromBag != null && typeof body.fromBag !== "boolean") return json({ error: "Invalid request" }, 400);
   if (body.fromCode != null && body.fromBag === true) return json({ error: "Invalid request" }, 400);
+  // scannerId: the scanner whose prefix the Scan page took off (checked again on the server; optional)
+  if (body.scannerId != null && typeof body.scannerId !== "string") return json({ error: "Invalid request" }, 400);
   const result = await markCardsDone(createAdminClient(), {
     cardIds: body.cardIds,
     fromCode: optString(body.fromCode),
     fromBag: body.fromBag === true,
     sessionId: optString(body.sessionId),
+    scannerId: optString(body.scannerId),
     by: admin.by,
   });
   return trackResponse(result);

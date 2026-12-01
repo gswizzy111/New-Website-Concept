@@ -19,12 +19,15 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body || typeof body.fromCode !== "string" || typeof body.toCode !== "string") return json({ error: "Invalid request" }, 400);
   if (body.cardIds !== undefined && body.cardIds !== null && !isStringArray(body.cardIds)) return json({ error: "Invalid request" }, 400);
+  // scannerId: the scanner whose prefix the Scan page took off (checked again on the server; optional)
+  if (body.scannerId != null && typeof body.scannerId !== "string") return json({ error: "Invalid request" }, 400);
   const result = await moveSlot(createAdminClient(), {
     fromCode: body.fromCode,
     toCode: body.toCode,
     cardIds: isStringArray(body.cardIds) ? body.cardIds : undefined,
     force: body.force === true,
     sessionId: optString(body.sessionId),
+    scannerId: optString(body.scannerId),
     by: admin.by,
   });
   return trackResponse(result);

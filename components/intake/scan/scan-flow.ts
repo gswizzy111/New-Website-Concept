@@ -5,6 +5,7 @@ import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { MULTI_CARD_PLACE_CODES } from "@/lib/intake/tracking/places";
 import { openCodePath, packCodePath } from "@/lib/intake/codes";
 import { pickerNothingToMove, pickerOutcome, type PickerRequest, type PickerResponse } from "@/lib/intake/step-picker";
+import { readScan, type ScannerRef } from "@/lib/intake/scanners";
 import type {
   AssignRequest, CapacityConflict, DoneRequest, HolderFull, LocationKind, LocationRef, MoveRequest, ReleaseRequest, TrackActionResponse,
   TrackBagSummary, TrackCardSummary, TrackOrderSummary, TrackSlotSummary,
@@ -482,6 +483,28 @@ export function afterScanProblem(state: FlowState, text: string): Step {
   return { state: { ...state, pending: null, message: { tone: "error", title: text } }, sound: "refused" };
 }
 
+// ─── Scanners ───────────────────────────────────────────────────────────
+
+/**
+ * What came in, as the scanner that typed it (lib/intake/scanners.ts; owner,
+ * Dec 1 2026: "assign another login a different scanner and then not be
+ * able to switch around"): a registered scanner's prefix comes off (the
+ * longest that matches, any case), so a link or a bare code reads as usual,
+ * and its id goes with the lookup and every save it leads to. One that
+ * belongs to another login, or is switched off, is refused (`ok` false, the
+ * words for afterScanProblem): nothing is looked up and nothing moves (a move
+ * waiting for its second scan is dropped). No registered prefix (typed, a
+ * pasted link, an unknown prefix, or no scanners yet): `scannerId` null and
+ * the text as it came, read as before.
+ */
+export type ScannerRead = { ok: true; text: string; scannerId: string | null } | { ok: false; text: string };
+
+export function scannerRead(raw: string, scanners: readonly ScannerRef[], username: string | null | undefined): ScannerRead {
+  const read = readScan(raw, scanners, username);
+  if (read.refusal) return { ok: false, text: read.refusal };
+  return { ok: true, text: read.text, scannerId: read.scanner?.id ?? null };
+}
+
 // ─── Saves ──────────────────────────────────────────────────────────────
 
 /** Which tracking route a save calls, and its body (the page adds the session id). */
@@ -491,7 +514,7 @@ export type SaveCall =
   | { route: "done"; body: DoneRequest }
   | { route: "release"; body: ReleaseRequest }
   /** The step picker's request (POST /api/admin/intake/stages): the place stays, the step changes. */
-  | { route: "stages"; body: PickerRequest };
+  | { route: "stages"; body: PickerRequest & { scannerId?: string | null } };
 
 /**
  * Every save names where the card was when it was picked, so a card someone
@@ -501,20 +524,24 @@ export type SaveCall =
  * both with `fromBag`. From a holder or desk: a move, Done or Take out with
  * `fromCode` = that place. A step names the step the card was at
  * (`fromStages`): a card someone moved on meanwhile is left alone.
+ * `scannerId` (the scanner of the scan that made the save, or that picked
+ * the card for a tap: scannerRead) goes with every save; the server checks
+ * it again and stores it on the move.
  */
-export function saveCall(save: Save): SaveCall {
+export function saveCall(save: Save, scannerId?: string | null): SaveCall {
   const { card } = save;
+  const sc = scannerId ? { scannerId } : {};
   if (save.kind === "step") {
-    return { route: "stages", body: { orderId: card.orderId, cardIds: [card.id], toStage: save.target, fromStages: { [card.id]: card.stage } } };
+    return { route: "stages", body: { orderId: card.orderId, cardIds: [card.id], toStage: save.target, fromStages: { [card.id]: card.stage }, ...sc } };
   }
   const force = save.kind === "move" && save.force ? { force: true } : {};
   const out = !!card.location && !inItsBag(card);
   if (save.kind === "move") {
-    if (out) return { route: "move", body: { fromCode: card.location!.code, toCode: save.to.code, cardIds: [card.id], ...force } };
-    return { route: "assign", body: { locationCode: save.to.code, cardIds: [card.id], fromBag: true, ...force } };
+    if (out) return { route: "move", body: { fromCode: card.location!.code, toCode: save.to.code, cardIds: [card.id], ...force, ...sc } };
+    return { route: "assign", body: { locationCode: save.to.code, cardIds: [card.id], fromBag: true, ...force, ...sc } };
   }
-  if (save.kind === "done") return { route: "done", body: { cardIds: [card.id], ...(out ? { fromCode: card.location!.code } : { fromBag: true }) } };
-  return { route: "release", body: { cardIds: [card.id], ...(card.location ? { fromCode: card.location.code } : {}) } };
+  if (save.kind === "done") return { route: "done", body: { cardIds: [card.id], ...(out ? { fromCode: card.location!.code } : { fromBag: true }), ...sc } };
+  return { route: "release", body: { cardIds: [card.id], ...(card.location ? { fromCode: card.location.code } : {}), ...sc } };
 }
 
 /** A save's answer: the tracking API's (api.ts ApiResult); a step's: the stages route's. */

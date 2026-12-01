@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { withoutScannerPrefix } from "@/lib/intake/scanners-server";
 import { ORDER_STATUSES, type OrderStatus } from "@/lib/constants";
 import { formatCurrency } from "@/lib/utils";
 import { after } from "next/server";
@@ -293,12 +294,13 @@ export default async function AdminPage({
 }) {
   await requireAdmin();
   const { q, tab, tier: tierFilter, period: shippedPeriod, notes: notesFilter, sort: sortMode, method: methodFilter, past: pastParam } = await searchParams;
-  const query = q?.trim() ?? "";
+  const admin = createAdminClient();
+  // A handheld scanner's prefix ("S2CD-2549-P") comes off a scan first (lib/intake/scanners.ts)
+  const query = (await withoutScannerPrefix(admin, q))?.trim() ?? "";
   const activeTab = tab === "fulfillment" ? "fulfillment" : tab === "shipped" ? "shipped" : tab === "awaiting" ? "awaiting" : tab === "insured" ? "insured" : tab === "videos" ? "videos" : tab === "gift-cards" ? "gift-cards" : tab === "updates" ? "updates" : tab === "pregrades" ? "pregrades" : tab === "refunds" ? "refunds" : "orders";
   const activePeriod = shippedPeriod === "week" ? "week" : shippedPeriod === "month" ? "month" : shippedPeriod === "all" ? "all" : "today";
   const showAllPast = pastParam === "all";
 
-  const admin = createAdminClient();
   // New York's date: the Shipped Out periods, due dates and dashboard all use New York days
   const today = etToday();
 

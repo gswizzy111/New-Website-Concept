@@ -70,6 +70,8 @@ export type CardMoveRow = {
   action: MoveAction;
   by: string | null;
   session_id: string | null;
+  /** The scanner that made the move (20261201_scanners.sql); missing before that update. */
+  scanner_id?: string | null;
   created_at: string;
 };
 
@@ -305,6 +307,13 @@ export type AssignRequest = {
    */
   fromBag?: boolean;
   sessionId?: string;
+  /**
+   * The handheld scanner whose prefix the Scan page took off the scan
+   * (lib/intake/scanners.ts). The server checks it again: one that belongs to
+   * another login or is switched off is 409 { error }; else it is stored on
+   * the card_moves rows (scanner_id). Same on move, release and done.
+   */
+  scannerId?: string | null;
 };
 
 /** POST /api/admin/track/move: move the cards in one slot to another. */
@@ -316,6 +325,7 @@ export type MoveRequest = {
   /** As AssignRequest.force: a desk with a limit set only; a one-card holder never takes a second card. */
   force?: boolean;
   sessionId?: string;
+  scannerId?: string | null;
 };
 
 /** POST /api/admin/track/release: take cards out of their slot (no place). */
@@ -329,6 +339,7 @@ export type ReleaseRequest = {
    */
   fromCode?: string;
   sessionId?: string;
+  scannerId?: string | null;
 };
 
 /** POST /api/admin/track/done: mark cards done; they leave their slot and go back in their bag (no place). */
@@ -339,6 +350,7 @@ export type DoneRequest = {
   /** As AssignRequest.fromBag: only cards still with their bag are marked done (not with fromCode). */
   fromBag?: boolean;
   sessionId?: string;
+  scannerId?: string | null;
 };
 
 /** One card's outcome. */

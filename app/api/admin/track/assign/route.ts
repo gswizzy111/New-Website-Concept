@@ -27,12 +27,15 @@ export async function POST(request: Request) {
   if (!body || typeof body.locationCode !== "string" || !isStringArray(body.cardIds)) return json({ error: "Invalid request" }, 400);
   // fromBag is optional (older pages leave it out); null counts as left out
   if (body.fromBag != null && typeof body.fromBag !== "boolean") return json({ error: "Invalid request" }, 400);
+  // scannerId: the scanner whose prefix the Scan page took off (checked again on the server; optional)
+  if (body.scannerId != null && typeof body.scannerId !== "string") return json({ error: "Invalid request" }, 400);
   const result = await assignCards(createAdminClient(), {
     locationCode: body.locationCode,
     cardIds: body.cardIds,
     force: body.force === true,
     fromBag: body.fromBag === true,
     sessionId: optString(body.sessionId),
+    scannerId: optString(body.scannerId),
     by: admin.by,
   });
   return trackResponse(result);
