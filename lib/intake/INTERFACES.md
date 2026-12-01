@@ -280,6 +280,43 @@ and the order page's Done toggle (`toggleCardCompletion` in
   → `orderCompletion`; tracking `TrackActionResponse` (`done`, `assign` to
   the Done place) → `orderCompletions` (one per order of the cards marked done).
 
+## order-start.ts (server): a card out of its bag makes the order In Progress
+
+Owner, Dec 1 2026 ("when I take a card out of the bag and move it to
+somewhere, it gets marked as in progress"). Tracking `planAndRun` (moves.ts,
+after the moves and bags are saved: the Scan page's move, the bag page's move
+to the desk, the Desk page's Put in holder, `POST /api/admin/track/assign` and
+`/move`) calls `startOrders(admin, ordersToStart(target, savedMoves,
+ctx.orders), placeName, by)`.
+
+- `ordersToStart` (pure): a card whose place changed INTO a desk, holder or
+  work-station slot, CRACKED AND WAITING, BOOK DRYING or any other card place
+  (`takesCardOut`, not a shelf, the Open bags box, the Ready to ship bin or
+  Done; not Take out) starts its order when the order is `received` (Cards
+  Received, `START_FROM`; the database has no `awaiting_restoration`) and its
+  payment isn't `refunded`. Each order once. The first such move is the card
+  out of its bag; a card already out (before this rule, or after a failed
+  change) starts it on its next move.
+- Through `setOrderStatus({ status: "in_progress", onlyIfCurrent: "received" })`:
+  exactly the status button (the customer-visible `Status updated to: In
+  Progress` event, the backlog trigger, the customer's "Your cards are now
+  being worked on by our team." email; no text: the texts trigger is
+  received / completed / shipped_back only), then a staff-only
+  `order_auto_started` line: "Order In Progress automatically: CD-2549-03
+  moved to DESK by gavin." (metadata `{ auto, by, card_id }`). Never
+  backwards, never cancelled / refunded; twice (or two phones at once)
+  changes and emails once (`reason: "taken"`, no message).
+- Never throws and never fails the move: a failed status change is logged
+  and answered `reason: "failed"` with the line "CD-2549 couldn't be marked
+  In Progress (…). Change its status on the order page." (amber).
+- `OrderStart` = { orderId, orderNumber, started, emailed, reason?
+  (`taken | failed`), message?, error? }; `TrackActionResponse.orderStarts`
+  (present only when an order was a candidate). Pages show
+  `orderStartNotes()` (bag-home.ts): "CD-2549 is now In Progress." (green) on
+  the Scan page (the move's `lines`), the Desk page (`outcomeOf` →
+  `orderNotes`) and the bag page (`startNotes`). Card steps are unchanged.
+  Tests: `tests/intake/bag-out-in-progress.test.ts`.
+
 ## Existing routes (contracts unchanged)
 
 | route | body | response |

@@ -21,6 +21,7 @@
  */
 import type { CodeKind } from "@/lib/intake/codes";
 import type { OrderAutoComplete } from "@/lib/intake/order-autocomplete";
+import type { OrderStart } from "@/lib/intake/order-start";
 
 /** What a place is: a slot of a work station, a due-date shelf slot, the Done place, Shipping, anything else. */
 export type LocationKind = "station" | "shelf" | "done" | "shipping" | "other";
@@ -423,6 +424,14 @@ export type TrackActionResponse = {
    * email; show `message` when set.
    */
   orderCompletions?: OrderAutoComplete[];
+  /**
+   * Cards went into a desk, holder or other card place: their orders that
+   * were still Cards Received (lib/intake/order-start.ts). `started` = this
+   * request made the order In Progress (the status button's event and email);
+   * show `message` when set ("CD-2549 is now In Progress.", or why it
+   * couldn't be: the move is saved either way).
+   */
+  orderStarts?: OrderStart[];
   /**
    * The bags of the cards this request changed, and where each is now
    * (lib/intake/tracking/bag-home.ts words them; `message` already ends

@@ -1,6 +1,6 @@
 import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
 import { adminStageLabel } from "@/lib/restoration-stages";
-import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
+import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, orderStartNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { MULTI_CARD_PLACE_CODES, stepLeftSlotText } from "@/lib/intake/tracking/places";
 import { openCodePath, packCodePath } from "@/lib/intake/codes";
@@ -178,7 +178,7 @@ export type Message = {
   tone: Tone;
   title: string;
   sub?: string;
-  /** The order's auto-complete line(s) after a Done (green / amber). */
+  /** The order's line(s): auto-complete after a Done, "CD-2549 is now In Progress." after a move (green / amber). */
   lines?: ToneLine[];
   /** Finished bags: their scan landing ("Open REYES's bag"), where the Ready to ship step is. */
   links?: { href: string; label: string }[];
@@ -638,8 +638,10 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
       opened.length ? openBagsSentence(opened) : null,
       res.emailedOrders?.length ? EMAILED_TEXT : null,
     ].filter(Boolean).join(" ");
+    // The order now In Progress (its first card out of the bag): "CD-2549 is now In Progress."
+    const started = orderStartNotes(res.orderStarts);
     return {
-      state: { ...base, screen: ready, message: { tone: "ok", title: movedTitle(card, to), ...(sub ? { sub } : {}), card, until: now + MOVED_SHOW_MS } },
+      state: { ...base, screen: ready, message: { tone: "ok", title: movedTitle(card, to), ...(sub ? { sub } : {}), ...(started.length ? { lines: started } : {}), card, until: now + MOVED_SHOW_MS } },
       sound: "moved",
     };
   }

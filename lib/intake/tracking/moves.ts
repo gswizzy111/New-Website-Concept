@@ -4,6 +4,7 @@ import { normalizeCode } from "@/lib/intake/codes";
 import { cardStageState, furthestStageIndex } from "@/lib/intake/stage-plan";
 import { refreshBagCompletion } from "@/lib/intake/stages";
 import { completeOrdersIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
+import { ordersToStart, startOrders } from "@/lib/intake/order-start";
 import { chunks, loadOrdersContext, type OrdersContext } from "@/lib/intake/tracking/context";
 import { getLocationByCode, getLocationById } from "@/lib/intake/tracking/locations";
 import { checkScannerUse } from "@/lib/intake/scanners-server";
@@ -50,7 +51,13 @@ import type {
  *   8. bags (settleBags in bag-places.ts, best effort): a card that came out
  *      of its bag to a desk or holder files the bag in the Open bags box, and
  *      the answer says where each touched bag is (Done: "Put it back in
- *      REYES's bag: Open bags box, under R.").
+ *      REYES's bag: Open bags box, under R.");
+ *   9. orders (order-start.ts, best effort, owner Dec 1 2026): a card going
+ *      into a desk, holder or other card place makes its order In Progress
+ *      when it is still Cards Received, through setOrderStatus (the status
+ *      button's event and email); the answer's `orderStarts` says so ("CD-2549
+ *      is now In Progress."), and a failed status change is a line, never a
+ *      failed move.
  * A failed write stops there and answers 500; doing it again is safe (cards
  * already there at that step are left alone; a card already in its new slot
  * still gets its step).
@@ -425,8 +432,18 @@ async function planAndRun(
     : plan.results.length === 1 ? MOVED_MEANWHILE
     : `${plan.message} ${lost.size === 1 ? "1 card was" : `${lost.size} cards were`} moved by someone else just now: scan again.`;
   // Bags: a card out files its bag in the Open bags box; Done puts cards back in their bag (bag-places.ts)
-  const settled = await settleBags(admin, { action, target, moves: plan.moves.filter((m) => !lost.has(m.cardId)), ctx, by: input.by });
+  const saved = plan.moves.filter((m) => !lost.has(m.cardId));
+  const settled = await settleBags(admin, { action, target, moves: saved, ctx, by: input.by });
   const message = withBagSentences(line, settled.bags, settled.returned);
+  // The order: a card going into a card place makes a Cards Received order In Progress
+  // (order-start.ts, the status button's change; never throws: the move is saved either way)
+  const codes = new Map(ctx.cards.map((c) => [c.id, c.card_code]));
+  const orderStarts = await startOrders(
+    admin,
+    ordersToStart(target, saved, ctx.orders).map((c) => ({ ...c, cardCode: codes.get(c.cardId) ?? null, customerEmail: ctx.orders.get(c.orderId)?.customer_email ?? null })),
+    target?.name ?? null,
+    input.by,
+  );
   return {
     ok: true,
     location: target ? locationRef(target) : null,
@@ -437,6 +454,7 @@ async function planAndRun(
     bagsCompleted: run.bagsCompleted,
     freed: run.freed,
     ...(run.orderCompletions.length ? { orderCompletions: run.orderCompletions } : {}),
+    ...(orderStarts.length ? { orderStarts } : {}),
     ...(settled.bags.length ? { bags: settled.bags } : {}),
   };
 }

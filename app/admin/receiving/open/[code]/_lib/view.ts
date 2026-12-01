@@ -4,7 +4,7 @@ import { DNG_LABEL } from "@/lib/intake/no-work";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import {
   BAG_FINISHED_TEXT, bagPlaceOrNone, binAllowed, cardOutPhrase, doneCountText, isBackInBag, isReadyToShipPlace, openBagsSentence,
-  orderCompletionNotes, type ToneLine,
+  orderCompletionNotes, orderStartNotes, type ToneLine,
 } from "@/lib/intake/tracking/bag-home";
 import type { DeskCard } from "@/lib/intake/tracking/desk";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
@@ -355,7 +355,7 @@ export function moveChunks<T>(ids: readonly T[], size = MOVE_CHUNK): T[][] {
 
 /** One request of a chunked move: its answer, or the error of a request that failed as a whole (and how many cards it held). */
 export type MovePart =
-  | { ok: true; results: TrackActionResponse["results"]; bags?: TrackActionResponse["bags"] }
+  | { ok: true; results: TrackActionResponse["results"]; bags?: TrackActionResponse["bags"]; orderStarts?: TrackActionResponse["orderStarts"] }
   | { ok: false; error: string; count: number };
 
 /**
@@ -551,6 +551,11 @@ export function doneOutcome(parts: readonly DonePart[]): DoneOutcome {
     doneIds: good.map((r) => r.cardId),
     notes: orderCompletionNotes(oks.flatMap((p) => p.res.orderCompletions ?? [])),
   };
+}
+
+/** "CD-2549 is now In Progress." after a move to the desk started the order (lib/intake/order-start.ts); amber when it couldn't be. */
+export function startNotes(parts: readonly MovePart[]): ToneLine[] {
+  return orderStartNotes(parts.flatMap((p) => (p.ok ? p.orderStarts ?? [] : [])));
 }
 
 /** "Put the bag in the Open bags box, under R." after a move to the desk took cards out of their bag ("" when none did). */
