@@ -53,6 +53,7 @@ create unique index if not exists scanners_prefix_lower_key on public.scanners (
 create index if not exists scanners_assigned_username_idx on public.scanners (assigned_username);
 
 alter table public.scanners enable row level security;
+revoke all on public.scanners from anon, authenticated;
 
 -- ── 2. Which scanner made each move ─────────────────────────────────────────
 alter table public.card_moves add column if not exists scanner_id uuid;
