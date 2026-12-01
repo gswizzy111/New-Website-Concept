@@ -9,7 +9,9 @@ import { setCardStage } from "@/lib/intake/stages";
  * rule is the step picker's (setCardStage in lib/intake/stages.ts): only a
  * step past the furthest the card reached this round emails the customer
  * and shows on their order page; going back or re-entering a step is staff
- * only; a card already at that step changes nothing.
+ * only; a card already at that step changes nothing. A card in a
+ * work-station slot of another step comes out of it, out in hand
+ * (`released`, `freed`, left out when none; lib/intake/tracking/step-slot.ts).
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!(await isAdmin())) {
@@ -31,5 +33,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const by = (await getAdminSession())?.username ?? null;
   const result = await setCardStage(createAdminClient(), { orderId: id, cardId, stage, by });
   if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
-  return Response.json({ ok: true, emailed: result.emailed });
+  return Response.json({
+    ok: true,
+    emailed: result.emailed,
+    ...(result.released ? { released: result.released } : {}),
+    ...(result.freed ? { freed: result.freed } : {}),
+  });
 }
