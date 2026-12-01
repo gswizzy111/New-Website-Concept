@@ -27,6 +27,41 @@ export const LABEL_SHIPMENT_STATUSES: readonly BagShipmentStatus[] = ["purchased
 /** A claim older than this with no answer is stale: the purchase may or may not have gone through. */
 export const CLAIM_STALE_MS = 2 * 60_000;
 
+// ─── Ship together or separately (owner, Dec 1 2026) ────────────────────────
+
+/**
+ * How the customer asked for a mixed-tier order to come back
+ * (orders.return_ship_mode, 20261201_ship_together.sql): 'separate' = each
+ * tier as soon as it's done (one package per tier bag, as before), 'together'
+ * = everything in one package when all of it is done (return shipping charged
+ * once). Staff may still combine or split bags either way.
+ */
+export const RETURN_SHIP_MODES = ["separate", "together"] as const;
+export type ReturnShipMode = (typeof RETURN_SHIP_MODES)[number];
+
+/**
+ * The order's return ship mode: 'together' only when the column says so;
+ * 'separate' when it is 'separate', missing (migration not applied), null or
+ * anything else. Pure: safe in checkout, emails, client components.
+ */
+export function returnShipMode(order: { return_ship_mode?: string | null } | null | undefined): ReturnShipMode {
+  return order?.return_ship_mode === "together" ? "together" : "separate";
+}
+
+/** The orders.return_ship_mode column isn't in the database (yet): 20261201_ship_together.sql not applied. */
+export function isMissingShipModeColumn(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = error.message ?? "";
+  return /return_ship_mode/.test(msg) && (["42703", "PGRST204"].includes(error.code ?? "") || /does not exist|could not find|schema cache/i.test(msg));
+}
+
+/** The bag_shipments.package_id column isn't in the database (yet): 20261201_ship_together.sql not applied. */
+export function isMissingPackageColumn(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const msg = error.message ?? "";
+  return /package_id/.test(msg) && (["42703", "PGRST204"].includes(error.code ?? "") || /does not exist|could not find|schema cache/i.test(msg));
+}
+
 /** The bag_shipments table isn't in the database (yet): migration 20261125_bag_shipments.sql not applied (PGRST205 / 42P01). */
 export function isMissingShipmentsTable(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
