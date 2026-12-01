@@ -86,6 +86,13 @@ export type LocationRef = {
   stage: string | null;
 };
 
+/**
+ * A card taken out of a work-station slot because its step was changed by
+ * hand to another step (lib/intake/tracking/step-slot.ts): it is out, in
+ * hand (no place). `from`: the slot it left; `stage`: its step now (stored name).
+ */
+export type StepRelease = { cardId: string; code: string | null; from: LocationRef; stage: string };
+
 /** A place as the pages show it. */
 export type TrackLocation = {
   id: string;

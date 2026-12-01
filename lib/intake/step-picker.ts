@@ -2,7 +2,8 @@ import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import { DONE_LABEL } from "@/lib/intake/stage-plan";
 import type { OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { bagSentences, orderCompletionNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
-import type { TrackBagPlace } from "@/lib/intake/tracking/types";
+import { stepLeftSlotText } from "@/lib/intake/tracking/places";
+import type { StepRelease, TrackBagPlace } from "@/lib/intake/tracking/types";
 
 /**
  * The step picker's logic (StepPicker in components/intake/tracking-actions.tsx),
@@ -97,6 +98,8 @@ export type PickerResponse = {
   bagPlaces?: TrackBagPlace[];
   /** Done: the order auto-complete check ("Order completed. Pat Collector emailed."). */
   orderCompletion?: Pick<OrderAutoComplete, "completed" | "message">;
+  /** A step: cards taken out of a work-station slot of another step ("Took CD-2549-03 out of SLAB CRACK 01 (now Humidity Press). …"). */
+  released?: StepRelease[];
 };
 
 /** The picker's line after a tap, plus the order's line when Done completed it (or says why not). */
@@ -115,6 +118,8 @@ export function pickerOutcome(target: string, requested: number, res: PickerResp
   for (const s of res.skipped ?? []) skipped.set(s.reason ?? "", (skipped.get(s.reason ?? "") ?? 0) + 1);
   const n = (reason: string) => skipped.get(reason) ?? 0;
   const parts: string[] = [];
+  // Out of a slot of another step: where they are now, and where they go
+  const left = target === DONE_TARGET ? "" : stepLeftSlotText(res.released ?? []);
 
   if (moved) {
     if (target === DONE_TARGET) {
@@ -124,13 +129,14 @@ export function pickerOutcome(target: string, requested: number, res: PickerResp
       if (back) parts.push(back);
     } else {
       parts.push(requested === 1 && moved === 1 ? `Now at ${label}.` : `${cards(moved)} moved to ${label}.`);
+      if (left) parts.push(left);
     }
     if (target !== DONE_TARGET) {
       if (!fresh) parts.push("No customer email: they already heard about this step or a later one.");
       else if (res.emailed) parts.push(fresh === moved ? "Customer emailed." : `Customer emailed about ${fresh} of them.`);
     }
   } else if (n("already_there") && n("already_there") === (res.skipped ?? []).length) {
-    return { tone: "ok", text: `Already at ${label}.` };
+    return { tone: "ok", text: left ? `Already at ${label}. ${left}` : `Already at ${label}.` };
   } else if (n("done") && n("done") === (res.skipped ?? []).length) {
     return { tone: "ok", text: "Already done." };
   }

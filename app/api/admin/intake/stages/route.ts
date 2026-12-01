@@ -50,6 +50,10 @@ const Body = z
  * (`completed`, `emailed`, `message`). Cards marked done go back in their
  * bag (out of any holder or desk); `bagPlaces` (TrackBagPlace[]) says where
  * each bag is, for "Put it back in REYES's bag: Open bags box, under R."
+ * Cards at their new step that sat in a work-station slot of another step
+ * come out of it, out in hand: `released` (StepRelease[]: "Took CD-2549-03
+ * out of SLAB CRACK 01 (now Humidity Press). …") and `freed` (the slots now
+ * empty), both left out when none (lib/intake/tracking/step-slot.ts).
  */
 export async function POST(request: Request) {
   if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -59,9 +63,11 @@ export async function POST(request: Request) {
 
   const by = (await getAdminSession())?.username ?? null;
   const client = createAdminClient();
+  let scanner: string | null = null;
   if (scannerId) {
     const check = await checkScannerUse(client, scannerId, by);
     if (!check.ok) return Response.json({ error: check.error }, { status: check.status });
+    scanner = check.scannerId;
   }
   const result = await advanceCards(client, {
     orderId,
@@ -70,6 +76,7 @@ export async function POST(request: Request) {
     fromStages,
     toStage: toStage === "done" ? "complete" : toStage,
     by,
+    scannerId: scanner,
   });
   if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
 
@@ -83,5 +90,7 @@ export async function POST(request: Request) {
     bagsCompleted: result.bagsCompleted,
     ...(result.orderCompletion ? { orderCompletion: result.orderCompletion } : {}),
     ...(result.bagPlaces ? { bagPlaces: result.bagPlaces } : {}),
+    ...(result.released ? { released: result.released } : {}),
+    ...(result.freed ? { freed: result.freed } : {}),
   });
 }

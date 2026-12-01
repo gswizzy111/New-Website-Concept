@@ -3,7 +3,7 @@ import { isDay, weekday } from "@/lib/intake/business-days";
 import { isLocationCode, qrUrl } from "@/lib/intake/codes";
 import { DONE_LABEL, NOT_STARTED_LABEL } from "@/lib/intake/stage-plan";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
-import type { LocationKind, LocationRef, LocationRow, TrackLocation } from "@/lib/intake/tracking/types";
+import type { LocationKind, LocationRef, LocationRow, StepRelease, TrackLocation } from "@/lib/intake/tracking/types";
 import { LOCATION_KINDS } from "@/lib/intake/tracking/types";
 import { STATION_TYPES, stationName } from "@/lib/intake/tracking/stations";
 
@@ -163,6 +163,44 @@ export function locationRef(row: Pick<LocationRow, "id" | "code" | "name" | "kin
 /** A work-station slot (holds cards at a step), as opposed to a shelf, Done, Shipping or other place. */
 export function isSlot(loc: Pick<LocationRow, "kind"> | null | undefined): boolean {
   return loc?.kind === "station";
+}
+
+/**
+ * A step changed by hand (the Scan page's "Change step", the step picker, the
+ * order page's step buttons) takes the card out of a work-station slot that
+ * holds another step (owner, Dec 1 2026: "if It is in slab crack #1 and then
+ * i manually move it to humidity press, it moves away from slab crack #1").
+ * A desk, CRACKED AND WAITING, BOOK DRYING or any other non-station place
+ * keeps the card, and so does a slot at that same step, or no place (its bag).
+ */
+export function leavesSlotOnStep(loc: Pick<LocationRef, "kind" | "stage"> | null | undefined, stage: string): boolean {
+  return loc?.kind === "station" && loc.stage !== stage;
+}
+
+/**
+ * What staff read after a step change took cards out of their slots:
+ * "Took CD-2549-03 out of SLAB CRACK 01 (now Humidity Press). Scan the
+ * HUMIDITY PRESS slot to put it in." Several: "Took CD-2549-01, CD-2549-02
+ * out of SLAB CRACK 01 (now Humidity Press). Scan a HUMIDITY PRESS slot for
+ * each to put it in." (from different slots: "Took 2 cards out of their
+ * slots (now Humidity Press): CD-2549-01 from SLAB CRACK 01, CD-2549-02 from
+ * HUMIDOR 02. …"). One step per request (the first card's). "" for none.
+ */
+export function stepLeftSlotText(released: readonly Pick<StepRelease, "code" | "from" | "stage">[]): string {
+  if (!released.length) return "";
+  const stage = released[0].stage;
+  const now = `(now ${adminStageLabel(stage)})`;
+  const station = STATION_TYPES.find((t) => t.stage === stage);
+  const spots = station ? station.name.toUpperCase() : null;
+  const what = (r: Pick<StepRelease, "code">) => r.code ?? "the card";
+  if (released.length === 1) {
+    const r = released[0];
+    return `Took ${what(r)} out of ${r.from.name} ${now}.${spots ? ` Scan the ${spots} slot to put it in.` : ""}`;
+  }
+  const scan = spots ? ` Scan a ${spots} slot for each to put it in.` : "";
+  const froms = [...new Set(released.map((r) => r.from.name))];
+  if (froms.length === 1) return `Took ${released.map(what).join(", ")} out of ${froms[0]} ${now}.${scan}`;
+  return `Took ${released.length} cards out of their slots ${now}: ${released.map((r) => `${what(r)} from ${r.from.name}`).join(", ")}.${scan}`;
 }
 
 /** Room for `adding` more cards next to `holding` (capacity null = no limit). */
