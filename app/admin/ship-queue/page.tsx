@@ -1,4 +1,6 @@
+import { after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { syncShippedQuietly } from "@/lib/intake/shipping/ship-scan";
 import { ShipQueueStatusControl } from "./mark-shipped-button";
 import { ReturnLabelButton as KitReturnLabelButton } from "../shop-orders/return-label-button";
 import { ReturnLabelButton as RestorationReturnLabelButton } from "../orders/[id]/return-label-button";
@@ -54,6 +56,8 @@ export default async function ShipQueuePage({
   const activeTab = tab === "restoration" ? "restoration" : "kits";
 
   const admin = createAdminClient();
+  // Check Shippo tracking after the page is sent (bounded, never blocks or throws): scanned packages leave the queue
+  after(() => syncShippedQuietly(admin));
   const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
   const kitColumns = "id, customer_name, customer_email, customer_phone, shipping_address, items, created_at, status, return_label_url, labels, tracking_number";

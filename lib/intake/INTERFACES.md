@@ -1727,6 +1727,58 @@ rerunnable; NOT applied by agents: apply it before deploying this code):
   ship bin" (the bin is where a waiting bag waits) and the Bags board's Ready
   to ship section (each bag, with its packing page, which says it waits).
 
+## Shipped when the carrier scans it (Dec 1 2026)
+
+The owner: "can you make it so the ship que pulls data from shippo so when
+the labels show scanned at post office they leave the ship queue".
+`lib/intake/shipping/ship-scan.ts` (server) and `ship-scan-rules.ts` (pure).
+
+- **What is checked** (`loadScanCandidates`): bag labels `bag_shipments`
+  'purchased' with a tracking number, a package once through its lead
+  (`isPackageLead`); and whole-order labels (`orders.return_label_url`,
+  tracking `outbound_tracking_number` else `tracking_number`) of orders in
+  `SHIP_BACK_FROM` with no live bag label, whose label isn't a bag's, isn't a
+  replaced / voided / failed / claimed record, and has no purchase in
+  progress. Replaced and voided rows are never read. A label bought in the
+  last 15 minutes waits (`tooNewToCheck`; a whole-order label with no record
+  goes by the order's `updated_at`). Oldest purchase first; over the limit,
+  each half hour starts further along the list.
+- **Shippo**: `shippoTrack` = `shippo.trackingStatus.get(number, carrier)`
+  (GET /tracks/{carrier}/{number}, lib/shippo.ts, 8 s timeout, never cached;
+  carrier from `trackingCarrier`). "The carrier has it" (`firstScan`): any
+  event (history or the current status) TRANSIT, DELIVERED or RETURNED;
+  PRE_TRANSIT, UNKNOWN and FAILURE alone don't count.
+- **Marked shipped through the same code as a person**: a bag `markBagShipped`
+  (`by` "USPS scan": `shipped_by`, the packing page's "Shipped … by USPS
+  scan."), a whole-order label `setOrderStatus` shipped_back with its
+  tracking, `onlyIfCurrent` the status read. The candidate is read again
+  first (`stillWaiting`: same row, still 'purchased', same tracking; the
+  order: same status and tracking). Then one staff-only `shipped_by_tracking`
+  event: "Marked shipped automatically: USPS scanned it (Accepted at USPS
+  Origin Facility, Dec 1 3:12 PM)." (`autoShippedLine`, Shippo's first scan
+  and its New York time; "The customer's shipped email didn't send." added
+  when it didn't). Already shipped by someone else (`alreadyShipped`,
+  `skipped`): nothing written. DELIVERED already: then `syncBagDeliveries` /
+  `markRestorationsDelivered` (`onlyFrom` shipped_back) for just those.
+- **Runs** (`syncShippedFromTracking(admin, { limit, concurrency, budgetMs,
+  minIntervalMs?, source })`, never throws, preview mode does nothing): the
+  cron `/api/cron/sync-shipped` (CRON_SECRET, as refund-sync; 100 labels, 4
+  at a time, 20 s) from `netlify/functions/cron-sync-shipped.mjs` every 30
+  minutes; `POST /api/admin/ship-queue/check-tracking` (full admins; 40
+  labels, 20 s) answers `{ ok, checked, shipped (Bag IDs / order numbers),
+  notScanned: { code, purchasedAt }[], checkedAt }`; `syncShippedQuietly`
+  for the page's `after()` (25 labels, 10 s, skipped when checked in the
+  last 10 minutes: the run's start is written first). One label's error is
+  logged and the rest go on; a second run, or one at the same moment as a
+  person's Mark shipped, sends no second email (the conditional writes).
+- **Last check**: store_config `ship_tracking_checked_at` (ISO), written at
+  the end of every run (and at the start of a throttled one);
+  `readShipTrackingCheckedAt(admin)`.
+- **Not scanned yet**: `isNotScannedYet(purchasedAt, now, holidays?)` (pure):
+  more than 2 business days (New York, `business-days.ts`, the default
+  holidays) since the label was bought.
+- Tests: `tests/intake/sync-shipped.test.ts`.
+
 ## Changing a tier after receiving (lib/intake/retier.ts, retier-plan.ts)
 
 Owner, Nov 28 2026: "I want to be able to change tiers after recieiving the
