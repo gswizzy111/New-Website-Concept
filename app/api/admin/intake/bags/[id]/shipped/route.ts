@@ -8,7 +8,9 @@ import { markBagShipped } from "@/lib/intake/shipping/bag-shipments";
  * with this bag's tracking, once (a second tap answers alreadyShipped and
  * sends nothing). When every bag of the order with live cards has shipped,
  * the order becomes Shipped Back through lib/order-status.ts (no second
- * customer email). Full admins only; no body.
+ * customer email). A bag shipped together with others (one label): every
+ * bag of its package is marked shipped, with ONE email listing every card.
+ * Full admins only; no body.
  */
 
 export const dynamic = "force-dynamic";

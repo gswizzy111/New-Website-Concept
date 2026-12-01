@@ -1,7 +1,7 @@
 import { getTierById, getCardPriceCents } from "@/lib/restoration-tiers";
 import { SIGNATURE_FEE_CENTS } from "@/lib/site-config";
 import { bulkDiscountPercent, isBulkEligible } from "@/lib/bulk-pricing";
-import { returnGroups, returnShipmentCount, shippingCharge, type ShippingCharge } from "@/lib/return-shipping";
+import { chosenReturnShipMode, returnGroups, returnShipmentsCharged, shippingCharge, type ReturnShipMode, type ShippingCharge } from "@/lib/return-shipping";
 import type { CardEntry, ShippingRate } from "@/lib/types";
 import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers";
 
@@ -46,6 +46,11 @@ interface OrderTotalsInput {
   instagramFeature: boolean;
   giftCardAmountCents: number;
   tipCents?: number;
+  /**
+   * Cards on 2+ tiers: how they come back (lib/return-shipping.ts). Missing or
+   * 'separate': one package per tier, as before; 'together': one package.
+   */
+  returnShipMode?: ReturnShipMode;
 }
 
 /** A tier with the admin's prices when they're known, else its defaults. */
@@ -84,10 +89,13 @@ export function computeOrderTotals(input: OrderTotalsInput) {
   const taxCents = Math.round((subtotal - discountCents) * TAX_RATE);
   // The prepaid label (to us and back), or the trip back for self-ship. Cards
   // on more than one tier come back in one package per tier, each at the same
-  // rate (lib/return-shipping.ts, as the checkout route charges it). A rate
-  // saved before trip_cents existed keeps its own amount.
-  const returnTierGroups = returnGroups(cards.map((c) => c.tier ?? selectedTier));
-  const returnShipments = returnShipmentCount(cards.map((c) => c.tier ?? selectedTier));
+  // rate, unless the customer asked for everything together: one package
+  // (lib/return-shipping.ts, as the checkout route charges it). A rate saved
+  // before trip_cents existed keeps its own amount.
+  const cardTiers = cards.map((c) => c.tier ?? selectedTier);
+  const returnTierGroups = returnGroups(cardTiers);
+  const returnShipMode = chosenReturnShipMode(input.returnShipMode, cardTiers);
+  const returnShipments = returnShipmentsCharged(cardTiers, returnShipMode);
   const shipping: ShippingCharge | null = input.shippingMethod && input.selectedRate && input.selectedRate.trip_cents != null
     ? shippingCharge(input.shippingMethod, input.selectedRate.trip_cents, returnShipments)
     : null;
@@ -118,9 +126,12 @@ export function computeOrderTotals(input: OrderTotalsInput) {
     shippingCents,
     /** The trip to us and each package back, once a rate is picked (null before, or for a rate saved without trip_cents) */
     shipping,
-    /** The tiers that each come back in their own package, in bag order */
+    /** The tiers on the order, in bag order (each its own package unless 'together') */
     returnTierGroups,
+    /** The packages back charged: one per tier group, or 1 for 'together' */
     returnShipments,
+    /** How the cards come back: 'together' only when asked for on 2+ tiers */
+    returnShipMode,
     signatureCents,
     insuranceCents: input.insuranceCents,
     slabCrackCount,

@@ -16,7 +16,7 @@ import type { InsuranceType } from "@/lib/types";
 import { CHOICE, CHOICE_FOCUS, CHOICE_ON, FORM_PANEL, BLOCK_TITLE, NOTE_OK, STEP_TITLE, TEXT_ACTION } from "@/components/checkout/form-styles";
 import { cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
-import { returnBagsLabel } from "@/lib/return-shipping";
+import { returnBagsLabel, type ReturnShipMode } from "@/lib/return-shipping";
 import { tierFor } from "@/lib/order-totals";
 
 const INSURANCE_OPTION_LABELS: Record<Exclude<InsuranceType, "none">, { label: string; sub: string }> = {
@@ -64,6 +64,8 @@ interface StepReviewProps {
   onSignatureConfirmationChange: (v: boolean) => void;
   loyaltyDiscountPercent: number;
   onLoyaltyDiscountChange: (pct: number) => void;
+  /** Cards on 2+ tiers: each tier separately (the default) or everything together in one package */
+  returnShipMode?: ReturnShipMode;
 }
 
 export function StepReview({
@@ -98,6 +100,7 @@ export function StepReview({
   onSignatureConfirmationChange,
   loyaltyDiscountPercent,
   onLoyaltyDiscountChange,
+  returnShipMode,
 }: StepReviewProps) {
   const [codeStatus, setCodeStatus] = useState<"idle" | "valid" | "invalid">("idle");
   const [codeName, setCodeName] = useState("");
@@ -267,12 +270,16 @@ export function StepReview({
     instagramFeature,
     giftCardAmountCents,
     tipCents,
+    returnShipMode,
   });
   // The totals themselves (with any tip) are in the order summary beside this step
   const { discountKind, discountPercentApplied, bulkPercent } = totals;
   const gcApplied = totals.giftCardCents;
-  // Cards on more than one tier come back in one package per tier (lib/return-shipping.ts)
-  const packagesBack = totals.shipping && totals.returnShipments > 1
+  // Cards on more than one tier come back in one package per tier, or all
+  // together in one when the customer chose that (lib/return-shipping.ts)
+  const packagesBack = totals.shipping && totals.returnShipMode === "together"
+    ? " (1 package back: everything together)"
+    : totals.shipping && totals.returnShipments > 1
     ? ` (${totals.returnShipments} packages back: ${returnBagsLabel(totals.returnTierGroups, (t) => tierFor(t as RestorationTierId, tiers)?.name)})`
     : "";
 

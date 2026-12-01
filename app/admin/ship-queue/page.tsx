@@ -417,12 +417,16 @@ const BAG_STATE: Record<"purchased" | "claimed" | "stale" | "ready" | "work", { 
  * One bag of a restoration order (each bag ships on its own when it's done):
  * the same card as a whole order, with its Bag ID, its cards and a link to
  * its packing page (buy the label, print it, Mark shipped) instead of the
- * label button.
+ * label button. Bags that go in one package (one label: staff combined them,
+ * or the customer asked for everything together) are one entry naming every
+ * bag, with every card in the package.
  */
 function BagEntry({ bag }: { bag: ShipQueueBag }) {
   const state = bag.shipment ? (bag.shipment.status === "claimed" && bag.shipment.stale ? "stale" : bag.shipment.status) : bag.finished ? "ready" : "work";
   const chip = BAG_STATE[state];
   const addr = bag.address;
+  const several = bag.packageBags.length > 0;
+  const allBags = [{ bagCode: bag.bagCode, tier: bag.tier, tierName: bag.tierName }, ...bag.packageBags];
   return (
     <div className={`bg-white rounded-xl border-2 p-6 ${bag.shipment ? "border-blue-200" : bag.finished ? "border-green-200" : "border-amber-200"}`}>
       <div className="flex flex-col gap-4">
@@ -434,11 +438,21 @@ function BagEntry({ bag }: { bag: ShipQueueBag }) {
                 {bag.customerName}
               </AdminLink>
               <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${chip.cls}`}>{chip.text(bag)}</span>
-              <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_COLORS[bag.tier] ?? "bg-gray-100 text-gray-700"}`}>
-                {bag.tierName}
-              </span>
-              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">Bag {bag.bagCode}</span>
+              {allBags.map((b) => (
+                <span key={b.bagCode} className="inline-flex items-center gap-1">
+                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_COLORS[b.tier] ?? "bg-gray-100 text-gray-700"}`}>
+                    {b.tierName}
+                  </span>
+                  <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">Bag {b.bagCode}</span>
+                </span>
+              ))}
             </div>
+            {several && (
+              <p className="text-xs font-bold text-blue-800 mb-1" data-ship-together>
+                One package: {allBags.length} bags, one label
+                {bag.shipMode === "together" ? " · The customer asked for everything together" : ""}
+              </p>
+            )}
             <p className="text-sm text-muted-foreground">{bag.customerEmail}</p>
             <AdminLink href={`/admin/orders/${bag.orderId}`} className="text-xs font-mono text-primary hover:underline">
               #{bag.orderNumber}
@@ -462,7 +476,7 @@ function BagEntry({ bag }: { bag: ShipQueueBag }) {
           <div className="border border-border rounded-lg overflow-hidden">
             <div className="bg-secondary/50 px-3 py-1.5 flex items-center justify-between">
               <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
-                Cards in this bag ({bag.cards.length})
+                {several ? `Cards in this package (${bag.cards.length})` : `Cards in this bag (${bag.cards.length})`}
               </p>
               {bag.finished && (
                 <span className="text-[10px] font-bold text-green-700 flex items-center gap-1">
@@ -479,9 +493,9 @@ function BagEntry({ bag }: { bag: ShipQueueBag }) {
                     <p className={`text-sm font-semibold truncate ${card.done ? "text-green-700 line-through decoration-green-400" : "text-foreground"}`}>
                       {card.name}
                     </p>
-                    {(card.set || card.year) && (
+                    {(card.set || card.year || card.bagCode) && (
                       <p className="text-xs text-muted-foreground truncate">
-                        {[card.set, card.year].filter(Boolean).join(" · ")}
+                        {[card.bagCode ? `Bag ${card.bagCode}` : null, card.set, card.year].filter(Boolean).join(" · ")}
                       </p>
                     )}
                   </div>
@@ -507,7 +521,7 @@ function BagEntry({ bag }: { bag: ShipQueueBag }) {
             href={bag.packHref}
             className="text-sm font-bold px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition-opacity w-fit"
           >
-            {bag.shipment?.status === "purchased" ? "Print label and mark shipped →" : "Pack and ship this bag →"}
+            {bag.shipment?.status === "purchased" ? "Print label and mark shipped →" : several ? "Pack and ship these bags together →" : "Pack and ship this bag →"}
           </AdminLink>
           {bag.shipment?.trackingNumber && (
             <span className="text-xs text-muted-foreground">

@@ -1260,7 +1260,8 @@ carrier, service, tracking_number, tracking_url, label_url, shippo
 transaction / rate ids, cost_cents, insurance_cents, order_label,
 claimed_at, purchased_at, shipped_at, delivered_at, email_sent_at,
 created_by, shipped_by, error, replaced_at, replaced_by, replaced_reason
-`came_back | lost | other`, replaced_note, replaces_id). One live row
+`came_back | lost | other`, replaced_note, replaces_id; `package_id` since 20261201_ship_together.sql:
+"Ship together or separately" below). One live row
 (claimed..delivered) per bag (partial unique index); one live `order_label`
 row per order (a replaced row keeps its flag as history); a trigger checks
 the bag belongs to the order. A row with `bag_id` null is the order page's
@@ -1472,6 +1473,197 @@ found"). Phone first, one step at a time from the packing API's `next`:
   the Bags board's Ready to ship section links "Pack and ship" per bag and
   leaves out shipped bags (`loadBagShipStates` in
   `lib/intake/shipping/bag-states.ts`, both).
+
+## Ship together or separately (Dec 1 2026)
+
+The owner: "I want there to be an option to ship gold and silver orders or
+bronze and silver, etc... together instead of only seperate. should be
+options for both". Both exist: the customer picks at checkout, and staff can
+combine or split bags of any order whatever was picked.
+
+**Schema** (`supabase/migrations/20261201_ship_together.sql`, additive,
+rerunnable; NOT applied by agents: apply it before deploying this code):
+
+- `orders.return_ship_mode` text not null default `'separate'`, check
+  `('separate', 'together')`: the customer's choice at checkout (mixed-tier
+  restoration, restoration + prep: anything charged 2+ return packages).
+  `'separate'` = each tier as soon as it's done (one package per tier bag, as
+  before); `'together'` = everything in one package when all of it is done
+  (`return_shipments_charged` = 1). Written by checkout (part B), read here.
+  `returnShipMode(order)` (`lib/intake/shipping/types.ts`, pure) is the one
+  reader: `'together'` only when the column says so, else `'separate'`
+  (missing column, null, anything else). `shipModeText(mode)`: "Everything
+  together in one package" / "Each tier as soon as it's done".
+- `bag_shipments.package_id` uuid: several bags in ONE package (one label).
+  Every bag keeps its own row (so the one-live-per-bag index, the ship
+  checks, Mark shipped, the delivered sync and every "has this bag shipped?"
+  reader work unchanged); the rows of one package share `package_id`, which
+  is the id of the row that bought the label (the **lead**: it holds
+  `cost_cents` and `insurance_cents`; the others carry the same label,
+  tracking, carrier and status with no cost, so a label is never counted
+  twice). A bag shipped alone keeps it null, exactly as before. Check
+  `package_id is null or bag_id is not null`; a trigger
+  (`bag_shipments_package_guard`, own search_path) keeps a package in one
+  order. Helpers (pure): `packageKey`, `isPackageLead`, `packageRowsOf`,
+  `bagCodesText`, `PACKAGE_COLUMNS` (`SHIPMENT_COLUMNS` + `package_id`).
+
+**Engine** (`lib/intake/shipping/bag-shipments.ts`):
+
+- `buyBagLabel(admin, { bagId, together?: bagIds[] , ... })` (POST
+  ship-label `{ together }`, parsed by `parseTogether`: uuids, no repeats, at
+  most 12): ONE label for the bag and the ticked bags. Each must be a bag of
+  the order that goes back (`returningBags`), done and in its bag (its ship
+  check), with no live label of its own; the status / whole-order label /
+  address checks are the bag's as before. A refusal names the bag ("Bag
+  CD-2549-B: 1 card isn't marked done yet (Eevee).", "Bag CD-2549-S already
+  has its own return label. Untick it. Nothing was bought.") and claims
+  nothing.
+- **Claim before buying**: every row of the package is inserted `claimed` in
+  ONE insert (explicit ids, same columns on every row) before Shippo is
+  called, so a bag that already has a live label or another tap's claim
+  fails the whole insert (unique index) and nothing is bought; two taps, or
+  two bags of the same package at once, buy one label (the loser gets 409
+  `inProgress`, or 200 `existing` once bought). The order page's whole-order
+  label still checks after its own claim (`bagLabelsLive`) and the bag side
+  after its own (`readOrderClaim`). Shippo metadata `Bags CD-2549-G
+  CD-2549-S` (lead first, then by Bag ID; a bag alone: `Bag CD-2549-G` as
+  before), so a stale package claim is settled from Shippo's history on every
+  bag; a release, a drop or a definite failure releases every claim of the
+  package. Customs: the package's cards (every card of the order when the
+  package is the whole order); insurance: the package's share of the paid
+  insurance by declared value (the whole value for the whole order).
+- A bag whose live row isn't its package's lead is handled through the lead:
+  buying, saving an unsaved label, "Buy another return label" and Mark
+  shipped on ANY bag of the package act on the package (the same package
+  asked again is a repeat; a different `together` is refused). A bag a step
+  behind its lead (its save didn't reach it) takes the lead's label and
+  status (`settlePackage`, on the packing GET, a tap or Mark shipped); one
+  whose lead was given up is released (it bought nothing).
+- **Mark shipped** moves every row of the package `purchased -> shipped` in
+  one statement (one tap wins: ONE email), `email_sent_at` on every row. The
+  email lists every card of the package (the package isn't the whole order:
+  "This package has 3 of your cards: … Your other cards will ship
+  separately." / "It's the last package of your order."; the package is the
+  whole order: "Everything comes back together in this one package: all 5
+  of your cards (…)."); one `bag_shipped` event (customer visible only when
+  the order goes in more than one package). Shipped back as before when
+  every bag has shipped (the package's tracking).
+- **Another label** for a package (from any of its bags' rows): every row
+  of the package is set aside (`replaced`, one statement), the order is
+  reopened as before (its label fields move to another package's lead, never
+  a row of the replaced package), and ONE new label is bought for the same
+  bags (each row's `replaces_id` points to its own earlier row).
+- **A package given up or set aside is bought again whole**: when this bag
+  has nothing live and its newest try was a package's (a claim released
+  after it never finished, a purchase Shippo refused, or a label set aside
+  for another one), a buy with no `together` seeds it from that package
+  (`abandonedPackage`): the stale retry ("Yes, buy again" posts only
+  `retryStaleClaim`) and a second tap or stale "Buy another return label"
+  form buy ONE label for the same bags, and two such taps claim the same
+  bags and collide on the one-live-per-bag index. A mate whose row of that
+  package is still `claimed` (another tap releasing it) answers 409
+  `inProgress`, never this bag alone; one that got its own label since, or no
+  longer goes back, stays out. `split: true` buys this bag alone.
+- **Splitting a 'together' order takes an explicit `split: true`** (POST
+  ship-label `{ split }`): a label that leaves out a bag of the order still
+  to ship (no label of its own) is refused 409 `{ error, splitNeeded: true,
+  leftOut: [Bag IDs] }`: "The customer asked for everything in one package.
+  Bag CD-2549-S is ready to go in it too: tick it to buy one label for every
+  bag, or choose "Ship this bag on its own" to split it. Nothing was
+  bought." (or "…and bag CD-2549-S isn't ready yet. To ship this bag on its
+  own now, choose "Ship this bag now"."). Not asked for another label of a
+  bag that already went alone, or the retry of its own (solo) purchase that
+  never finished. `TogetherBag.hasLabel`; `leftOutOf(together, ticked)` and
+  `partialQuestion(codes, leftOut)` in `packing-view.ts`.
+- A **'together'** order: a bag that is ready and has no label waits while
+  another bag with no label isn't ready (`PackingResponse.together.waiting`,
+  `OrderBagLabel.waiting`: "The customer asked for everything in one
+  package, so this bag waits for CD-2549-S (1 of 2 done). Keep it in the
+  Ready to ship bin, or ship it now on its own."); `next` stays `buy`, so
+  staff can still split ("Ship this bag now", asks first). Once every bag is
+  ready, its packing page ticks the others (`together.suggested`) and the
+  order page's `suggestedTogether` holds every bag. After "Buy another
+  return label" on a package whose purchase failed, the set-aside package's
+  bags are suggested together again.
+- `PackingResponse.together` (`ShipTogether`): `mode`, `ready` (the
+  migration), `packagesPaid` (`packagesPaidFor`), `others` (`TogetherBag`:
+  each other returning bag, `canJoin`, `why`: "2 of 3 done", "Has its own
+  label (not shipped)", "In this package", …), `suggested`, `waiting`,
+  `packageBags` (the bags of this bag's package when it holds 2+).
+  `PackingResponse.shipment` on any bag of a package shows the lead's cost
+  and insured value; `history` lists the package once, naming every bag.
+  `OrderReturnShipping` adds `shipMode`, `packagesReady`,
+  `suggestedTogether`; each `OrderBagLabel` adds `packageBags` (the other
+  bags of its package) and `waiting`. `BuyBagLabelResponse` /
+  `MarkShippedResponse` add `packageBags` (Bag IDs) for a package.
+- `labelHistory` collapses a package to its lead's entry with `packageBags`;
+  `returnPackagesToShow` and `loadReturnPackages` (customer pages) count a
+  package once and list the cards of every bag in it (a whole-order package
+  is the order's single tracking, as before). `packageSummaries` carry
+  `packageId`; `packagesHeadline` counts a package once.
+- **No refund or charge** when staff combine or split: the screens say
+  "Customer paid for N return packages" (`paidPackagesText`) and "Combining
+  or splitting bags doesn't refund or charge the customer anything."
+  (`TOGETHER_MONEY_NOTE`).
+- **Before the migration**: every read falls back (`isMissingPackageColumn`
+  checked BEFORE `isMissingShipmentsTable`, whose message test would also
+  match a missing column); every order reads as 'separate', `together.ready`
+  false (no ticks), and a `together` request is refused 409 `{ error:
+  TOGETHER_MIGRATION_ERROR, packagesReady: false }` before any claim. One bag
+  at a time works exactly as before.
+
+**Screens**:
+
+- Packing page: the buy step shows "Ship together with" (the order's other
+  bags, ticked per `suggested`, disabled ones with their `why`, then what the
+  customer paid for and the no-refund line); the button reads "Buy one label
+  for 3 bags" ("Buy return label" with none ticked) and "Buy this label for 3
+  bags" after Choose another rate; both post `together`. On a 'together'
+  order a label that leaves a bag out asks first (`partialQuestion`; with
+  none ticked the button is the secondary "Ship this bag on its own") and
+  posts `split: true`; a suggested bag unticked on another order posts
+  `split: true` too (only what is ticked is bought). A waiting 'together'
+  bag: "Waits for the other bags" with the sentence and "Ship this bag now"
+  (asks first, then buys it alone with `split: true`). A package's label: "One package: bags
+  CD-2549-G + CD-2549-S. Put every bag's cards in it.", Mark shipped asks
+  "Mark this package (bags …) shipped? …"; the packages list says "In one
+  package with …"; "Customer chose: …" under the person.
+- Order page (`components/intake/order-bag-labels.tsx`, the `together` prop
+  from `loadOrderReturnShipping`): "Customer chose: …", "Customer paid for N
+  return packages. Combining or splitting bags doesn't refund or charge the
+  customer anything.", and with 2+ bags buyable "Ship together (one label)":
+  a tick per buyable bag, "Buy one label for N bags", then "Buy ONE return
+  label for bags … ? They go back in one package. Customer paid for …" and
+  "Yes, buy one label" (POST on the first ticked bag with `together`: the
+  rest; on a 'together' order a choice that leaves a bag out asks with
+  `partialQuestion` and posts `split: true`). Each row of a package says "In
+  one package with …". On a 'together' order with other bags still to ship,
+  a row's own button is the secondary "Ship this bag on its own" ("Ship this
+  bag now" while it waits), asks the split question ("Yes, ship it on its
+  own") and posts `split: true`; a row of a set-aside package suggested
+  again buys "on its own" with `split: true`. The header keeps "Bags (N,
+  one label each)" and "N of M shipped" until bags are combined ("Bags (N)",
+  "N of M packages shipped"). The label history names every bag of a package.
+- Ship queue (`loadShipQueueBags`): a package (bought or being bought) is ONE
+  entry (its lead; `packageBags` the others; every card, each with its
+  `bagCode`); a 'together' order's bags with no label are one entry once
+  every one is ready (or the order is Completed), and nothing while some
+  aren't (the order stays out of the whole-order list). The page shows
+  "One package: N bags, one label" and "Pack and ship these bags together →".
+- Tests: `tests/intake/ship-together.test.ts`; e2e
+  `node tests/intake/e2e/ship-together.mjs` (`ship-together-pack`,
+  `ship-together-order-page`, `ship-together-phone`).
+- Claim documents (`lib/claim-documents`): `collapsePackages` (pure, in
+  `model.ts`) makes the bags of one package ONE block: the lead's carrier,
+  service, tracking, cost and insurance, "Package: 1: bags CD-2549-G +
+  CD-2549-S (one package)" (`ClaimBagShipment.bag_codes`); the loader reads
+  `id, package_id` and falls back without them before the migration.
+- `sync-return-tracking` fills every row of a package but writes the
+  customer's "Return tracking number synced" line once, for the lead
+  (`shipmentsMissingTracking` returns `package_id`; `isPackageLead`).
+- Left as they were: the done flow's "Bag finished: put it in the Ready to
+  ship bin" (the bin is where a waiting bag waits) and the Bags board's Ready
+  to ship section (each bag, with its packing page, which says it waits).
 
 ## Changing a tier after receiving (lib/intake/retier.ts, retier-plan.ts)
 

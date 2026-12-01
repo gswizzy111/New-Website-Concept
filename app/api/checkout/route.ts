@@ -28,8 +28,10 @@ import { withRefusalTracking } from "@/lib/checkout-funnel-server";
 import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 import {
-  isMissingColumnError, returnBagsLabel, returnGroups, returnShipmentCount, returnShippingName, shippingCharge,
+  chosenReturnShipMode, isMissingColumnError, returnBagsLabel, returnGroups, returnShipmentsCharged, returnShippingName, shippingCharge,
+  type ReturnShipMode,
 } from "@/lib/return-shipping";
+import { shipTogetherColumn } from "@/lib/return-ship-mode";
 
 const AddressSchema = z.object({
   street1: z.string().min(1),
@@ -83,6 +85,8 @@ const BodySchema = z.object({
   add_signature_confirmation: z.boolean().optional(),
   // The optional tip (review step), as on the old site
   tip_cents: z.number().int().min(0).max(MAX_TIP_CENTS).optional(),
+  // Cards on 2+ tiers: how they come back (lib/return-shipping.ts). Missing: 'separate', as before
+  return_ship_mode: z.enum(["separate", "together"]).optional(),
 }).extend(SigningSchema.shape);
 
 // Records refusals for the admin's Checkout Funnel (lib/checkout-funnel-server.ts)
@@ -166,9 +170,35 @@ async function createRestorationCheckout(request: Request) {
   const uniqueTiers = [...new Set(cardTiers)] as RestorationTierId[];
   const isMixed = uniqueTiers.length > 1;
   // Each tier ships back in its own bag, so one package back per tier
-  // (lib/return-shipping.ts). One tier: one package, priced as always.
+  // (lib/return-shipping.ts). One tier: one package, priced as always. Cards
+  // on 2+ tiers can instead come back together, in one package charged once
+  // (the owner, Dec 1 2026), once orders.return_ship_mode exists to record it
+  // (supabase/migrations/20261201_ship_together.sql).
   const returnTierGroups = returnGroups(cardTiers);
-  const returnShipments = returnShipmentCount(cardTiers);
+  let returnShipMode: ReturnShipMode = chosenReturnShipMode(data.return_ship_mode, cardTiers);
+  /** 'together' was asked for and can't be recorded yet (the column is missing): priced per tier, as before */
+  let togetherUnavailable = false;
+  if (returnShipMode === "together") {
+    const column = await shipTogetherColumn(admin);
+    if (column === "error") {
+      // The check itself failed: never charge per tier for a customer who
+      // chose one package. Nothing is saved or charged; they try again.
+      return Response.json({ error: "Couldn't confirm your return-shipping choice. Please try again.", code: "RETURN_SHIP_MODE_UNAVAILABLE" }, { status: 503 });
+    }
+    if (column === "missing") {
+      returnShipMode = "separate";
+      togetherUnavailable = true;
+    }
+  }
+  const together = returnShipMode === "together";
+  /**
+   * Cards on 2+ tiers and the builder asked how they come back (it only does
+   * once the column exists): the signed text says what was chosen. Without
+   * the question, or when 'together' couldn't be recorded yet, the text is
+   * exactly as before: it never claims a choice the customer didn't make.
+   */
+  const shipModeChosen = returnTierGroups.length > 1 && data.return_ship_mode !== undefined && !togetherUnavailable;
+  const returnShipments = returnShipmentsCharged(cardTiers, returnShipMode);
 
   // The admin's tier settings: open or closed, slots, and the prices charged
   // (restoration_settings over the defaults). Never priced without them.
@@ -321,6 +351,8 @@ async function createRestorationCheckout(request: Request) {
   const shippingCents = shipping.totalCents;
   // "Gold bag, Silver bag" (the tiers as the admin names them)
   const returnBags = returnBagsLabel(returnTierGroups, (t) => liveTier(t as RestorationTierId).name);
+  // The signed text's return line when everything comes back together
+  const togetherLineName = `Return shipping, 1 package (everything together: ${returnBags})`;
   data.shipping_rate = { ...data.shipping_rate!, amount_cents: shippingCents, carrier: rate.carrier, service_level: rate.serviceLevel };
   const isDomesticBuyLabel = data.shipping_method === "buy_label" && !isInternational;
   const signatureFeeCents = isDomesticBuyLabel && data.add_signature_confirmation ? SIGNATURE_FEE_CENTS : 0;
@@ -441,15 +473,24 @@ async function createRestorationCheckout(request: Request) {
     // The packages back the customer paid for, for the per-bag return labels
     // (only set past one: an order without it paid for one, as every order before)
     ...(returnShipments > 1 ? { return_shipments_charged: returnShipments } : {}),
+    // Everything back together in one package (only sent then: the column's
+    // default is 'separate', and it may not exist yet)
+    ...(together ? { return_ship_mode: "together", return_shipments_charged: 1 } : {}),
   };
 
   // Create order in DB
   const insertOrder = () => admin.from("orders").insert(orderPayload).select("id, order_number").single();
   let inserted = await insertOrder();
-  if (inserted.error && "return_shipments_charged" in orderPayload && isMissingColumnError(inserted.error, "return_shipments_charged")) {
-    // Before supabase/migrations/20261128_return_shipments.sql: the count stays
-    // in the order's history, the Stripe metadata and the signed text
-    delete orderPayload.return_shipments_charged;
+  // Before supabase/migrations/20261128_return_shipments.sql (or
+  // 20261201_ship_together.sql): the count and the choice stay in the
+  // order's history, the Stripe metadata and the signed text. The together
+  // choice was checked against its column above, so missing it here means a
+  // migration rolled back in between: said in the logs.
+  for (let tries = 0; inserted.error && tries < 2; tries++) {
+    const column = ["return_shipments_charged", "return_ship_mode"].find((c) => c in orderPayload && isMissingColumnError(inserted.error, c));
+    if (!column) break;
+    if (column === "return_ship_mode") console.error("Checkout: orders.return_ship_mode is missing; order saved without the together choice");
+    delete orderPayload[column];
     inserted = await insertOrder();
   }
   const { data: order, error: orderErr } = inserted;
@@ -581,9 +622,9 @@ async function createRestorationCheckout(request: Request) {
     is_customer_visible: false,
     // One package back per tier: what checkout charged for them, readable
     // before the return_shipments_charged column exists (add-cards prices an
-    // extra package from it)
-    ...(returnShipments > 1
-      ? { metadata: { return_shipments: returnShipments, return_trip_cents: shipping.tripCents, return_tiers: returnTierGroups } }
+    // extra package from it); everything together: one package, said so
+    ...(returnShipments > 1 || together
+      ? { metadata: { return_shipments: returnShipments, return_trip_cents: shipping.tripCents, return_tiers: returnTierGroups, ...(together ? { return_ship_mode: "together" } : {}) } }
       : {}),
   });
 
@@ -605,18 +646,26 @@ async function createRestorationCheckout(request: Request) {
       ...(discountCents > 0 ? [{ name: "Discount", cents: -discountCents }] : []),
       ...(instagramFeeCents > 0 ? [{ name: "Instagram Feature (card in a video)", cents: instagramFeeCents }] : []),
       // One tier: one package back, as always. More: one package back per
-      // tier, each at the same rate ("Return shipping × 2 (Gold bag, Silver bag)")
+      // tier, each at the same rate ("Return shipping × 2 (Gold bag, Silver bag)"),
+      // or all of them in one package when the customer asked for that
       ...(data.shipping_method === "buy_label"
         ? returnShipments > 1
           ? [
               { name: "Prepaid shipping label, to us", cents: shipping.inboundCents },
               { name: `${returnShippingName(returnShipments, returnBags)}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}, ${usd(shipping.tripCents)} each`, cents: shipping.returnCents },
             ]
+          : together
+          ? [
+              { name: "Prepaid shipping label, to us", cents: shipping.inboundCents },
+              { name: `${togetherLineName}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`, cents: shipping.returnCents },
+            ]
           : [{ name: "Prepaid shipping label, to us and back", cents: shippingCents }]
         : [
             { name: "Shipping to us: you send the cards yourself" },
             returnShipments > 1
               ? { name: `${returnShippingName(returnShipments, returnBags)}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}, ${usd(shipping.tripCents)} each`, cents: shipping.returnCents }
+              : together
+              ? { name: `${togetherLineName}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`, cents: shipping.returnCents }
               : { name: `Return shipping to you, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`, cents: shippingCents },
           ]),
       ...(signatureFeeCents > 0 ? [{ name: "Signature confirmation", cents: signatureFeeCents }] : []),
@@ -630,6 +679,9 @@ async function createRestorationCheckout(request: Request) {
     total_cents: totalCents,
     choices: signingChoices(data),
     ...(returnShipments > 1 ? { return_shipping: { packages: returnShipments, trip_cents: shipping.tripCents, tiers: returnTierGroups } } : {}),
+    ...(together ? { return_shipping: { packages: 1, trip_cents: shipping.tripCents, tiers: returnTierGroups, mode: "together" as const } } : {}),
+    // Cards on 2+ tiers: one plain line saying how they come back
+    ...(shipModeChosen ? { return_ship_mode: returnShipMode } : {}),
   };
 
   // The signatures and consents must be on file before payment
@@ -697,9 +749,10 @@ async function createRestorationCheckout(request: Request) {
     quantity: 1,
   });
 
-  if (shippingCents > 0 && returnShipments > 1) {
+  if (shippingCents > 0 && (returnShipments > 1 || together)) {
     // One package back per tier: the trip to us (prepaid label) once, and the
-    // same rate for each package back, so the lines add up to shippingCents
+    // same rate for each package back, so the lines add up to shippingCents.
+    // Everything together: the same, with one package back
     const service = `${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`;
     if (shipping.inboundCents > 0) {
       lineItems.push({
@@ -708,7 +761,11 @@ async function createRestorationCheckout(request: Request) {
       });
     }
     lineItems.push({
-      price_data: { currency: "usd", product_data: { name: `Return Shipping, ${service} (${returnBags})` }, unit_amount: shipping.tripCents },
+      price_data: {
+        currency: "usd",
+        product_data: { name: together ? `Return Shipping, ${service} (Everything Together, 1 Package)` : `Return Shipping, ${service} (${returnBags})` },
+        unit_amount: shipping.tripCents,
+      },
       quantity: returnShipments,
     });
   } else if (shippingCents > 0) {
@@ -835,6 +892,8 @@ async function createRestorationCheckout(request: Request) {
         bulk_discount_percent: bulkDiscountCents > 0 && discountCents === bulkDiscountCents ? String(bulkPercent) : "",
         // Packages back paid for (one per tier), when more than one
         ...(returnShipments > 1 ? { return_shipments: String(returnShipments), return_bags: returnBags.slice(0, 500) } : {}),
+        // Everything back together in one package: the confirmation email says so
+        ...(together ? { return_ship_mode: "together", return_tiers: String(returnTierGroups.length), return_bags: returnBags.slice(0, 500) } : {}),
       },
     });
   } catch (err) {

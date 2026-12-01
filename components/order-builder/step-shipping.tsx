@@ -26,10 +26,12 @@ interface StepShippingProps {
   onRateChange: (rate: ShippingRate | null) => void;
   /** The customer pressed Continue with something missing: outline it in red */
   showMissing?: boolean;
-  /** Packages coming back: one per tier on the order (lib/return-shipping.ts) */
+  /** Packages coming back: one per tier on the order, or 1 when they come back together (lib/return-shipping.ts) */
   returnShipments?: number;
   /** Those packages, "Gold bag, Silver bag" */
   returnBags?: string;
+  /** Cards on 2+ tiers: "How should we send your cards back?" (./return-ship-choice.tsx), under the rates */
+  returnShipChoice?: React.ReactNode;
 }
 
 export function StepShipping({
@@ -41,6 +43,7 @@ export function StepShipping({
   showMissing = false,
   returnShipments = 1,
   returnBags = "",
+  returnShipChoice = null,
 }: StepShippingProps) {
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [loadingRates, setLoadingRates] = useState(false);
@@ -284,6 +287,8 @@ export function StepShipping({
           ))}
           </Need>
         </div>
+
+        {returnShipChoice}
       </div>
     );
   }
@@ -354,6 +359,8 @@ export function StepShipping({
           )}
         </div>
       </Need>
+
+      {returnShipChoice}
     </div>
   );
 }

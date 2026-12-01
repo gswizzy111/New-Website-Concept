@@ -9,11 +9,12 @@ import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
 import {
-  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, markShippedQuestion, money, oneTapText, packageRows, packagesHeadline,
-  packState, rateText, readError, refundedCheckSummary, serviceName, shipOutcome, splitCheck, STALE_RETRY_QUESTION, trackingHref, whenText,
+  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, leftOutOf, markShippedQuestion, money, oneTapText, packageRows,
+  packagesHeadline, packState, partialQuestion, rateText, readError, refundedCheckSummary, serviceName, shipModeLine, shipOutcome, splitCheck, splitQuestion, STALE_RETRY_QUESTION,
+  togetherBuyText, togetherMoneyLine, trackingHref, whenText,
   type CheckTone, type PackExtras, type PackFix, type PackState, type PackageTone,
 } from "@/lib/intake/packing-view";
-import type { BagShipment, PackingResponse, ShipRate } from "@/lib/intake/shipping/types";
+import { bagCodesText, type BagShipment, type PackingResponse, type ShipRate, type ShipTogether } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard } from "@/lib/intake/tracking/types";
 import { DNG_ADD_HEADING } from "@/lib/intake/shipping/types";
 import { DNG_BADGE_CLASSES, DNG_NOTE } from "@/lib/intake/no-work";
@@ -28,6 +29,14 @@ import { DNG_BADGE_CLASSES, DNG_NOTE } from "@/lib/intake/no-work";
  */
 
 type Busy = null | "buy" | "rates" | "ship" | "reload";
+type BuyBody = {
+  rateObjectId?: string;
+  retryStaleClaim?: boolean;
+  replace?: { shipmentId: string; reason: string; note?: string };
+  together?: string[];
+  /** Staff chose to split a 'together' order (the API refuses without it). */
+  split?: boolean;
+};
 type Notice = { tone: "ok" | "error"; text: string; labelUrl?: string | null };
 
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
@@ -63,6 +72,8 @@ function Person({ packing, extras }: { packing: PackingResponse; extras: PackExt
   const live = packing.refundedOrder ? packing.check.cards.length : split.live.length || split.dng.length;
   const multi = packing.packages.length > 1;
   const at = packing.packages.findIndex((p) => p.bagId === packing.bag.id);
+  // A 'together' order no bag of which has a label yet: one package is the plan, so no "Package 1 of 2"
+  const onePlanned = packing.together?.mode === "together" && packing.together.ready && packing.packages.every((p) => p.status === "none");
   return (
     <section aria-labelledby="pack-customer" className={`${panel} lg:col-span-2`}>
       <p className={eyebrow}>Pack and ship</p>
@@ -92,9 +103,19 @@ function Person({ packing, extras }: { packing: PackingResponse; extras: PackExt
           </dd>
         </div>
       </dl>
-      {multi && (
+      {multi && !packing.together?.packageBags && !onePlanned && (
         <p className="mt-3 rounded-xl bg-secondary/60 px-3 py-2 text-sm font-semibold text-foreground">
           {at >= 0 ? `Package ${at + 1} of ${packing.packages.length} of this order` : `This order ships in ${packing.packages.length} packages`}
+        </p>
+      )}
+      {packing.together?.packageBags && (
+        <p data-package-bags className="mt-3 rounded-xl border-2 border-blue-300 bg-blue-50 px-3 py-2 text-sm font-bold text-blue-900">
+          One package: bags {bagCodesText(packing.together.packageBags.map((b) => b.bagCode))}. Put every bag&apos;s cards in it.
+        </p>
+      )}
+      {multi && packing.together?.ready && (
+        <p data-ship-mode className="mt-2 text-sm font-semibold text-muted-foreground">
+          {shipModeLine(packing.together.mode)}
         </p>
       )}
     </section>
@@ -367,6 +388,53 @@ function StateTitle({ icon, tone, children }: { icon: React.ReactNode; tone: "ok
   );
 }
 
+/**
+ * "Ship together with": the order's other bags, ticked to go in this
+ * package (one label for all). A bag that can't join says why ("2 of 3
+ * done", "Has its own label"). Under it what the customer paid for, and that
+ * combining refunds or charges nothing.
+ */
+function TogetherTicks({ together, ticked, onChange, disabled }: {
+  together: ShipTogether;
+  ticked: readonly string[];
+  onChange: (next: string[]) => void;
+  disabled: boolean;
+}) {
+  if (!together.ready || together.others.length === 0) return null;
+  return (
+    <fieldset data-ship-together className="mt-4 rounded-xl border-2 border-border bg-secondary/30 p-3">
+      <legend className="px-1 text-sm font-black text-foreground">Ship together with</legend>
+      <div className="flex flex-col gap-1.5">
+        {together.others.map((o) => {
+          const on = ticked.includes(o.bagId);
+          return (
+            <label
+              key={o.bagId}
+              className={`flex min-h-12 items-center gap-3 rounded-lg px-2 py-1.5 text-[15px] ${o.canJoin ? "cursor-pointer" : "cursor-not-allowed opacity-70"} ${on ? "bg-primary/5" : ""}`}
+            >
+              <input
+                type="checkbox"
+                value={o.bagId}
+                checked={on}
+                disabled={disabled || !o.canJoin}
+                onChange={() => onChange(on ? ticked.filter((x) => x !== o.bagId) : [...ticked, o.bagId])}
+                className="size-5 shrink-0 accent-primary"
+              />
+              <span className="min-w-0 flex-1">
+                <span className="font-mono font-black text-foreground">{o.bagCode}</span>
+                <span className="ml-2 font-semibold text-foreground">{o.tierName}</span>
+                <span className="ml-2 text-sm text-muted-foreground">{cardsText(o.cardCount)}</span>
+                {o.why && <span className="block text-xs font-semibold text-muted-foreground">{o.why}</span>}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-xs font-semibold text-muted-foreground">{togetherMoneyLine(together.packagesPaid)}</p>
+    </fieldset>
+  );
+}
+
 // ─── The board ──────────────────────────────────────────────────────────
 
 export function PackBoard({ initial, extras }: { initial: PackingResponse; extras: PackExtras }) {
@@ -378,12 +446,24 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
   const [rates, setRates] = useState<ShipRate[] | null>(null);
   const [ratesError, setRatesError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another">(null);
+  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another" | "split" | "partial">(null);
+  // A label that splits a 'together' order, waiting for "Yes" (what to post then)
+  const [pendingBuy, setPendingBuy] = useState<BuyBody | null>(null);
   const [printed, setPrinted] = useState(false);
+  // The other bags ticked to go in this package (the API's suggestion first: a 'together' order's bags)
+  const [ticked, setTicked] = useState<string[]>(() => initial.together?.suggested ?? []);
   const now = useNow();
   const bagId = packing.bag.id;
   const state: PackState = packState(packing, extras.links, now);
   const unsavedLabel = state.kind === "wait" ? state.unsavedLabel : null;
+  const together = packing.together;
+  // Only the bags that can still join (a reload may have changed that)
+  const joining = ticked.filter((id) => together?.others.some((o) => o.bagId === id && o.canJoin));
+  const withTicks = joining.length ? { together: joining } : {};
+  // A 'together' order's bags still to ship that this label would leave out: it asks first, then sends split
+  const leftOut = leftOutOf(together, joining);
+  const codeOf = (id: string) => together?.others.find((o) => o.bagId === id)?.bagCode ?? "a bag";
+  const packageCodes = together?.packageBags?.map((b) => b.bagCode) ?? null;
   // A label bought but not kept: saving it buys nothing, so no second-label warning
   const stale = state.kind === "wait" && !unsavedLabel && (state.stale || staleSeen);
 
@@ -419,10 +499,27 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
     }
   }
 
-  function buy(body: { rateObjectId?: string; retryStaleClaim?: boolean; replace?: { shipmentId: string; reason: string; note?: string } }) {
+  /**
+   * Buy, or first ask when the label leaves out bags of a 'together' order
+   * (then it posts split: true). A suggested bag left unticked (an earlier
+   * package bought again) posts split: true too, so the API buys only what
+   * is ticked.
+   */
+  function requestBuy(body: BuyBody) {
+    if (leftOut.length) {
+      setPendingBuy(body);
+      setConfirm("partial");
+      return;
+    }
+    const dropped = (together?.suggested ?? []).some((id) => !joining.includes(id));
+    return buy(dropped ? { ...body, split: true } : body);
+  }
+
+  function buy(body: BuyBody) {
     return run("buy", async () => {
       setNotice(null);
       setConfirm(null);
+      setPendingBuy(null);
       const res = await fetch(`${apiBase(bagId)}/ship-label`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -434,6 +531,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
         setStaleSeen(false);
         setRates(null);
         setPrinted(false);
+        setTicked([]);
         // Show the label at once; the GET below brings the rest
         setPacking((p) => ({
           ...p,
@@ -496,23 +594,63 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
   const chosenRate = rates?.find((r) => r.objectId === chosen) ?? null;
 
   let step: React.ReactNode;
-  if (state.kind === "buy") {
+  if (state.kind === "buy" && together?.waiting) {
+    // A 'together' order: this bag waits for the others; staff may still ship it on its own
+    step = (
+      <>
+        <StateTitle tone="warn" icon={<PackageCheck className="size-5" strokeWidth={2} />}>Waits for the other bags</StateTitle>
+        <p data-together-waiting className="mt-2 text-[15px] leading-snug text-foreground break-words">{together.waiting}</p>
+        <p className="mt-2 text-sm text-muted-foreground">{togetherMoneyLine(together.packagesPaid)}</p>
+        {confirm === "split" ? (
+          <Confirm
+            question={splitQuestion(packing.bag.code)}
+            yes="Yes, ship this bag now"
+            busy={busy === "buy"}
+            onYes={() => buy({ split: true })}
+            onNo={() => setConfirm(null)}
+          />
+        ) : (
+          <button type="button" onClick={() => setConfirm("split")} disabled={busy !== null} className={`${bigOutline} mt-4`}>
+            <Truck className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />
+            Ship this bag now
+          </button>
+        )}
+      </>
+    );
+  } else if (state.kind === "buy") {
     step = (
       <>
         <StateTitle tone="ok" icon={<Check className="size-5" strokeWidth={3} />}>Ready to ship</StateTitle>
         <p className="mt-2 text-[15px] leading-snug text-muted-foreground">
-          Every card is done. Check each one below is in the bag, then buy the label.
+          {joining.length
+            ? "Every card is done. Check each one below is in the bag, put the ticked bags' cards in the same package, then buy one label."
+            : "Every card is done. Check each one below is in the bag, then buy the label."}
         </p>
+        {together && <TogetherTicks together={together} ticked={joining} onChange={setTicked} disabled={busy !== null} />}
         {packing.lastFailure && (
           <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 break-words">
             The last try{whenText(packing.lastFailure.at) ? ` (${whenText(packing.lastFailure.at)})` : ""} didn&apos;t buy a label: {packing.lastFailure.error}
           </p>
         )}
-        {!rates ? (
+        {confirm === "partial" && pendingBuy ? (
+          <Confirm
+            question={partialQuestion([packing.bag.code, ...joining.map(codeOf)], leftOut.map((o) => o.bagCode))}
+            yes={joining.length ? `Yes, buy one label for ${joining.length + 1} bags` : "Yes, ship this bag on its own"}
+            busy={busy === "buy"}
+            onYes={() => buy({ ...pendingBuy, split: true })}
+            onNo={() => { setConfirm(null); setPendingBuy(null); }}
+          />
+        ) : !rates ? (
           <div className="mt-4">
-            <button type="button" onClick={() => buy({})} disabled={busy !== null} aria-busy={busy === "buy" || undefined} className={bigPrimary}>
+            <button
+              type="button"
+              onClick={() => requestBuy({ ...withTicks })}
+              disabled={busy !== null}
+              aria-busy={busy === "buy" || undefined}
+              className={leftOut.length && !joining.length ? bigOutline : bigPrimary}
+            >
               {busy === "buy" ? <Spinner /> : <PackageCheck className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />}
-              {busy === "buy" ? "Buying the label…" : "Buy return label"}
+              {busy === "buy" ? "Buying the label…" : leftOut.length && !joining.length ? "Ship this bag on its own" : togetherBuyText(joining.length)}
             </button>
             <p className="mt-2 text-sm text-muted-foreground">{oneTapText(extras.paidService)}</p>
             <button type="button" onClick={chooseRate} disabled={busy !== null} aria-busy={busy === "rates" || undefined} className={`${smallButton} mt-3`}>
@@ -540,13 +678,13 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
             </fieldset>
             <button
               type="button"
-              onClick={() => chosenRate && buy({ rateObjectId: chosenRate.objectId })}
+              onClick={() => chosenRate && requestBuy({ rateObjectId: chosenRate.objectId, ...withTicks })}
               disabled={busy !== null || !chosenRate}
               aria-busy={busy === "buy" || undefined}
               className={`${bigPrimary} mt-4`}
             >
               {busy === "buy" ? <Spinner /> : <PackageCheck className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />}
-              {busy === "buy" ? "Buying the label…" : "Buy this label"}
+              {busy === "buy" ? "Buying the label…" : joining.length ? `Buy this label for ${joining.length + 1} bags` : "Buy this label"}
             </button>
             <button type="button" onClick={() => setRates(null)} disabled={busy !== null} className={`${smallButton} mt-2`}>
               Cancel
@@ -586,7 +724,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
             </p>
             {confirm === "ship" ? (
               <Confirm
-                question={markShippedQuestion(extras.customerEmail)}
+                question={markShippedQuestion(extras.customerEmail, packageCodes)}
                 yes="Yes, mark shipped"
                 busy={busy === "ship"}
                 onYes={markShipped}
@@ -617,7 +755,9 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
           </p>
         )}
         <LabelFacts shipment={s} />
-        <p className="mt-3 text-sm text-muted-foreground">Nothing left to do for this bag, unless the package comes back or is lost.</p>
+        <p className="mt-3 text-sm text-muted-foreground">
+          {packageCodes ? `Nothing left to do for bags ${bagCodesText(packageCodes)}, unless the package comes back or is lost.` : "Nothing left to do for this bag, unless the package comes back or is lost."}
+        </p>
       </>
     );
   } else if (state.kind === "wait" && unsavedLabel) {
@@ -747,6 +887,7 @@ function Packages({ packing }: { packing: PackingResponse }) {
               <span className="font-mono font-black text-foreground break-all">{r.bagCode}</span>
               <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${PACKAGE_TONE[r.status.tone]}`}>{r.status.text}</span>
               {r.trackingNumber && <span className="font-mono text-xs text-muted-foreground break-all">{r.trackingNumber}</span>}
+              {r.together && <span className="w-full text-xs font-semibold text-blue-800">{r.together}</span>}
             </div>
             {r.here ? (
               <span className="shrink-0 text-xs font-bold text-primary">This bag</span>

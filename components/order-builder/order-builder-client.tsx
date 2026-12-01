@@ -29,8 +29,9 @@ import { isInAppBrowser } from "@/lib/in-app-browser";
 import { INSET, NOTE_SUN } from "@/components/checkout/form-styles";
 import { contactOk } from "@/lib/checkout-validation";
 import { TierAvailabilityNotice, tierAvailabilityProblems, useTierAvailability } from "./tier-availability";
-import { returnBagsLabel, returnGroups, returnShipmentCount } from "@/lib/return-shipping";
+import { chosenReturnShipMode, returnBagsLabel, returnGroups, returnShipmentsCharged, type ReturnShipMode } from "@/lib/return-shipping";
 import { tierFor } from "@/lib/order-totals";
+import { ReturnShipChoice } from "./return-ship-choice";
 
 function defaultCard(serviceId: string, tier?: RestorationTierId): CardEntry {
   return {
@@ -50,8 +51,9 @@ function emptyCustomer(): CustomerInfo {
 }
 
 // Steps: 1=Cards, 2=Customer, 3=Shipping, 4=Review
-// `tiers` carry the admin's names and prices (lib/live-tiers.ts, loaded by builder.tsx)
-export function OrderBuilderClient({ services, selectedTier, tiers }: { services: Service[]; selectedTier?: RestorationTierId; tiers: RestorationTier[] }) {
+// `tiers` carry the admin's names and prices (lib/live-tiers.ts, loaded by builder.tsx).
+// `shipTogether`: the database can record "everything together" (builder.tsx), so cards on 2+ tiers get the choice
+export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether = false }: { services: Service[]; selectedTier?: RestorationTierId; tiers: RestorationTier[]; shipTogether?: boolean }) {
   const service = services[0];
   const serviceId = service?.id ?? "";
 
@@ -87,6 +89,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
   const [insuranceElection, setInsuranceElection] = useState<InsuranceElection>(null);
   const [insurance, setInsurance] = useState<InsuranceSelection>({ declaredValueCents: 0, type: "none", chargeCents: 0 });
   const [addSignatureConfirmation, setAddSignatureConfirmation] = useState(false);
+  // Cards on 2+ tiers: each tier as soon as it's done (the default) or everything together (./return-ship-choice.tsx)
+  const [returnShipModeAsked, setReturnShipMode] = useState<ReturnShipMode>("separate");
   const [checkoutError, setCheckoutError] = useState<{ message: string; ref: string } | null>(null);
   const errorRef = useRef<HTMLDivElement>(null);
 
@@ -111,6 +115,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
       setInsuranceElection(saved.insuranceElection);
       setInsurance(saved.insurance);
       setAddSignatureConfirmation(saved.addSignatureConfirmation);
+      setReturnShipMode(saved.returnShipMode === "together" ? "together" : "separate");
       // Back on the shipping step at most: its rates are fetched again there
       setStep(Math.min(Math.max(saved.step, 1), 3));
     }
@@ -135,8 +140,9 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
       insuranceElection,
       insurance,
       addSignatureConfirmation,
+      returnShipMode: returnShipModeAsked,
     });
-  }, [restored, selectedTier, step, cards, customer, shippingMethod, selectedRate, customerNotes, affiliateCode, discountPercent, giftCardCode, giftCardAmountCents, tipCents, insuranceElection, insurance, addSignatureConfirmation]);
+  }, [restored, selectedTier, step, cards, customer, shippingMethod, selectedRate, customerNotes, affiliateCode, discountPercent, giftCardCode, giftCardAmountCents, tipCents, insuranceElection, insurance, addSignatureConfirmation, returnShipModeAsked]);
 
   // Inside Instagram / Facebook / TikTok the address itself carries the cards
   // (#resume=, ./saved-order.ts), so the app's own "Open in browser" and copy
@@ -212,10 +218,14 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
     if (e === "declined") setInsurance((ins) => ({ ...ins, type: "none", chargeCents: 0 }));
   }
 
-  // One package back per tier on the order (lib/return-shipping.ts), named for the shipping step
+  // One package back per tier on the order (lib/return-shipping.ts), named for
+  // the shipping step; cards on 2+ tiers may come back together in one instead
   const cardTierIds = cards.map((c) => c.tier ?? selectedTier);
-  const returnShipments = returnShipmentCount(cardTierIds);
-  const returnBags = returnBagsLabel(returnGroups(cardTierIds), (t) => tierFor(t as RestorationTierId, tiers)?.name);
+  const returnTierGroups = returnGroups(cardTierIds);
+  const offerShipTogether = shipTogether && returnTierGroups.length > 1;
+  const returnShipMode = offerShipTogether ? chosenReturnShipMode(returnShipModeAsked, cardTierIds) : "separate";
+  const returnShipments = returnShipmentsCharged(cardTierIds, returnShipMode);
+  const returnBags = returnBagsLabel(returnTierGroups, (t) => tierFor(t as RestorationTierId, tiers)?.name);
 
   const diamondCards = cards.filter((c) => (c.tier ?? selectedTier) === "elite");
   const isDiamondOrder = diamondCards.length > 0;
@@ -367,6 +377,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
           gift_card_code: giftCardCode.trim().toUpperCase() || undefined,
           instagram_feature: instagramFeature || undefined,
           tip_cents: tipCents > 0 ? tipCents : undefined,
+          // Asked only for cards on 2+ tiers (the checkout re-checks it)
+          return_ship_mode: offerShipTogether ? returnShipMode : undefined,
           insurance_election: insuranceElection,
           insurance_declared_value_cents: insuranceElection === "purchased" && insurance.declaredValueCents > 0 ? insurance.declaredValueCents : undefined,
           insurance_type: insuranceElection === "purchased" && insurance.declaredValueCents > 0 && insurance.type !== "none" ? insurance.type : undefined,
@@ -455,6 +467,15 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
               showMissing={showMissing}
               returnShipments={returnShipments}
               returnBags={returnBags}
+              returnShipChoice={offerShipTogether ? (
+                <ReturnShipChoice
+                  mode={returnShipMode}
+                  onChange={setReturnShipMode}
+                  tiers={returnTierGroups.length}
+                  bags={returnBags}
+                  tripCents={selectedRate?.trip_cents ?? null}
+                />
+              ) : null}
             />
           )}
           {step === 4 && (
@@ -504,6 +525,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
               selectedTier={selectedTier}
               tiers={tiers}
               showMissing={showMissing}
+              returnShipMode={returnShipMode}
             />
           )}
 
@@ -603,6 +625,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers }: { services
               giftCardAmountCents={giftCardAmountCents}
               tipCents={tipCents}
               tiers={tiers}
+              returnShipMode={returnShipMode}
               // Phones: the total pinned to the bottom of the screen (./mobile-total-bar.tsx)
               phoneBar
             />
