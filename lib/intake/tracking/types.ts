@@ -191,7 +191,33 @@ export type TrackCardSummary = {
   customerNotes?: string | null;
   /** The staff's own notes on the order (orders.internal_notes; never orders.admin_notes, the completion notes the customer gets). */
   staffNotes?: string | null;
+  /*
+   * Pre-grades (owner, Dec 1 2026: "when I pull up the scan page and scan on
+   * an order I need to be able to see if it needs a pregrade"). Optional:
+   * only the Scan page's reads (GET resolve, GET search) add them, older
+   * answers have none (lib/intake/tracking/pregrade.ts).
+   */
+  /** This card's pre-grade: needed (paid for, not done) or done (with its result); null: none. */
+  pregrade?: TrackCardPregrade | null;
+  /** The card's order's pre-grades (the same on every card of the order); null: the order has none. */
+  orderPregrade?: TrackOrderPregrade | null;
 };
+
+/**
+ * A card's pre-grade (lib/intake/tracking/pregrade.ts cardPregrade): "needed"
+ * = paid for (cards.pregrade_selected) and not submitted yet; "done" =
+ * submitted (cards.pregrade_submitted_at), `result` the estimated grade given.
+ */
+export type TrackCardPregrade = { status: "needed" | "done"; result: string | null };
+
+/**
+ * An order's pre-grades (lib/intake/tracking/pregrade.ts orderPregrade, as
+ * lib/pregrade.ts pregradeCount counts them): `owed` paid for (or flagged,
+ * whichever is more), `marked` cards flagged, `done` of those submitted.
+ * `owed` above `marked`: an older order with only the count ("This order
+ * paid for N pre-grades: check which cards.").
+ */
+export type TrackOrderPregrade = { owed: number; marked: number; done: number };
 
 /** An image address, with resized copies when there are some (lib/thumbnail.ts productImage). */
 export type TrackImage = { src: string; srcSet?: string };

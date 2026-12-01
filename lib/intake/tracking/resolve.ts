@@ -27,8 +27,8 @@ import type {
 const SLOT_CARD_LIMIT = 200;
 const SEARCH_LIMIT = 30;
 
-/** Card summaries by id, in the order given (unknown ids left out); `notes`: with their notes. Throws on a failed read. */
-export async function loadCardSummaries(admin: SupabaseClient, cardIds: readonly string[], opts: { notes?: boolean } = {}): Promise<TrackCardSummary[]> {
+/** Card summaries by id, in the order given (unknown ids left out); `notes`: with their notes; `pregrade`: with their pre-grades. Throws on a failed read. */
+export async function loadCardSummaries(admin: SupabaseClient, cardIds: readonly string[], opts: { notes?: boolean; pregrade?: boolean } = {}): Promise<TrackCardSummary[]> {
   const ids = [...new Set(cardIds)];
   if (!ids.length) return [];
   const orderIds = new Set<string>();
@@ -78,7 +78,7 @@ export async function loadSlotSummary(admin: SupabaseClient, locationId: string)
     if (cErr) throw new Error(cErr.message);
     const ids = (cardRows ?? []).map((r) => r.id as string);
     // With the cards' notes: the Scan page shows them with the card (owner, Nov 26 2026)
-    const ctx = await loadOrdersContext(admin, [...new Set([...(cardRows ?? []).map((r) => r.order_id as string), ...bagRows.map((b) => b.order_id)])], { notes: true });
+    const ctx = await loadOrdersContext(admin, [...new Set([...(cardRows ?? []).map((r) => r.order_id as string), ...bagRows.map((b) => b.order_id)])], { notes: true, pregrade: true });
     const byId = new Map(ctx.cards.map((c) => [c.id, c]));
     const cards = ids.map((id) => byId.get(id)).filter((c): c is TrackCardRow => !!c).map((c) => cardSummary(c, ctx));
     const cardCount = count ?? cards.length;
@@ -107,7 +107,8 @@ export async function loadSlotSummary(admin: SupabaseClient, locationId: string)
  * cards; a Bag ID -> the bag's cards with their slots; an order code -> its
  * bags and cards; a Card ID -> the card and its order (every bag and card,
  * for the Scan page's list of the card's bag). Every card comes with its notes
- * (variation, notes, knownDefects, customerNotes, staffNotes). 400 when it isn't a code,
+ * (variation, notes, knownDefects, customerNotes, staffNotes) and its
+ * pre-grade (`pregrade`, `orderPregrade`). 400 when it isn't a code,
  * 404 when nothing has it.
  */
 export async function resolveTrackCode(admin: SupabaseClient, raw: string): Promise<IntakeResult<{ response: ResolveResponse }>> {
@@ -130,14 +131,14 @@ export async function resolveTrackCode(admin: SupabaseClient, raw: string): Prom
       // the card's bag with it. The order's context is read for the card's summary anyway.
       const { data: row, error } = await admin.from("cards").select("order_id").eq("id", found.id).maybeSingle();
       if (error) throw new Error(error.message);
-      const ctx = row?.order_id ? await loadOrdersContext(admin, [row.order_id as string], { notes: true }) : null;
+      const ctx = row?.order_id ? await loadOrdersContext(admin, [row.order_id as string], { notes: true, pregrade: true }) : null;
       const cardRow = ctx?.cards.find((c) => c.id === found.id);
       if (!ctx || !cardRow) return { ok: false, status: 404, error: `Nothing has the code ${code}.` };
       const order = orderSummary(cardRow.order_id, ctx);
       return { ok: true, response: { kind: "card", code, card: cardSummary(cardRow, ctx), ...(order ? { order } : {}) } };
     }
     const orderId = found.orderId ?? found.id;
-    const ctx = await loadOrdersContext(admin, [orderId], { notes: true });
+    const ctx = await loadOrdersContext(admin, [orderId], { notes: true, pregrade: true });
     if (found.kind === "bag") {
       const bag = ctx.bags.get(found.id);
       if (!bag) return { ok: false, status: 404, error: `Nothing has the code ${code}.` };
@@ -294,7 +295,7 @@ export async function searchCards(admin: SupabaseClient, raw: string): Promise<I
     // A Card ID found exactly is shown whatever its order (its hit has no order id)
     const exactCard = hits.filter((h) => !h.order_id).map((h) => h.id);
     const ids = [...new Set([...exactCard, ...await shownCardIds(admin, hits.filter((h) => h.order_id))])];
-    const all = sortForSearch(await loadCardSummaries(admin, ids, { notes: true }));
+    const all = sortForSearch(await loadCardSummaries(admin, ids, { notes: true, pregrade: true }));
 
     // Close matches: few cards found, a word of 3+ letters
     let close: TrackCardSummary[] = [];
@@ -315,7 +316,7 @@ export async function searchCards(admin: SupabaseClient, raw: string): Promise<I
       const closeIds = await shownCardIds(admin, [...cardRows, ...nameCards]);
       // In the order the matches came (best first), cards of a name match after
       const order = new Map([...byCard, ...nameCards.map((c) => c.id)].map((id, i) => [id, i]));
-      close = (await loadCardSummaries(admin, closeIds.filter((id) => !seen.has(id)), { notes: true }))
+      close = (await loadCardSummaries(admin, closeIds.filter((id) => !seen.has(id)), { notes: true, pregrade: true }))
         .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
         .slice(0, SEARCH_LIMIT);
     }
