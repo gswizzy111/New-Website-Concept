@@ -124,3 +124,46 @@ export function isNotScannedYet(
   if (!day) return false;
   return businessDaysBetween(day, nyToday(now), holidays) > NOT_SCANNED_BUSINESS_DAYS;
 }
+
+/** One entry of a kit order's `labels` (shop_orders.labels, newest last): what the label routes and the Stripe webhook save. */
+export type KitLabelEntry = {
+  labelUrl?: string | null;
+  trackingNumber?: string | null;
+  carrier?: string | null;
+  createdAt?: string | null;
+};
+
+/** The kit order columns `kitLabel` reads. */
+export type KitLabelSource = {
+  labels?: unknown;
+  return_label_url?: string | null;
+  tracking_number?: string | null;
+  carrier?: string | null;
+  created_at?: string | null;
+};
+
+/**
+ * A kit order's bought label (the Ship Queue's Kits tab and its tracking
+ * sync), or null when it has none: its tracking number (the
+ * `tracking_number` column the label routes write, else the newest `labels`
+ * entry's), its carrier (that entry's, else the order's `carrier`) and when
+ * it was bought (the newest entry's `createdAt`; an older label saved
+ * without one: the order's `created_at`, as the checkout buys it then).
+ */
+export function kitLabel(o: KitLabelSource): { trackingNumber: string | null; carrier: string | null; boughtAt: string | null } | null {
+  const entries = (Array.isArray(o.labels) ? o.labels : []).filter((e): e is KitLabelEntry => !!e && typeof e === "object");
+  if (entries.length === 0 && !o.return_label_url) return null;
+  // Newest: the latest createdAt (entries are appended, so the last one when the times tie or are missing)
+  let newest: KitLabelEntry | null = null;
+  for (const e of entries) {
+    if (!newest) { newest = e; continue; }
+    const te = time(e.createdAt ?? null);
+    const tn = time(newest.createdAt ?? null);
+    if (Number.isNaN(tn) || !(te < tn)) newest = e;
+  }
+  const trackingNumber = o.tracking_number?.trim() || newest?.trackingNumber?.trim() || null;
+  const fromEntry = !!newest && newest.trackingNumber?.trim() === trackingNumber;
+  const carrier = (fromEntry ? newest?.carrier?.trim() : null) || o.carrier?.trim() || null;
+  const stamped = newest?.createdAt && !Number.isNaN(time(newest.createdAt)) ? newest.createdAt : null;
+  return { trackingNumber, carrier, boughtAt: stamped ?? o.created_at ?? null };
+}

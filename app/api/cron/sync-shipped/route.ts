@@ -3,7 +3,7 @@ import { PREVIEW_MODE } from "@/lib/preview";
 import { syncShippedFromTracking } from "@/lib/intake/shipping/ship-scan";
 
 // Runs every 30 minutes via netlify/functions/cron-sync-shipped.mjs. Return
-// labels bought and not marked shipped (the Ship Queue): once Shippo's
+// labels and kit labels bought and not marked shipped (the Ship Queue): once Shippo's
 // tracking shows the carrier scanned the package, it is marked shipped
 // exactly as "Mark shipped" does (the customer's shipped email, once), so it
 // leaves the queue (lib/intake/shipping/ship-scan.ts). At most 100 labels a

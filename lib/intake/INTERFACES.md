@@ -1777,7 +1777,23 @@ the labels show scanned at post office they leave the ship queue".
 - **Not scanned yet**: `isNotScannedYet(purchasedAt, now, holidays?)` (pure):
   more than 2 business days (New York, `business-days.ts`, the default
   holidays) since the label was bought.
-- Tests: `tests/intake/sync-shipped.test.ts`.
+- **Kits** (owner, Dec 1 2026: "the kits that have labels printed and have
+  been scanned by in by usps should not be in ship queue anymore"): kit
+  orders 'processing' (`KIT_SCAN_FROM`: the label bought at checkout, on the
+  Kits tab) with a label and tracking (`kitLabel`, ship-scan-rules: the
+  `tracking_number` column else the newest `labels` entry; carrier and
+  bought time from that entry, else the order's `carrier` / `created_at`),
+  not refunded in full, join the same list, limit and budgets. Scanned:
+  `setKitOrderStatus` shipped (`lib/kit-order-status.ts`, the body of
+  `POST /api/admin/shop-orders/[id]/status`, Mark as Shipped:
+  status only, the trigger stamps `shipped_at`, no email, never a cancelled
+  kit), `onlyIfCurrent` 'processing'. Kit orders have no history table, so
+  the "Marked shipped automatically: …" line is logged only. DELIVERED
+  already: `moveKitOrders(…, "delivered", ["shipped"])`. Codes "K640" (else
+  the id's first 8 characters) in `shipped` / `notScanned`; the Kits tab
+  shows the amber "Not scanned yet" pill from the label's `createdAt`.
+  Check tracking now's answer: `checkTrackingAnswer`.
+- Tests: `tests/intake/sync-shipped.test.ts`, `tests/intake/sync-shipped-kits.test.ts`.
 
 ## Changing a tier after receiving (lib/intake/retier.ts, retier-plan.ts)
 

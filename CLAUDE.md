@@ -181,6 +181,9 @@ Rules for this repo:
   (`/api/admin/shop-orders/[id]/cancel`) claims the order as cancelled, refunds
   what Stripe still holds and restores the status if that fails (never voids a
   label); cancelled kits refuse status and label changes. Customers can't cancel.
+  Kits with a label bought at checkout ('processing') are marked shipped like
+  Mark as Shipped (`lib/kit-order-status.ts`) once USPS scans them, by the Ship
+  Queue's tracking sync (`lib/intake/shipping/ship-scan.ts`).
 - **Product costs** change only by PATCH `/api/admin/product-costs` (one change,
   applied on the server). **Prep** is US and Puerto Rico only, and gets the
   restoration bulk pricing (`lib/bulk-pricing.ts`, 10+ cards 10%, 20+ 15%) on

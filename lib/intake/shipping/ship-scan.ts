@@ -3,7 +3,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAll } from "@/lib/fetch-all";
 import { PREVIEW_MODE } from "@/lib/preview";
 import { setOrderStatus } from "@/lib/order-status";
-import { markRestorationsDelivered } from "@/lib/sync-delivered";
+import { markRestorationsDelivered, moveKitOrders } from "@/lib/sync-delivered";
+import { setKitOrderStatus } from "@/lib/kit-order-status";
 import { trackingCarrier } from "@/lib/tracking-carrier";
 import { chunks } from "@/lib/intake/tracking/context";
 import { markBagShipped, syncBagDeliveries } from "@/lib/intake/shipping/bag-shipments";
@@ -11,7 +12,7 @@ import {
   isMissingPackageColumn, isMissingShipmentsTable, isPackageLead, LIVE_SHIPMENT_STATUSES, PACKAGE_COLUMNS, SHIP_BACK_FROM, SHIPMENT_COLUMNS,
   type BagShipmentRow,
 } from "@/lib/intake/shipping/types";
-import { autoShippedLine, firstScan, isDelivered, isNotScannedYet, tooNewToCheck, type TrackEvent, type TrackInfo } from "@/lib/intake/shipping/ship-scan-rules";
+import { autoShippedLine, firstScan, isDelivered, isNotScannedYet, kitLabel, tooNewToCheck, type TrackEvent, type TrackInfo } from "@/lib/intake/shipping/ship-scan-rules";
 
 /**
  * "Can you make it so the ship que pulls data from shippo so when the labels
@@ -21,7 +22,11 @@ import { autoShippedLine, firstScan, isDelivered, isNotScannedYet, tooNewToCheck
  *   - bag labels (bag_shipments 'purchased'; a package once, through its
  *     lead: the row that bought the label), and
  *   - whole-order labels (orders.return_label_url, order page or old site)
- *     of orders still received / in progress / completed, with no bag label.
+ *     of orders still received / in progress / completed, with no bag label;
+ *   - kit labels (shop_orders 'processing' with a label: bought at checkout,
+ *     the Ship Queue's Kits tab). "The kits that have labels printed and have
+ *     been scanned by in by usps should not be in ship queue anymore" (owner,
+ *     Dec 1 2026).
  * Each label's Shippo tracking (GET /tracks/{carrier}/{number}) is read; once
  * the carrier has the package (TRANSIT, DELIVERED or RETURNED anywhere in its
  * history: ship-scan-rules.ts `firstScan`) it is marked shipped through the
@@ -31,11 +36,16 @@ import { autoShippedLine, firstScan, isDelivered, isNotScannedYet, tooNewToCheck
  *     history line, the order Shipped Back once every bag has gone;
  *   - a whole-order label: `setOrderStatus` shipped_back with its tracking
  *     (the order page's status button), only while the order still has the
- *     status it was read with (`onlyIfCurrent`).
+ *     status it was read with (`onlyIfCurrent`);
+ *   - a kit: `setKitOrderStatus` shipped (the Ship Queue's Mark as Shipped:
+ *     the status only, a trigger stamps shipped_at, no email), only while it
+ *     is still 'processing' and never once cancelled.
  * Then one staff-only line: "Marked shipped automatically: USPS scanned it
- * (Accepted at USPS Origin Facility, Dec 1 3:12 PM)." A package Shippo says
- * is DELIVERED already is then delivered by the delivered sync's own code
- * (`syncBagDeliveries` / `markRestorationsDelivered`, as sync-delivered).
+ * (Accepted at USPS Origin Facility, Dec 1 3:12 PM)." (order_events; kit
+ * orders have no history table, so a kit's line goes to the logs). A
+ * package Shippo says is DELIVERED already is then delivered by the
+ * delivered sync's own code (`syncBagDeliveries` /
+ * `markRestorationsDelivered` / `moveKitOrders`, as sync-delivered).
  *
  * Rules: replaced / voided / failed labels are never read (only 'purchased'
  * rows; a whole-order label that is a set-aside record is skipped); labels
@@ -78,12 +88,13 @@ export type ShipScanOptions = {
 
 /** A label waiting to be scanned. */
 export type ScanCandidate = {
-  kind: "bag" | "order";
-  /** The lead row's id (a bag label) or the order's id (a whole-order label). */
+  kind: "bag" | "order" | "kit";
+  /** The lead row's id (a bag label), the order's id (a whole-order label) or the kit order's id (shop_orders). */
   id: string;
+  /** orders.id, or the kit order's id (shop_orders) for a kit. */
   orderId: string;
   orderNumber: string;
-  /** The lead's Bag ID, or the order number for a whole-order label. */
+  /** The lead's Bag ID, the order number for a whole-order label, or "K" and the kit order number (else a short id) for a kit. */
   code: string;
   /** Every Bag ID of the package (lead first); [] for a whole-order label. */
   bagCodes: string[];
@@ -103,11 +114,11 @@ export type ShipScanResult = {
   skipped?: "preview" | "recent";
   /** Labels whose tracking was read this run. */
   checked: number;
-  /** Bag IDs (every bag of a package) and order numbers (whole-order labels) marked shipped this run. */
+  /** Bag IDs (every bag of a package), order numbers (whole-order labels) and kit order numbers ("K640") marked shipped this run. */
   shipped: string[];
   /** Of those, the ones Shippo says are delivered already (the delivered sync ran for them). */
   delivered: string[];
-  /** Labels bought more than 2 business days ago and still not scanned (one per Bag ID / order number). */
+  /** Labels bought more than 2 business days ago and still not scanned (one per Bag ID / order number / kit order number). */
   notScanned: { code: string; purchasedAt: string }[];
   /** Labels that couldn't be checked or marked (the rest went on). */
   errors: { code: string; error: string }[];
@@ -277,18 +288,61 @@ async function orderCandidates(admin: SupabaseClient): Promise<ScanCandidate[]> 
   return out;
 }
 
+type KitRow = {
+  id: string; order_number: number | string | null; status: string | null; tracking_number: string | null; return_label_url: string | null;
+  labels: unknown; carrier: string | null; created_at: string | null; total_cents: number | null; refunded_cents: number | null;
+};
+const KIT_COLUMNS = "id, order_number, status, tracking_number, return_label_url, labels, carrier, created_at, total_cents, refunded_cents";
+/**
+ * Kit statuses whose bought label waits for the carrier: 'processing' (the
+ * label bought at checkout; the Kits tab lists these). A kit whose label
+ * staff buy is marked shipped by that purchase; a 'paid' kit with a label
+ * isn't on the Kits tab (old-site records the delivered sync skips too).
+ */
+export const KIT_SCAN_FROM = ["processing"] as const;
+
+/** "K640" (as the Kit Orders page shows it), else the id's first 8 characters. */
+export const kitCode = (o: { id: string; order_number?: number | string | null }) =>
+  o.order_number != null && String(o.order_number).trim() ? `K${o.order_number}` : o.id.slice(0, 8);
+
+/** Refunded in full (and not cancelled): staff decide, it isn't shipped by tracking. */
+const fullyRefunded = (o: Pick<KitRow, "total_cents" | "refunded_cents">) =>
+  (o.total_cents ?? 0) > 0 && (o.refunded_cents ?? 0) >= (o.total_cents ?? 0);
+
+/**
+ * Kit orders with a bought label and a tracking number, not shipped yet
+ * (`KIT_SCAN_FROM`; never cancelled, delivered or refunded in full).
+ */
+async function kitCandidates(admin: SupabaseClient): Promise<ScanCandidate[]> {
+  const kits = await fetchAll<KitRow>((from, to) => admin.from("shop_orders").select(KIT_COLUMNS)
+    .in("status", [...KIT_SCAN_FROM]).order("id").range(from, to) as unknown as PromiseLike<{ data: KitRow[] | null; error: { message: string } | null }>);
+  const out: ScanCandidate[] = [];
+  for (const k of kits) {
+    if (fullyRefunded(k)) continue;
+    const label = kitLabel(k);
+    if (!label?.trackingNumber) continue;
+    const code = kitCode(k);
+    out.push({
+      kind: "kit", id: k.id, orderId: k.id, orderNumber: k.order_number == null ? "" : String(k.order_number), code, bagCodes: [], bagId: null,
+      orderStatus: String(k.status), trackingNumber: label.trackingNumber, carrier: label.carrier, purchasedAt: label.boughtAt,
+    });
+  }
+  return out;
+}
+
 /**
  * Every label waiting to be scanned, oldest purchase first. `errors`: a part
  * that couldn't be read (the other part is still returned).
  */
 export async function loadScanCandidates(admin: SupabaseClient): Promise<{ candidates: ScanCandidate[]; errors: string[] }> {
   const errors: string[] = [];
-  const [bags, orders] = await Promise.all([
+  const [bags, orders, kits] = await Promise.all([
     bagCandidates(admin).catch((e) => { errors.push(`Bag labels couldn't be read: ${errText(e)}`); return [] as ScanCandidate[]; }),
     orderCandidates(admin).catch((e) => { errors.push(`Whole-order labels couldn't be read: ${errText(e)}`); return [] as ScanCandidate[]; }),
+    kitCandidates(admin).catch((e) => { errors.push(`Kit labels couldn't be read: ${errText(e)}`); return [] as ScanCandidate[]; }),
   ]);
   const at = (c: ScanCandidate) => (c.purchasedAt ? Date.parse(c.purchasedAt) : 0) || 0;
-  const candidates = [...bags, ...orders].sort((a, b) => at(a) - at(b) || a.id.localeCompare(b.id));
+  const candidates = [...bags, ...orders, ...kits].sort((a, b) => at(a) - at(b) || a.id.localeCompare(b.id));
   return { candidates, errors };
 }
 
@@ -302,6 +356,12 @@ type Outcome =
 
 /** The candidate is still what was read: the same label, not shipped, not set aside. */
 async function stillWaiting(admin: SupabaseClient, c: ScanCandidate): Promise<boolean> {
+  if (c.kind === "kit") {
+    const { data, error } = await admin.from("shop_orders").select(KIT_COLUMNS).eq("id", c.id).maybeSingle();
+    if (error) throw new Error(error.message);
+    const k = data as KitRow | null;
+    return !!k && k.status === c.orderStatus && !fullyRefunded(k) && kitLabel(k)?.trackingNumber === c.trackingNumber;
+  }
   if (c.kind === "bag") {
     const { data, error } = await admin.from("bag_shipments").select("status, tracking_number").eq("id", c.id).maybeSingle();
     if (error) throw new Error(error.message);
@@ -352,6 +412,17 @@ async function markScanned(
   const delivered = isDelivered(info);
   const line = autoShippedLine(carrierName, scan);
 
+  if (c.kind === "kit") {
+    // The Ship Queue's Mark as Shipped (the status only; shipped_at by trigger), only from the status read
+    const res = await setKitOrderStatus(admin, { id: c.id, status: "shipped", onlyIfCurrent: c.orderStatus });
+    // Cancelled (409) or gone (404) meanwhile: nothing written
+    if (!res.ok) return res.httpStatus === 500 ? { kind: "error", error: res.error, scanned: true } : { kind: "gone" };
+    if (res.skipped) return { kind: "gone" };
+    // Kit orders keep no history rows: the staff line goes to the logs
+    console.log(`[sync-shipped] kit ${c.code} (${c.id}): ${line}`);
+    return { kind: "shipped", delivered };
+  }
+
   if (c.kind === "bag") {
     // The Mark shipped button's own code: one conditional move, one email
     const res = await markBagShipped(admin, { bagId: c.bagId!, by: `${carrierName} scan` }, { preview: deps.preview, now: deps.now });
@@ -369,6 +440,25 @@ async function markScanned(
   const extra = res.emailFailed ? " The customer's shipped email didn't send." : "";
   await logAutoShipped(admin, c, `${line}${extra}`, scan, info);
   return { kind: "shipped", delivered };
+}
+
+/**
+ * What POST /api/admin/ship-queue/check-tracking answers for a run: `shipped`
+ * holds Bag IDs, order numbers and kit order numbers ("K640"); 500 when the
+ * labels couldn't be read at all.
+ */
+export function checkTrackingAnswer(result: ShipScanResult): { status: number; body: Record<string, unknown> } {
+  return {
+    status: result.ok ? 200 : 500,
+    body: {
+      ok: result.ok,
+      checked: result.checked,
+      shipped: result.shipped,
+      notScanned: result.notScanned,
+      checkedAt: result.checkedAt,
+      ...(result.ok ? {} : { error: `Tracking couldn't be checked: ${result.error ?? "the labels couldn't be read"}. Nothing was changed.` }),
+    },
+  };
 }
 
 /**
@@ -425,7 +515,8 @@ export async function syncShippedFromTracking(admin: SupabaseClient, opts: ShipS
   }
   if (loaded.errors.length) for (const e of loaded.errors) console.error(tag, e);
   const all = loaded.candidates;
-  if (loaded.errors.length === 2) return base({ ok: false, error: loaded.errors.join(" ") });
+  // Nothing could be read (bag, whole-order and kit labels)
+  if (loaded.errors.length === 3) return base({ ok: false, error: loaded.errors.join(" ") });
 
   // Bought in the last 15 minutes: next run. More than one run's worth: start further along each half hour
   const ready = all.filter((c) => !tooNewToCheck(c.purchasedAt, startedAt));
@@ -465,6 +556,8 @@ export async function syncShippedFromTracking(admin: SupabaseClient, opts: ShipS
       }
       const orderIds = deliveredC.filter((c) => c.kind === "order").map((c) => c.orderId);
       if (orderIds.length) await markRestorationsDelivered(admin, orderIds, { onlyFrom: ["shipped_back"] });
+      const kitIds = deliveredC.filter((c) => c.kind === "kit").map((c) => c.id);
+      if (kitIds.length) await moveKitOrders(admin, kitIds, "delivered", ["shipped"]);
     } catch (e) {
       console.error(`${tag} delivered step failed (sync-delivered will finish it):`, errText(e));
     }

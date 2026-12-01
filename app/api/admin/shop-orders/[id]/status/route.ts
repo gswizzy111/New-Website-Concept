@@ -1,5 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
+import { setKitOrderStatus } from "@/lib/kit-order-status";
 
 export const KIT_STATUSES = {
   paid:        { label: "Payment Received" },
@@ -22,20 +23,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return Response.json({ error: "Invalid status" }, { status: 400 });
   }
 
-  const admin = createAdminClient();
-  // A cancelled order has been refunded: it can't be moved back into the queue
-  const { data: updated, error } = await admin
-    .from("shop_orders")
-    .update({ status })
-    .eq("id", id)
-    .or("status.is.null,status.neq.cancelled")
-    .select("id");
-  if (error) return Response.json({ error: error.message }, { status: 500 });
-  if (!updated?.length) {
-    const { data: row } = await admin.from("shop_orders").select("status").eq("id", id).maybeSingle();
-    if (row?.status === "cancelled") return Response.json({ error: "This order was cancelled." }, { status: 409 });
-    return Response.json({ error: "Order not found" }, { status: 404 });
-  }
+  // The Ship Queue's tracking sync marks scanned kits shipped through the same code (lib/kit-order-status.ts)
+  const res = await setKitOrderStatus(createAdminClient(), { id, status });
+  if (!res.ok) return Response.json({ error: res.error }, { status: res.httpStatus });
 
   return Response.json({ ok: true });
 }
