@@ -26,9 +26,10 @@ export const OPEN_BAGS_CODE = "LOC-OPEN-BAGS";
 /**
  * Places (kind 'other') that hold any number of cards, like a desk (the owner,
  * Nov 30 2026: "I want to be able to put unlimited cards into cracked and
- * waiting to be worked on"); Nov 30: BOOK DRYING too).
+ * waiting to be worked on"); Nov 30: BOOK DRYING too; Dec 1: the SLAB CRACK
+ * station, a work-station slot that keeps its step but holds any number).
  */
-export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BOOK-DRYING"]);
+export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BOOK-DRYING", "LOC-SLAB-CRACK-01"]);
 
 /** What a one-card holder holds (holdsOneCard). */
 export const ONE_CARD = 1;
@@ -46,8 +47,9 @@ export const ONE_CARD = 1;
  */
 export function holdsOneCard(loc: Pick<LocationRow, "kind" | "code"> | null | undefined): boolean {
   if (!loc) return false;
+  if (MULTI_CARD_PLACE_CODES.has(loc.code)) return false;
   if (loc.kind === "station") return true;
-  return loc.kind === "other" && !isDeskCode(loc.code) && loc.code !== OPEN_BAGS_CODE && !MULTI_CARD_PLACE_CODES.has(loc.code);
+  return loc.kind === "other" && !isDeskCode(loc.code) && loc.code !== OPEN_BAGS_CODE;
 }
 
 
