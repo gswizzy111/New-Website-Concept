@@ -9,6 +9,8 @@ import { requireAdmin } from "@/lib/admin-auth";
 import { loadShipQueueBags, type ShipQueueBag } from "@/lib/intake/shipping/ship-queue";
 import { RefundBadge } from "@/components/admin-ui/refund-badge";
 import { loadRefundedCents } from "@/lib/order-refund-totals";
+import { CheckTrackingButton } from "./_components/check-tracking-button";
+import { isNotScannedYet, notScannedText, TRACKING_CHECKED_AT_KEY } from "./_lib/tracking-ui";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +57,7 @@ export default async function ShipQueuePage({
   const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 
   const kitColumns = "id, customer_name, customer_email, customer_phone, shipping_address, items, created_at, status, return_label_url, labels, tracking_number";
-  const [kitQuery, restorationQuery, shippedQuery, bagQueue] = await Promise.all([
+  const [kitQuery, restorationQuery, shippedQuery, bagQueue, trackingCheckedAt] = await Promise.all([
     // Paid kits without a label, and kits being packed: 'processing' includes
     // those whose label was bought at checkout (the webhook sets it with the label)
     admin
@@ -82,7 +84,10 @@ export default async function ShipQueuePage({
     // with its packing page ("ship each bag when done"); their orders leave
     // the whole-order list
     loadShipQueueBags(admin),
+    // When tracking was last checked (written by the tracking check, if it is there yet)
+    loadTrackingCheckedAt(admin),
   ]);
+  const now = new Date();
   if (kitQuery.error) console.error("[ship queue] kit orders:", kitQuery.error.message);
   if (restorationQuery.error) console.error("[ship queue] restoration orders:", restorationQuery.error.message);
   if (shippedQuery.error) console.error("[ship queue] recently shipped kits:", shippedQuery.error.message);
@@ -119,6 +124,7 @@ export default async function ShipQueuePage({
           <p className="text-muted-foreground text-sm mt-1">
             {kitsNeedingLabels + restorationNeedingLabels} order{(kitsNeedingLabels + restorationNeedingLabels) !== 1 ? "s" : ""} need labels — oldest first
           </p>
+          <CheckTrackingButton lastCheckedAt={trackingCheckedAt} />
         </div>
 
         {loadError && (
@@ -292,7 +298,7 @@ export default async function ShipQueuePage({
             ) : (
               <div className="flex flex-col gap-4">
                 {restorationEntries.map((entry) => {
-                  if (entry.kind === "bag") return <BagEntry key={entry.bag.bagId} bag={entry.bag} />;
+                  if (entry.kind === "bag") return <BagEntry key={entry.bag.bagId} bag={entry.bag} now={now} />;
                   const order = entry.order;
                   const addr = order.ship_from_address as ShippingAddress | null;
                   const tier = order.restoration_tier as string | null;
@@ -405,6 +411,18 @@ export default async function ShipQueuePage({
   );
 }
 
+/** store_config's last tracking check time, or null (key not there yet, unreadable, or not a time). */
+async function loadTrackingCheckedAt(admin: ReturnType<typeof createAdminClient>): Promise<string | null> {
+  try {
+    const { data, error } = await admin.from("store_config").select("value").eq("key", TRACKING_CHECKED_AT_KEY).maybeSingle();
+    if (error) return null;
+    const value = typeof data?.value === "string" ? data.value : null;
+    return value && !Number.isNaN(Date.parse(value)) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 const BAG_STATE: Record<"purchased" | "claimed" | "stale" | "ready" | "work", { text: (b: ShipQueueBag) => string; cls: string }> = {
   purchased: { text: () => "Label bought, not shipped", cls: "bg-blue-100 text-blue-700" },
   claimed: { text: () => "Label being bought", cls: "bg-blue-100 text-blue-700" },
@@ -421,8 +439,11 @@ const BAG_STATE: Record<"purchased" | "claimed" | "stale" | "ready" | "work", { 
  * or the customer asked for everything together) are one entry naming every
  * bag, with every card in the package.
  */
-function BagEntry({ bag }: { bag: ShipQueueBag }) {
+function BagEntry({ bag, now }: { bag: ShipQueueBag; now: Date }) {
   const state = bag.shipment ? (bag.shipment.status === "claimed" && bag.shipment.stale ? "stale" : bag.shipment.status) : bag.finished ? "ready" : "work";
+  // A bought label USPS hasn't scanned 2+ business days later (scanned ones leave the list)
+  const boughtAt = bag.shipment?.status === "purchased" ? (bag.shipment.purchasedAt ?? bag.shipment.claimedAt) : null;
+  const notScanned = isNotScannedYet(boughtAt, now);
   const chip = BAG_STATE[state];
   const addr = bag.address;
   const several = bag.packageBags.length > 0;
@@ -438,6 +459,9 @@ function BagEntry({ bag }: { bag: ShipQueueBag }) {
                 {bag.customerName}
               </AdminLink>
               <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${chip.cls}`}>{chip.text(bag)}</span>
+              {notScanned && (
+                <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800" data-not-scanned>Not scanned yet</span>
+              )}
               {allBags.map((b) => (
                 <span key={b.bagCode} className="inline-flex items-center gap-1">
                   <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${TIER_COLORS[b.tier] ?? "bg-gray-100 text-gray-700"}`}>
@@ -447,6 +471,9 @@ function BagEntry({ bag }: { bag: ShipQueueBag }) {
                 </span>
               ))}
             </div>
+            {notScanned && (
+              <p className="text-xs font-semibold text-amber-800 mb-1">{notScannedText(boughtAt)}</p>
+            )}
             {several && (
               <p className="text-xs font-bold text-blue-800 mb-1" data-ship-together>
                 One package: {allBags.length} bags, one label
