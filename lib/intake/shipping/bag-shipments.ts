@@ -15,13 +15,15 @@ import {
 } from "@/lib/intake/shipping/bag-label";
 import { sendReturnShippedEmail } from "@/lib/intake/shipping/shipped-email";
 import {
-  appendNote, bagInsuranceFloorCents, bagLabelStatusBlock, cardList, CLAIM_STALE_MS, DNG_BAG_TEXT, dngCarrier, dngShipsAlone, everyBagDelivered, everyBagShipped, LABEL_SHIPMENT_STATUSES, labelHistory,
-  latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, returningBags,
-  SENT_SHIPMENT_STATUSES, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView,
+  appendNote, bagCodesText, bagInsuranceFloorCents, bagLabelStatusBlock, cardList, CLAIM_STALE_MS, DNG_BAG_TEXT, dngCarrier, dngShipsAlone, everyBagDelivered, everyBagShipped,
+  isMissingPackageColumn, isPackageLead, LABEL_SHIPMENT_STATUSES, labelHistory,
+  latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, PACKAGE_COLUMNS, packageRowsOf, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, returningBags,
+  returnShipMode, SENT_SHIPMENT_STATUSES, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView, TOGETHER_MIGRATION_ERROR,
   type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderReturnShipping, type PackingNext,
-  type PackingResponse, type ReplaceReason,
+  type PackingResponse, type ReplaceReason, type ReturnShipMode, type ShipTogether, type TogetherBag,
   isMissingShipmentsTable,
 } from "@/lib/intake/shipping/types";
+import { packagesPaidFor } from "@/lib/intake/packing-view";
 
 /**
  * Per-bag return labels: "Ship each bag when done" (the owner, Nov 25 2026).
@@ -94,6 +96,10 @@ type BagContext = {
   bags: TrackBagRow[];
   shipments: BagShipmentRow[];
   shipmentsReady: boolean;
+  /** Bags can share one package (20261201_ship_together.sql applied: bag_shipments.package_id). */
+  packagesReady: boolean;
+  /** How the customer asked for the cards back (orders.return_ship_mode; 'separate' before the migration). */
+  shipMode: ReturnShipMode;
   /**
    * The order is refunded (payment, or every card: isRefundedOrder): its
    * cards still go back, as they are, so its bags may get labels even when it
@@ -111,15 +117,26 @@ const refundedOrderOf = (order: { id: string; payment_status?: string | null }, 
  * The order page's claims (rows with no bag) are left out: they are read
  * with readOrderClaim.
  */
-async function readShipments(admin: SupabaseClient, orderIds: readonly string[]): Promise<{ rows: BagShipmentRow[]; ready: boolean }> {
+async function readShipments(admin: SupabaseClient, orderIds: readonly string[]): Promise<{ rows: BagShipmentRow[]; ready: boolean; packagesReady: boolean }> {
+  const read = async (columns: string) => (await Promise.all(chunks([...new Set(orderIds)]).map((part) => fetchAll<BagShipmentRow>((from, to) =>
+    admin.from("bag_shipments").select(columns).in("order_id", part).not("bag_id", "is", null)
+      .order("claimed_at").order("id").range(from, to) as unknown as PromiseLike<{ data: BagShipmentRow[] | null; error: { message: string } | null }>)))).flat();
   try {
-    const parts = await Promise.all(chunks([...new Set(orderIds)]).map((part) => fetchAll<BagShipmentRow>((from, to) =>
-      admin.from("bag_shipments").select(SHIPMENT_COLUMNS).in("order_id", part).not("bag_id", "is", null)
-        .order("claimed_at").order("id").range(from, to))));
-    return { rows: parts.flat(), ready: true };
+    return { rows: await read(PACKAGE_COLUMNS), ready: true, packagesReady: true };
   } catch (e) {
     const message = errText(e);
-    if (isMissingShipmentsTable({ message })) return { rows: [], ready: false };
+    // (the package column first: its message names bag_shipments too)
+    if (!isMissingPackageColumn({ message })) {
+      if (isMissingShipmentsTable({ message })) return { rows: [], ready: false, packagesReady: false };
+      throw e;
+    }
+  }
+  // Before 20261201_ship_together.sql: every bag ships in its own package
+  try {
+    return { rows: await read(SHIPMENT_COLUMNS), ready: true, packagesReady: false };
+  } catch (e) {
+    const message = errText(e);
+    if (isMissingShipmentsTable({ message })) return { rows: [], ready: false, packagesReady: false };
     throw e;
   }
 }
@@ -152,13 +169,16 @@ export async function readOrderLabelRows(
   admin: SupabaseClient,
   orderId: string,
 ): Promise<{ rows: (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[]; ready: boolean; error: string | null }> {
-  const { data, error } = await admin.from("bag_shipments").select(SHIPMENT_COLUMNS)
+  const read = (columns: string) => admin.from("bag_shipments").select(columns)
     .eq("order_id", orderId).in("status", [...LABEL_SHIPMENT_STATUSES]).order("claimed_at").order("id");
+  let { data, error } = await read(PACKAGE_COLUMNS);
+  // Before 20261201_ship_together.sql (the package column first: its message names bag_shipments too)
+  if (error && isMissingPackageColumn(error)) ({ data, error } = await read(SHIPMENT_COLUMNS));
   if (error) {
     if (isMissingShipmentsTable(error)) return { rows: [], ready: false, error: null };
     return { rows: [], ready: true, error: error.message };
   }
-  return { rows: (data ?? []) as (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[], ready: true, error: null };
+  return { rows: (data ?? []) as unknown as (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[], ready: true, error: null };
 }
 
 /** The order's return_* fields for a bought label (the order page and the old site read these). */
@@ -242,12 +262,33 @@ async function loadBagContext(admin: SupabaseClient, bagId: string): Promise<Bag
     bags: [...ctx.bags.values()].filter((b) => b.order_id === orderId),
     shipments: shipments.rows,
     shipmentsReady: shipments.ready,
+    packagesReady: shipments.packagesReady,
+    shipMode: returnShipMode(orderRes.data as { return_ship_mode?: string | null }),
     refundedOrder: refundedOrderOf(orderRes.data as OrderRow & { payment_status?: string | null }, ctx),
   };
 }
 
 const liveShipmentOf = (shipments: readonly BagShipmentRow[], bagId: string) =>
   shipments.find((s) => s.bag_id === bagId && LIVE_SHIPMENT_STATUSES.includes(s.status)) ?? null;
+
+/** The row that bought a package's label (the row itself for a bag shipped alone), or null when it isn't read. */
+const leadOf = (shipments: readonly BagShipmentRow[], row: BagShipmentRow): BagShipmentRow | null =>
+  (isPackageLead(row) ? row : shipments.find((s) => s.id === row.package_id) ?? null);
+
+/** A bag's live label as the pages show it: a package's cost and insured value are the lead's. */
+const liveView = (shipments: readonly BagShipmentRow[], row: BagShipmentRow) => shipmentView(row, leadOf(shipments, row));
+
+/** The bags whose live label is this bag's package (this bag first); just this bag when it has none or ships alone. */
+function packageBagIds(shipments: readonly BagShipmentRow[], bagId: string): string[] {
+  const live = liveShipmentOf(shipments, bagId);
+  if (!live?.package_id) return [bagId];
+  const ids = packageRowsOf(shipments, live).map((s) => s.bag_id);
+  return [bagId, ...ids.filter((id) => id !== bagId)];
+}
+
+/** "Bags CD-2549-G CD-2549-S": the Shippo metadata of a package's label (a bag alone: "Bag CD-2549-G", as before). */
+const packageMetadata = (bags: readonly { bag_code: string }[]) =>
+  bags.length === 1 ? bagMetadata(bags[0]) : `Bags ${bags.map((b) => b.bag_code).join(" ")}`;
 
 /** A label bought for the whole order (order page or old site), not by a bag: it covers every bag. */
 function wholeOrderLabel(order: Pick<OrderRow, "return_label_url" | "tracking_number">, shipments: readonly BagShipmentRow[]) {
@@ -276,10 +317,11 @@ function bagCheck(c: BagContext): ShipCheckResponse {
  * their bag, "in_slot" while still out), [] when it takes none. A refunded
  * order's bags ship as they are (none).
  */
-function dngCardsFor(c: BagContext, shipments: readonly BagShipmentRow[] = c.shipments): ShipCheckResponse["cards"] {
+function dngCardsFor(c: BagContext, shipments: readonly BagShipmentRow[] = c.shipments, bagIds: readonly string[] = packageBagIds(shipments, c.bag.id)): ShipCheckResponse["cards"] {
   if (c.refundedOrder) return [];
   const d = dngCarrier(c.bags, orderCards(c), shipments);
-  if (!d.listOn.includes(c.bag.id)) return [];
+  // (a package of several bags takes them when any of its bags does)
+  if (!bagIds.some((id) => d.listOn.includes(id))) return [];
   const ids = new Set(d.dngCardIds);
   const order = c.ctx.orders.get(c.order.id);
   if (!order) return [];
@@ -293,7 +335,7 @@ function dngNoteFor(c: BagContext): string | null {
   const cards = orderCards(c);
   if (isDngTier(c.bag.tier) && !dngShipsAlone(cards)) return DNG_BAG_TEXT;
   const d = dngCarrier(c.bags, cards, c.shipments);
-  if (!d.dngCardIds.length || !d.carrier || d.carrier === c.bag.id) return null;
+  if (!d.dngCardIds.length || !d.carrier || packageBagIds(c.shipments, c.bag.id).includes(d.carrier)) return null;
   const carrier = c.bags.find((b) => b.id === d.carrier);
   return carrier ? `The ${DNG_TIER_NAME} cards go back in bag ${carrier.bag_code}'s package.` : null;
 }
@@ -463,9 +505,10 @@ async function readValueCards(admin: SupabaseClient, orderId: string): Promise<V
  * card of the order, exactly what the order page's label declares;
  * otherwise only this bag's cards (an unreceived card isn't in the box).
  */
-function customsCardsFor(valueCards: readonly ValueCard[], bagId: string, bagIsWholeOrder: boolean, carried: readonly string[] = []): CustomsCard[] {
-  // (and the order's DO NOT WORK cards when this package takes them: dngCardsFor)
-  const cards = bagIsWholeOrder ? valueCards : valueCards.filter((c) => c.bag_id === bagId || carried.includes(c.id));
+function customsCardsFor(valueCards: readonly ValueCard[], bagIds: string | readonly string[], bagIsWholeOrder: boolean, carried: readonly string[] = []): CustomsCard[] {
+  // (and the order's DO NOT WORK cards when this package takes them: dngCardsFor; a package of several bags: each bag's cards)
+  const ids = new Set(typeof bagIds === "string" ? [bagIds] : bagIds);
+  const cards = bagIsWholeOrder ? valueCards : valueCards.filter((c) => (c.bag_id !== null && ids.has(c.bag_id)) || carried.includes(c.id));
   return cards.map((c) => ({ card_name: c.card_name ?? "", estimated_value_cents: c.estimated_value_cents ?? null }));
 }
 
@@ -473,10 +516,12 @@ function customsCardsFor(valueCards: readonly ValueCard[], bagId: string, bagIsW
  * One bag with live cards and no live card outside a bag: the bag ships the
  * whole order. A refunded order: one bag with cards, and no card outside a bag.
  */
-function bagIsWholeOrder(c: BagContext): boolean {
-  if (c.refundedOrder) return returningBags(c.bags, c.ctx.cards, true).length <= 1 && !c.ctx.cards.some((x) => !x.bag_id);
+function bagIsWholeOrder(c: BagContext, bagIds: readonly string[] = [c.bag.id]): boolean {
+  // (a package of several bags: every bag that goes back is in it)
+  const ids = new Set(bagIds);
+  if (c.refundedOrder) return returningBags(c.bags, c.ctx.cards, true).every((b) => ids.has(b.id)) && !c.ctx.cards.some((x) => !x.bag_id);
   const { bags, looseCards } = liveBags(c.bags, c.ctx.cards);
-  return bags.length <= 1 && looseCards.length === 0;
+  return bags.every((b) => ids.has(b.id)) && looseCards.length === 0;
 }
 
 const bagMetadata = (bag: { bag_code: string }) => `Bag ${bag.bag_code}`;
@@ -569,7 +614,7 @@ async function retryShipBack(admin: SupabaseClient, c: BagContext, shipments: re
  * label was set aside for another one may buy in a Shipped Back or Delivered
  * order too (the purchase sets the order back to Completed first).
  */
-function bagState(c: BagContext, now: Date) {
+function baseBagState(c: BagContext, now: Date) {
   const check = bagCheck(c);
   const live = liveShipmentOf(c.shipments, c.bag.id);
   const failed = !live ? [...c.shipments].reverse().find((s) => s.bag_id === c.bag.id && s.status === "failed") ?? null : null;
@@ -597,7 +642,101 @@ function bagState(c: BagContext, now: Date) {
   else next = "buy";
   const canReplace = !!live && REPLACEABLE_SHIPMENT_STATUSES.includes(live.status)
     && !bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true });
-  return { check, live, failed, orderLabel, addr, next, blocked, canBuy: next === "buy", canReplace };
+  return { check, checkBlock, live, failed, orderLabel, addr, next, blocked, canBuy: next === "buy", canReplace };
+}
+
+// ─── Ship together or separately (owner, Dec 1 2026) ─────────────────────────
+
+/** The order's other bags that go back to the customer (fastest tier first), each with its own state. */
+function otherBags(c: BagContext, now: Date) {
+  return returningBags(c.bags, c.ctx.cards, c.refundedOrder)
+    .filter((b) => b.id !== c.bag.id)
+    .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.batch - b.batch || a.bag_code.localeCompare(b.bag_code))
+    .map((bag) => {
+      const own = c.ctx.cards.filter((x) => x.bag_id === bag.id && (c.refundedOrder || x.status !== "refunded"));
+      return { bag, st: baseBagState({ ...c, bag }, now), cardCount: own.length, doneCount: own.filter((x) => !!x.completed).length };
+    });
+}
+
+/**
+ * A 'together' order (the customer asked for everything in one package):
+ * this bag, ready itself, waits for the order's other bags that have no
+ * label yet and aren't ready (a card not done, or out of its bag). Null when
+ * it doesn't wait (a 'separate' order, every other bag ready or labelled, or
+ * bags can't be combined before the migration).
+ */
+function togetherWait(c: BagContext, others: ReturnType<typeof otherBags>): string | null {
+  if (c.shipMode !== "together" || !c.packagesReady) return null;
+  const notReady = others.filter((o) => !o.st.live && o.st.checkBlock);
+  if (!notReady.length) return null;
+  const list = cardList(notReady.map((o) => `${o.bag.bag_code} (${o.doneCount < o.cardCount ? `${o.doneCount} of ${o.cardCount} done` : "a card is out of its bag"})`), 4);
+  return `The customer asked for everything in one package, so this bag waits for ${list}. Keep it in the Ready to ship bin, or ship it now on its own.`;
+}
+
+/** What one other bag says beside its tick: why it can't go in this package now. */
+function joinWhy(o: ReturnType<typeof otherBags>[number], ownPackage: string | null): string | null {
+  const live = o.st.live;
+  if (live) {
+    if (ownPackage && live.package_id === ownPackage) return "In this package";
+    if (live.status === "claimed") return "Its label is being bought";
+    if (live.status === "purchased") return "Has its own label (not shipped)";
+    return live.status === "delivered" ? "Delivered" : "Shipped";
+  }
+  if (o.st.next === "buy") return null;
+  if (o.st.checkBlock && o.doneCount < o.cardCount) return `${o.doneCount} of ${o.cardCount} done`;
+  return o.st.blocked;
+}
+
+/** The bags of a package whose label was set aside for another one with nothing bought since: buy them together again. */
+function replacedPackageMates(c: BagContext, bagId: string): string[] {
+  const pending = pendingReplacement(c.shipments, bagId);
+  if (!pending?.package_id) return [];
+  return c.shipments
+    .filter((s) => s.package_id === pending.package_id && s.status === "replaced" && s.bag_id !== bagId && !liveShipmentOf(c.shipments, s.bag_id))
+    .map((s) => s.bag_id);
+}
+
+/** The packing page's "ship together" part (ShipTogether). */
+function togetherFor(c: BagContext, st: ReturnType<typeof baseBagState>, now: Date, others = otherBags(c, now)): ShipTogether {
+  const ownPackage = st.live?.package_id ?? null;
+  const list: TogetherBag[] = others.map((o) => {
+    const why = joinWhy(o, ownPackage);
+    return {
+      bagId: o.bag.id, bagCode: o.bag.bag_code, tierName: tierDisplayName(o.bag.tier, c.ctx.tierNames),
+      cardCount: o.cardCount, doneCount: o.doneCount, canJoin: !st.live && c.packagesReady && o.st.next === "buy", why,
+    };
+  });
+  const waiting = st.next === "buy" ? togetherWait(c, others) : null;
+  const joinable = new Set(list.filter((o) => o.canJoin).map((o) => o.bagId));
+  const mates = replacedPackageMates(c, c.bag.id).filter((id) => joinable.has(id));
+  const suggested = st.next !== "buy" || !c.packagesReady ? []
+    : mates.length ? mates
+    : c.shipMode === "together" && !waiting ? [...joinable]
+    : [];
+  const pkg = st.live?.package_id ? packageRowsOf(c.shipments, st.live) : [];
+  const names = tierNamer(c);
+  return {
+    mode: c.shipMode,
+    ready: c.packagesReady,
+    packagesPaid: packagesPaidFor(c.order as { return_shipments_charged?: number | null; shipping_cents?: number | null }),
+    others: list,
+    suggested,
+    waiting,
+    ...(pkg.length > 1
+      ? {
+          packageBags: pkg.map((s) => {
+            const b = c.bags.find((x) => x.id === s.bag_id);
+            return { bagId: s.bag_id, bagCode: b?.bag_code ?? "a bag", tierName: b ? names(b.tier) : "Bag" };
+          }),
+        }
+      : {}),
+  };
+}
+
+/** A bag's state (baseBagState) and, for a 'together' order, whether it waits for the others. */
+function bagState(c: BagContext, now: Date) {
+  const st = baseBagState(c, now);
+  return { ...st, waiting: st.next === "buy" ? togetherWait(c, otherBags(c, now)) : null };
 }
 
 /**
@@ -624,22 +763,39 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
   // A refunded order's bags go back too, refunded cards and all ("Refunded order" on the row)
   const refundedOrder = refundedOrderOf(order as OrderRow & { payment_status?: string | null }, ctx);
   const live = returningBags(bags, ctx.cards, refundedOrder);
+  const shipMode = returnShipMode(order as { return_ship_mode?: string | null });
+  const base = { order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready, packagesReady: shipments.packagesReady, shipMode, refundedOrder };
+  const bagNames = new Map(bags.map((b) => [b.id, { bagCode: b.bag_code, tierName: names(b.tier) }]));
   const rows: OrderBagLabel[] = live
     .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.batch - b.batch || a.bag_code.localeCompare(b.bag_code))
     .map((bag) => {
-      const c: BagContext = { bag, order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready, refundedOrder };
+      const c: BagContext = { ...base, bag };
       const st = bagState(c, now);
       const own = ctx.cards.filter((x) => x.bag_id === bag.id && (refundedOrder || x.status !== "refunded"));
+      // Shipped together: the other bags of its package (one label)
+      const mates = st.live?.package_id ? packageRowsOf(shipments.rows, st.live).filter((x) => x.bag_id !== bag.id) : [];
       return {
         bagId: bag.id, bagCode: bag.bag_code, tier: bag.tier, tierName: names(bag.tier),
         cardCount: own.length, doneCount: own.filter((x) => !!x.completed).length,
-        shipment: st.live ? shipmentView(st.live) : null,
+        shipment: st.live ? liveView(shipments.rows, st.live) : null,
         next: st.next, blocked: st.blocked, canReplace: st.canReplace,
         hadLabel: shipments.rows.some((x) => x.bag_id === bag.id && (LIVE_SHIPMENT_STATUSES.includes(x.status) || x.status === "replaced")),
         unsavedLabel: st.live?.status === "claimed" ? boughtOnClaim(st.live)?.labelUrl ?? null : null,
         refundedOrder,
+        packageBags: mates.map((x) => ({ bagId: x.bag_id, bagCode: bagNames.get(x.bag_id)?.bagCode ?? "a bag", tierName: bagNames.get(x.bag_id)?.tierName ?? "Bag" })),
+        waiting: st.waiting,
       };
     });
+
+  // One label for several bags, ticked at first: the bags of a package set aside for another label,
+  // else a 'together' order whose every bag without a label can be bought now
+  const buyable = rows.filter((r) => r.next === "buy").map((r) => r.bagId);
+  const setAside = buyable.map((id) => [id, ...replacedPackageMates({ ...base, bag: bags.find((b) => b.id === id)! }, id)].filter((x) => buyable.includes(x)))
+    .find((g) => g.length > 1);
+  const suggestedTogether = !shipments.packagesReady ? []
+    : setAside ? setAside
+    : shipMode === "together" && buyable.length > 1 && !rows.some((r) => r.waiting) ? buyable
+    : [];
 
   const orderLabel = wholeOrderLabel(order, shipments.rows);
   const bagById = new Map(bags.map((b) => [b.id, b]));
@@ -661,7 +817,7 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
       replacedAt: null, replacedBy: null, replacedWhy: null, replacesWhy: null,
     });
   }
-  return { ready: shipments.ready && labels.ready, bags: rows, orderLabel, history };
+  return { ready: shipments.ready && labels.ready, bags: rows, orderLabel, history, shipMode, packagesReady: shipments.packagesReady, suggestedTogether };
 }
 
 export async function loadPacking(
@@ -679,6 +835,13 @@ export async function loadPacking(
   }
   if (!c) return refuse(404, "Bag not found");
 
+  // A bag of a package a step behind its lead (its save didn't reach it): it takes the label now
+  const own = c.shipmentsReady && !(deps.preview ?? PREVIEW_MODE) ? liveShipmentOf(c.shipments, c.bag.id) : null;
+  if (own?.package_id && await settlePackage(admin, c.shipments, own)) {
+    const fresh = await readShipments(admin, [c.order.id]).catch(() => null);
+    if (fresh) c = { ...c, shipments: fresh.rows };
+  }
+
   // Every bag has gone but the order isn't Shipped Back (that step failed or
   // was skipped): do it now, so it is never left behind silently
   let notice: string | undefined;
@@ -689,9 +852,14 @@ export async function loadPacking(
     else if (back.changed) notice = "Every bag has shipped: the order is now Shipped Back.";
   }
   const ctx = c;
-  const { check, live, failed, orderLabel, addr, next, blocked, canBuy, canReplace } = bagState(ctx, now);
-  const bagRows = ctx.shipments.filter((s) => s.bag_id === ctx.bag.id);
+  const st = baseBagState(ctx, now);
+  const { check, live, failed, orderLabel, addr, next, blocked, canBuy, canReplace } = st;
+  const together = togetherFor(ctx, st, now);
+  // This bag's labels, and the packages it went in (one entry each, naming every bag)
+  const ownPackages = new Set(ctx.shipments.filter((s) => s.bag_id === ctx.bag.id && s.package_id).map((s) => s.package_id as string));
+  const bagRows = ctx.shipments.filter((s) => s.bag_id === ctx.bag.id || (!!s.package_id && ownPackages.has(s.package_id)));
   const names = tierNamer(ctx);
+  const bagById = new Map(ctx.bags.map((b) => [b.id, b]));
 
   const response: PackingResponse = {
     bag: { id: ctx.bag.id, code: ctx.bag.bag_code, tier: ctx.bag.tier, tierName: tierDisplayName(ctx.bag.tier, ctx.ctx.tierNames) },
@@ -700,16 +868,20 @@ export async function loadPacking(
       international: isInternational(addr), hasAddress: !!addr?.street1,
     },
     check,
-    shipment: live ? shipmentView(live) : null,
+    shipment: live ? liveView(ctx.shipments, live) : null,
     lastFailure: failed ? { at: failed.claimed_at, error: failed.error ?? "The purchase failed." } : null,
     orderLabel,
     packages: packageSummaries(ctx.bags, ctx.ctx.cards, ctx.shipments, tierNamer(ctx), ctx.refundedOrder),
     shipmentsReady: ctx.shipmentsReady,
     canBuy,
     canReplace,
-    history: labelHistory(bagRows, (id) => (id === ctx.bag.id ? { code: ctx.bag.bag_code, tierName: names(ctx.bag.tier) } : null)),
+    history: labelHistory(bagRows, (id) => {
+      const b = bagById.get(id);
+      return b ? { code: b.bag_code, tierName: names(b.tier) } : null;
+    }),
     blocked,
     next,
+    together,
     ...(ctx.refundedOrder ? { refundedOrder: true as const } : {}),
     ...((() => {
       const dngCards = dngCardsFor(ctx);
@@ -737,9 +909,58 @@ export async function loadPacking(
 
 // ─── POST ship-label: claim, then buy ────────────────────────────────────────
 
+/** The columns a bag shipped together with others takes from its package's lead: the same label, no cost (the lead holds it). */
+const memberLabelColumns = (lead: BagShipmentRow) => ({
+  label_url: lead.label_url,
+  tracking_number: lead.tracking_number,
+  tracking_url: lead.tracking_url,
+  carrier: lead.carrier,
+  service: lead.service,
+  shippo_transaction_id: lead.shippo_transaction_id,
+  shippo_rate_id: lead.shippo_rate_id,
+  cost_cents: null,
+  insurance_cents: null,
+});
+
+/** Columns to read back after a write: the package's too once 20261201_ship_together.sql is applied. */
+const columnsFor = (c: { packagesReady: boolean }) => (c.packagesReady ? PACKAGE_COLUMNS : SHIPMENT_COLUMNS);
+
 /**
- * Save a bought label on its claim (only while it is still 'claimed'), then
- * the order's first label to orders.return_label_url / outbound_*, and the
+ * The bags of a package follow its lead (the row that bought the label): a
+ * member still 'claimed' with no label (its save didn't go through) gets the
+ * lead's label and status; one whose lead was given up (failed, voided,
+ * replaced) bought nothing and is released. True when it wrote something.
+ */
+async function settlePackage(admin: SupabaseClient, shipments: readonly BagShipmentRow[], row: BagShipmentRow): Promise<boolean> {
+  if (!row.package_id) return false;
+  const lead = shipments.find((s) => s.id === row.package_id) ?? null;
+  const behind = shipments.filter((s) => s.package_id === row.package_id && s.id !== row.package_id && s.status === "claimed" && !s.label_url);
+  if (!behind.length) return false;
+  if (lead?.status === "claimed") return false;
+  if (lead && (["purchased", "shipped", "delivered"] as string[]).includes(lead.status) && lead.label_url) {
+    const { data, error } = await admin.from("bag_shipments")
+      .update({
+        status: lead.status, ...memberLabelColumns(lead), purchased_at: lead.purchased_at,
+        shipped_at: lead.shipped_at, shipped_by: lead.shipped_by, delivered_at: lead.delivered_at,
+      })
+      .eq("package_id", row.package_id).neq("id", lead.id).eq("status", "claimed").select("id");
+    if (error) console.error("[bag label] a bag of the package didn't take its label:", error.message);
+    return (data?.length ?? 0) > 0;
+  }
+  let wrote = false;
+  for (const m of behind) {
+    const released = await releaseClaim(admin, m, "Released: its package's purchase was given up, so nothing was bought for it.");
+    if (!released.ok) console.error("[bag label] couldn't release a bag of a given-up package:", released.error);
+    wrote = wrote || released.ok;
+  }
+  return wrote;
+}
+
+/**
+ * Save a bought label on its claim(s) (only while still 'claimed'): the
+ * lead's row (`claims[0]`, the cost and insured value) first, then every
+ * other bag of the package (the same label, tracking and status). Then the
+ * order's first label to orders.return_label_url / outbound_*, and the
  * order's timeline. `recovered`: bought earlier by a purchase that never
  * finished (kept on the claim, or found in Shippo's history); nothing new
  * was bought now.
@@ -747,7 +968,7 @@ export async function loadPacking(
 async function finishBagPurchase(
   admin: SupabaseClient,
   c: BagContext,
-  claim: BagShipmentRow,
+  claims: readonly BagShipmentRow[],
   label: BoughtLabel,
   opts: {
     by: string | null;
@@ -759,17 +980,19 @@ async function finishBagPurchase(
   },
 ): Promise<ServiceAnswer<BuyBagLabelResponse>> {
   const { bag, order } = c;
+  const claim = claims[0];
+  const at = opts.now().toISOString();
   const { data: saved, error: saveErr } = await admin.from("bag_shipments")
     .update({
       status: "purchased",
       ...labelColumns(label),
       insurance_cents: opts.insuranceCents,
-      purchased_at: opts.now().toISOString(),
+      purchased_at: at,
       error: null,
     })
     .eq("id", claim.id).eq("status", "claimed")
-    .select(SHIPMENT_COLUMNS);
-  const savedRow = (saved as BagShipmentRow[] | null)?.[0];
+    .select(columnsFor(c));
+  const savedRow = (saved as unknown as BagShipmentRow[] | null)?.[0];
   if (saveErr || !savedRow) {
     console.error("[bag label] label bought but not saved:", saveErr?.message ?? "claim no longer open", label.labelUrl);
     // Kept on the claim, so the next tap saves it instead of buying again
@@ -777,6 +1000,17 @@ async function finishBagPurchase(
     return refuse(500, `The label was bought but couldn't be saved on the bag (${saveErr?.message ?? "the purchase was released meanwhile"}). Don't buy another: open it here and keep the link: ${label.labelUrl}`, { labelUrl: label.labelUrl, unsaved: true });
   }
   let shipment = savedRow;
+
+  // The other bags of the package: the same label (a failure here is caught up by settlePackage on the next tap)
+  const packageBags = claims.length > 1 && claim.package_id
+    ? claims.map((r) => c.bags.find((b) => b.id === r.bag_id)?.bag_code ?? "a bag")
+    : null;
+  if (packageBags) {
+    const { error: memberErr } = await admin.from("bag_shipments")
+      .update({ status: "purchased", ...memberLabelColumns(savedRow), purchased_at: at })
+      .eq("package_id", claim.package_id as string).neq("id", claim.id).eq("status", "claimed");
+    if (memberErr) console.error("[bag label] the package's other bags didn't take the label yet:", memberErr.message);
+  }
 
   // The order's first label is also its return label (the old site, the order page and the syncs read it)
   const outbound = {
@@ -794,24 +1028,27 @@ async function finishBagPurchase(
   if (mirror.error) console.error("[bag label] the order's return label wasn't saved:", mirror.error.message);
   const isOrderLabel = !mirror.error && (mirror.data?.length ?? 0) > 0;
   if (isOrderLabel) {
-    const { data: marked, error: markErr } = await admin.from("bag_shipments").update({ order_label: true }).eq("id", shipment.id).select(SHIPMENT_COLUMNS);
+    const { data: marked, error: markErr } = await admin.from("bag_shipments").update({ order_label: true }).eq("id", shipment.id).select(columnsFor(c));
     if (markErr) console.error("[bag label] couldn't mark the order's label:", markErr.message);
-    else if ((marked as BagShipmentRow[] | null)?.[0]) shipment = (marked as BagShipmentRow[])[0];
+    else if ((marked as unknown as BagShipmentRow[] | null)?.[0]) shipment = (marked as unknown as BagShipmentRow[])[0];
   }
 
   const what = [label.carrier.provider, label.carrier.service].filter(Boolean).join(" ");
+  const forWhat = packageBags ? `bags ${bagCodesText(packageBags)} (one package)` : `bag ${bag.bag_code}`;
   const { error: eventErr } = await admin.from("order_events").insert({
     order_id: order.id,
     event_type: "bag_label_bought",
-    description: `${opts.replaces ? "Another return label" : "Return label"} bought for bag ${bag.bag_code}${what ? ` (${what})` : ""}.${label.trackingNumber ? ` Tracking: ${label.trackingNumber}` : ""}${opts.replaces ? ` It replaces the earlier label (${replaceReasonText(opts.replaces.replaced_reason, opts.replaces.replaced_note)}).` : ""}${opts.recovered ? " Saved after an unfinished purchase: nothing new was bought." : ""}`,
+    description: `${opts.replaces ? "Another return label" : "Return label"} bought for ${forWhat}${what ? ` (${what})` : ""}.${label.trackingNumber ? ` Tracking: ${label.trackingNumber}` : ""}${opts.replaces ? ` It replaces the earlier label (${replaceReasonText(opts.replaces.replaced_reason, opts.replaces.replaced_note)}).` : ""}${opts.recovered ? " Saved after an unfinished purchase: nothing new was bought." : ""}`,
     is_customer_visible: false,
     metadata: {
       bag_id: bag.id, shipment_id: shipment.id, by: opts.by, order_label: isOrderLabel,
+      ...(packageBags ? { package_id: claim.package_id, bag_ids: claims.map((r) => r.bag_id) } : {}),
       ...(opts.recovered ? { recovered: true } : {}), ...(opts.replaces ? { replaces: opts.replaces.id } : {}),
     },
   });
   if (eventErr) console.error("[bag label] event not logged:", eventErr.message);
 
+  const pack = packageBags ? `pack bags ${bagCodesText(packageBags)} in one package` : "pack the bag";
   return {
     ok: true,
     status: 200,
@@ -819,11 +1056,14 @@ async function finishBagPurchase(
       shipment: shipmentView(shipment),
       existing: opts.recovered,
       orderLabel: isOrderLabel,
+      ...(packageBags ? { packageBags } : {}),
       message: opts.recovered
-        ? "This bag's label had been bought but wasn't saved. It's saved now, and nothing new was bought. Print it, pack the bag, then tap Mark shipped."
+        ? `This ${packageBags ? "package" : "bag"}'s label had been bought but wasn't saved. It's saved now, and nothing new was bought. Print it, ${pack}, then tap Mark shipped.`
         : opts.replaces
-          ? `Another label bought. Print it, pack the bag, then tap Mark shipped.${opts.replaces.shipped_at ? "" : " The earlier label was never marked shipped: if it wasn't used, ask Shippo to refund it."}`
-          : "Label bought. Print it, pack the bag, then tap Mark shipped.",
+          ? `Another label bought. Print it, ${pack}, then tap Mark shipped.${opts.replaces.shipped_at ? "" : " The earlier label was never marked shipped: if it wasn't used, ask Shippo to refund it."}`
+          : packageBags
+            ? `One label bought for bags ${bagCodesText(packageBags)}. Print it, ${pack}, then tap Mark shipped.`
+            : "Label bought. Print it, pack the bag, then tap Mark shipped.",
     },
   };
 }
@@ -844,35 +1084,41 @@ const replacedById = (shipments: readonly BagShipmentRow[], id: string | null | 
  * "Buy another return label": the bag's current label (`row`, bought,
  * shipped or delivered) becomes 'replaced' with the reason, the order's
  * label fields leave it (reopenAfterReplace) and a staff-only line says so.
- * The caller then buys the new label exactly as a first one. `marked` null:
- * another tap replaced (or shipped) it first; read again, nothing changed here.
+ * A label for several bags (one package) is set aside for every bag in it
+ * (`mates`: the package's other bags, bought again together). The caller
+ * then buys the new label exactly as a first one. `marked` null: another tap
+ * replaced (or shipped) it first; read again, nothing changed here.
  */
 async function replaceShipment(
   admin: SupabaseClient,
   c: BagContext,
   row: BagShipmentRow,
   opts: { by: string | null; reason: ReplaceReason; note: string | null; now: () => Date },
-): Promise<{ ok: true; c: BagContext; marked: BagShipmentRow | null } | { ok: false; status: number; error: string }> {
-  const { data, error } = await admin.from("bag_shipments")
-    .update({ status: "replaced", replaced_at: opts.now().toISOString(), replaced_by: opts.by, replaced_reason: opts.reason, replaced_note: opts.note })
-    .eq("id", row.id).eq("status", row.status)
-    .select(SHIPMENT_COLUMNS);
+): Promise<{ ok: true; c: BagContext; marked: BagShipmentRow | null; mates: string[] } | { ok: false; status: number; error: string }> {
+  const patch = { status: "replaced", replaced_at: opts.now().toISOString(), replaced_by: opts.by, replaced_reason: opts.reason, replaced_note: opts.note };
+  const { data, error } = row.package_id
+    ? await admin.from("bag_shipments").update(patch).eq("package_id", row.package_id).in("status", [...REPLACEABLE_SHIPMENT_STATUSES]).select(columnsFor(c))
+    : await admin.from("bag_shipments").update(patch).eq("id", row.id).eq("status", row.status).select(columnsFor(c));
   if (error) return { ok: false, status: 500, error: `Couldn't set the earlier label aside (${error.message}). Nothing was bought.` };
-  const marked = (data as BagShipmentRow[] | null)?.[0] ?? null;
+  const markedRows = (data as unknown as BagShipmentRow[] | null) ?? [];
+  const marked = markedRows.find((r) => r.id === row.id) ?? null;
   const fresh = await readShipments(admin, [c.order.id]).catch(() => null);
-  const shipments = fresh?.rows ?? c.shipments.map((s) => (s.id === row.id && marked ? marked : s));
-  if (!marked) return { ok: true, c: { ...c, shipments }, marked: null };
+  const shipments = fresh?.rows ?? c.shipments.map((s) => markedRows.find((m) => m.id === s.id) ?? s);
+  if (!marked) return { ok: true, c: { ...c, shipments }, marked: null, mates: [] };
 
+  const mates = [...new Set(markedRows.map((r) => r.bag_id).filter((id) => id !== c.bag.id))];
+  const codes = [c.bag.bag_code, ...mates.map((id) => c.bags.find((b) => b.id === id)?.bag_code ?? "a bag")];
   const reopened = await reopenOrder(admin, { ...c, shipments }, marked);
   const why = replaceReasonText(opts.reason, opts.note);
   const was = [[marked.carrier, marked.service].filter(Boolean).join(" "), marked.tracking_number ? `tracking ${marked.tracking_number}` : ""].filter(Boolean).join(", ");
   const { error: eventErr } = await admin.from("order_events").insert({
     order_id: c.order.id,
     event_type: "return_label_replaced",
-    description: `Return label for bag ${c.bag.bag_code} set aside for another one (${why}) by ${opts.by ?? "staff"}.${was ? ` Earlier label: ${was}.` : ""}${reopened.ok && reopened.changed && reopened.to !== reopened.from ? " The order is back to Completed until the bag ships again." : ""}`,
+    description: `Return label for ${mates.length ? `bags ${bagCodesText(codes)} (one package)` : `bag ${c.bag.bag_code}`} set aside for another one (${why}) by ${opts.by ?? "staff"}.${was ? ` Earlier label: ${was}.` : ""}${reopened.ok && reopened.changed && reopened.to !== reopened.from ? ` The order is back to Completed until the ${mates.length ? "package ships" : "bag ships"} again.` : ""}`,
     is_customer_visible: false,
     metadata: {
       bag_id: c.bag.id, shipment_id: marked.id, reason: opts.reason, note: opts.note, by: opts.by,
+      ...(mates.length ? { package_id: row.package_id, bag_ids: [c.bag.id, ...mates] } : {}),
       ...(reopened.ok ? { order_status_from: reopened.from, order_status_to: reopened.to } : {}),
     },
   });
@@ -880,7 +1126,7 @@ async function replaceShipment(
   if (!reopened.ok) {
     return { ok: false, status: 500, error: `The earlier label is set aside, but the order couldn't be updated (${reopened.error}). Nothing was bought: tap Buy return label again.` };
   }
-  return { ok: true, c: { ...c, shipments, order: await refreshOrder(admin, c.order) }, marked };
+  return { ok: true, c: { ...c, shipments, order: await refreshOrder(admin, c.order) }, marked, mates };
 }
 
 /** The order again (status and label fields changed by reopenAfterReplace); the old copy if it can't be read. */
@@ -891,13 +1137,23 @@ async function refreshOrder(admin: SupabaseClient, order: OrderRow): Promise<Ord
 
 /**
  * reopenAfterReplace for a bag's replaced label: the order's label fields
- * move to the newest other live bag label (else are cleared).
+ * move to the newest other live bag label (a package's lead, never a bag of
+ * the replaced package), else are cleared.
  */
 function reopenOrder(admin: SupabaseClient, c: BagContext, replaced: BagShipmentRow): Promise<Reopened> {
   const others = c.shipments
-    .filter((s) => s.bag_id !== c.bag.id && REPLACEABLE_SHIPMENT_STATUSES.includes(s.status) && s.label_url)
+    .filter((s) => s.bag_id !== c.bag.id && (!replaced.package_id || s.package_id !== replaced.package_id) && isPackageLead(s)
+      && REPLACEABLE_SHIPMENT_STATUSES.includes(s.status) && s.label_url)
     .sort((a, b) => Date.parse(b.purchased_at ?? b.claimed_at) - Date.parse(a.purchased_at ?? a.claimed_at));
   return reopenAfterReplace(admin, c.order.id, replaced, others[0] ?? null);
+}
+
+/** The Bag IDs of a package (lead first), when it holds more than one bag; else undefined. */
+function packageCodes(c: BagContext, shipments: readonly BagShipmentRow[], row: BagShipmentRow | null): string[] | undefined {
+  if (!row?.package_id) return undefined;
+  const rows = packageRowsOf(shipments, row);
+  if (rows.length < 2) return undefined;
+  return rows.map((r) => c.bags.find((b) => b.id === r.bag_id)?.bag_code ?? "a bag");
 }
 
 export async function buyBagLabel(
@@ -910,6 +1166,8 @@ export async function buyBagLabel(
     retryStaleClaim?: boolean;
     /** "Buy another return label": the bag's current label (the one the page showed), and why. */
     replace?: { shipmentId: string; reason: ReplaceReason; note: string | null } | null;
+    /** Other bags of the order to ship in the same package: ONE label for all ("Ship together with"). */
+    together?: readonly string[] | null;
   },
   deps: Deps = {},
 ): Promise<ServiceAnswer<BuyBagLabelResponse>> {
@@ -925,23 +1183,67 @@ export async function buyBagLabel(
   }
   if (!c) return refuse(404, "Bag not found");
   if (!c.shipmentsReady) return refuse(500, SHIPMENTS_MIGRATION_ERROR, { shipmentsReady: false });
+  const requestedBag = c.bag;
+  let together = [...new Set((input.together ?? []).filter((id) => id !== requestedBag.id))];
+  if (together.length && !c.packagesReady) return refuse(409, TOGETHER_MIGRATION_ERROR, { packagesReady: false });
+
+  // A bag that goes in one package with others: the package's label is bought,
+  // saved and replaced through the bag that bought it (its lead)
+  const own = liveShipmentOf(c.shipments, c.bag.id);
+  if (own && !isPackageLead(own)) {
+    const lead = leadOf(c.shipments, own);
+    if (lead && LIVE_SHIPMENT_STATUSES.includes(lead.status)) {
+      if (together.length) {
+        return refuse(409, `Bag ${c.bag.bag_code} already goes in one package with ${packageCodes(c, c.shipments, own)?.filter((x) => x !== c!.bag.bag_code).join(", ") ?? "another bag"}. Nothing was bought.`);
+      }
+      try {
+        c = await loadBagContext(admin, lead.bag_id);
+      } catch (e) {
+        return refuse(500, `Couldn't load this bag's package. Nothing was bought. (${errText(e)})`);
+      }
+      if (!c) return refuse(404, "Bag not found");
+    } else if (own.status === "claimed") {
+      // Its package's purchase was given up (the lead failed): this claim bought nothing
+      await settlePackage(admin, c.shipments, own);
+      try {
+        c = await loadBagContext(admin, requestedBag.id);
+      } catch (e) {
+        return refuse(500, `Couldn't load this bag. Nothing was bought. (${errText(e)})`);
+      }
+      if (!c) return refuse(404, "Bag not found");
+    }
+  }
 
   // "Buy another return label": the label the page showed is still the bag's
-  // current one. Checked first (a refusal sets nothing aside), then it is set
-  // aside and the new label is bought below exactly as a first one. A second
-  // tap finds it replaced already and gets what is there now (the new label,
-  // or "being bought").
+  // current one (a package: any of its bags' rows). Checked first (a refusal
+  // sets nothing aside), then it is set aside (for every bag of its package)
+  // and the new label is bought below exactly as a first one, for the same
+  // bags. A second tap finds it replaced already and gets what is there now
+  // (the new label, or "being bought").
   if (input.replace) {
     const current = liveShipmentOf(c.shipments, c.bag.id);
-    if (current && current.id === input.replace.shipmentId && REPLACEABLE_SHIPMENT_STATUSES.includes(current.status)) {
+    const pkg = current ? packageRowsOf(c.shipments, current) : [];
+    if (current && pkg.some((r) => r.id === input.replace!.shipmentId) && REPLACEABLE_SHIPMENT_STATUSES.includes(current.status)) {
+      const cc = c;
+      const pkgBags = pkg.map((r) => cc.bags.find((b) => b.id === r.bag_id)).filter((b): b is TrackBagRow => !!b);
+      const checkBlock = pkgBags.map((b) => {
+        const block = shipCheckBlock(bagCheck({ ...cc, bag: b }), { refundedOrder: cc.refundedOrder });
+        return block && pkgBags.length > 1 ? `Bag ${b.bag_code}: ${block}` : block;
+      }).find(Boolean) ?? null;
       const block = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true }) ?? (wholeOrderLabel(c.order, c.shipments) ? ORDER_LABEL_ERROR : null)
-        ?? shipCheckBlock(bagCheck(c), { refundedOrder: c.refundedOrder }) ?? (returnAddress(c.order)?.street1 ? null : noAddress(c.order));
+        ?? checkBlock ?? (returnAddress(c.order)?.street1 ? null : noAddress(c.order));
       if (block) return refuse(409, block);
       const done = await replaceShipment(admin, c, current, { by: input.by, reason: input.replace.reason, note: input.replace.note, now });
       if (!done.ok) return refuse(done.status, done.error);
       c = done.c;
-    } else if (!c.shipments.some((s) => s.id === input.replace!.shipmentId && s.bag_id === c!.bag.id)) {
-      return refuse(409, "That label isn't this bag's. Reload the page.");
+      // The same bags go back in one package again
+      together = [...new Set([...together, ...done.mates])];
+    } else {
+      const cc = c;
+      const mine = new Set([cc.bag.id, requestedBag.id, ...packageBagIds(cc.shipments, cc.bag.id)]);
+      if (!cc.shipments.some((s) => s.id === input.replace!.shipmentId && mine.has(s.bag_id))) {
+        return refuse(409, "That label isn't this bag's. Reload the page.");
+      }
     }
   }
 
@@ -960,24 +1262,34 @@ export async function buyBagLabel(
   // Already bought (or being bought): never a second label
   const live = liveShipmentOf(ctx.shipments, bag.id);
   if (live && live.status !== "claimed") {
+    // (a bag of its package a step behind takes the label now)
+    let rows = ctx.shipments;
+    if (await settlePackage(admin, ctx.shipments, live)) rows = (await readShipments(admin, [order.id]).catch(() => null))?.rows ?? rows;
+    const codes = packageCodes(ctx, rows, live);
     return {
       ok: true, status: 200,
       body: {
-        shipment: shipmentView(live), existing: true, orderLabel: !!live.order_label,
-        message: live.replaces_id ? "This bag's new label was already bought." : "This bag's label was already bought.",
+        shipment: liveView(rows, live), existing: true, orderLabel: !!live.order_label, ...(codes ? { packageBags: codes } : {}),
+        message: codes
+          ? `This package's label (bags ${bagCodesText(codes)}) was already bought.`
+          : live.replaces_id ? "This bag's new label was already bought." : "This bag's label was already bought.",
       },
     };
   }
   if (live) {
+    // The package's claims (lead first): a bag alone has one
+    const claims = packageRowsOf(ctx.shipments, live, ["claimed"]);
+    const claimBags = claims.map((r) => ctx.bags.find((b) => b.id === r.bag_id)).filter((b): b is TrackBagRow => !!b);
+    const metaBags = [claimBags[0] ?? bag, ...claimBags.slice(1).sort((a, b) => a.bag_code.localeCompare(b.bag_code))];
     // A purchase that bought a label it couldn't save: save that one
     const kept = boughtOnClaim(live);
-    if (kept) return finishBagPurchase(admin, ctx, live, kept, { by: input.by, insuranceCents: live.insurance_cents, now, recovered: true, replaces: replacedById(ctx.shipments, live.replaces_id) });
+    if (kept) return finishBagPurchase(admin, ctx, claims, kept, { by: input.by, insuranceCents: live.insurance_cents, now, recovered: true, replaces: replacedById(ctx.shipments, live.replaces_id) });
     const claim = claimMessage(live, now());
     if (!claim.stale) return refuse(409, claim.error, { inProgress: true });
     // Stale: Shippo's history says whether that purchase bought a label
     const saved = new Set([...ctx.shipments.map((s) => s.label_url), order.return_label_url].filter(Boolean) as string[]);
-    const lookup = await findLabelByMetadata(port, bagMetadata(bag), live.claimed_at, saved);
-    if (lookup.kind === "found") return finishBagPurchase(admin, ctx, live, lookup.label, { by: input.by, insuranceCents: null, now, recovered: true, replaces: replacedById(ctx.shipments, live.replaces_id) });
+    const lookup = await findLabelByMetadata(port, packageMetadata(metaBags), live.claimed_at, saved);
+    if (lookup.kind === "found") return finishBagPurchase(admin, ctx, claims, lookup.label, { by: input.by, insuranceCents: null, now, recovered: true, replaces: replacedById(ctx.shipments, live.replaces_id) });
     if (lookup.kind === "pending") return refuse(409, "Shippo is still making this bag's label. Wait a minute, then reload.", { inProgress: true });
     if (input.retryStaleClaim !== true) {
       const error = lookup.kind === "none"
@@ -985,42 +1297,96 @@ export async function buyBagLabel(
         : claim.error;
       return refuse(409, error, { staleClaim: true, claimedAt: live.claimed_at });
     }
-    const released = await releaseClaim(admin, live,
-      `Never finished; released by ${input.by ?? "staff"} to buy again${lookup.kind === "none" ? " (Shippo had no label for it)" : ""}.`);
-    if (!released.ok) return refuse(500, `Couldn't release the unfinished purchase (${released.error}). Nothing was bought.`);
+    for (const r of claims) {
+      const released = await releaseClaim(admin, r,
+        `Never finished; released by ${input.by ?? "staff"} to buy again${lookup.kind === "none" ? " (Shippo had no label for it)" : ""}.`);
+      if (!released.ok) return refuse(500, `Couldn't release the unfinished purchase (${released.error}). Nothing was bought.`);
+    }
   }
+
+  // The other bags going in this package ("Ship together with"): each a bag
+  // of this order that goes back, with no label of its own
+  const returning = new Set(returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder).map((b) => b.id));
+  const mates: TrackBagRow[] = [];
+  for (const id of together) {
+    const m = ctx.bags.find((b) => b.id === id);
+    if (!m) return refuse(400, "A bag ticked to ship together isn't a bag of this order. Reload the page. Nothing was bought.");
+    if (m.id === bag.id) continue;
+    if (!returning.has(m.id)) {
+      return refuse(409, `Bag ${m.bag_code} doesn't go back in a package of its own (its cards ride in another bag's, or every card in it was refunded). Untick it. Nothing was bought.`);
+    }
+    const ml = liveShipmentOf(ctx.shipments, m.id);
+    if (ml) {
+      return refuse(409, ml.status === "claimed"
+        ? `Bag ${m.bag_code}'s label is being bought right now. Untick it, or wait and reload. Nothing was bought.`
+        : `Bag ${m.bag_code} already has its own return label. Untick it. Nothing was bought.`, ml.status === "claimed" ? { inProgress: true } : {});
+    }
+    mates.push(m);
+  }
+  if (mates.length && !returning.has(bag.id)) {
+    return refuse(409, `Bag ${bag.bag_code} doesn't go back in a package of its own. Buy the label from one of the other bags instead. Nothing was bought.`);
+  }
+  const pkgBags: TrackBagRow[] = [bag, ...mates.sort((a, b) => a.bag_code.localeCompare(b.bag_code))];
 
   const orderLabel = wholeOrderLabel(order, ctx.shipments);
   if (orderLabel) return refuse(409, ORDER_LABEL_ERROR, { orderLabel });
   const statusBlock = bagLabelStatusBlock(order.status, { refundedOrder: ctx.refundedOrder });
   if (statusBlock) return refuse(409, statusBlock);
-  const check = bagCheck(ctx);
-  const block = shipCheckBlock(check, { refundedOrder: ctx.refundedOrder });
-  if (block) return refuse(409, block, { check });
+  for (const b of pkgBags) {
+    const check = bagCheck({ ...ctx, bag: b });
+    const block = shipCheckBlock(check, { refundedOrder: ctx.refundedOrder });
+    if (block) return refuse(409, mates.length ? `Bag ${b.bag_code}: ${block}` : block, { check });
+  }
   if (!returnAddress(order)?.street1) return refuse(400, noAddress(order));
 
-  // Claim first: the unique index lets one live row per bag exist
+  // Claim first: the unique index lets one live row per bag exist. A
+  // package's rows go in ONE insert, so a bag that already has a live label
+  // (or another tap's claim) fails it whole and nothing is bought
   const replaces = pendingReplacement(ctx.shipments, bag.id);
-  const { data: claimed, error: claimErr } = await admin.from("bag_shipments")
-    .insert({
-      bag_id: bag.id, order_id: order.id, status: "claimed", created_by: input.by, claimed_at: now().toISOString(),
-      ...(replaces ? { replaces_id: replaces.id } : {}),
-    })
-    .select(SHIPMENT_COLUMNS)
-    .single();
-  if (claimErr || !claimed) {
+  const packageId = mates.length ? crypto.randomUUID() : null;
+  const claimedAt = now().toISOString();
+  const claimRows = pkgBags.map((b, i) => {
+    const prior = pendingReplacement(ctx.shipments, b.id);
+    return {
+      ...(packageId ? { package_id: packageId, ...(i === 0 ? { id: packageId } : {}) } : {}),
+      bag_id: b.id, order_id: order.id, status: "claimed", created_by: input.by, claimed_at: claimedAt,
+      ...(prior ? { replaces_id: prior.id } : {}),
+    };
+  });
+  const { data: claimedRows, error: claimErr } = await admin.from("bag_shipments")
+    .insert(claimRows)
+    .select(columnsFor(ctx));
+  const claimed = (claimedRows as unknown as BagShipmentRow[] | null) ?? [];
+  if (claimErr || claimed.length !== claimRows.length) {
     if (claimErr?.code === "23505") {
-      const again = await readShipments(admin, [order.id]).catch(() => ({ rows: [] as BagShipmentRow[], ready: true }));
+      const again = await readShipments(admin, [order.id]).catch(() => ({ rows: [] as BagShipmentRow[], ready: true, packagesReady: ctx.packagesReady }));
       const other = liveShipmentOf(again.rows, bag.id);
       if (other && other.status !== "claimed") {
-        return { ok: true, status: 200, body: { shipment: shipmentView(other), existing: true, orderLabel: !!other.order_label, message: "This bag's label was already bought." } };
+        const codes = packageCodes(ctx, again.rows, other);
+        const same = !mates.length || (!!codes && pkgBags.every((b) => codes.includes(b.bag_code)));
+        if (same) {
+          return {
+            ok: true, status: 200,
+            body: {
+              shipment: liveView(again.rows, other), existing: true, orderLabel: !!other.order_label, ...(codes ? { packageBags: codes } : {}),
+              message: codes ? `This package's label (bags ${bagCodesText(codes)}) was already bought.` : "This bag's label was already bought.",
+            },
+          };
+        }
+        return refuse(409, `Bag ${bag.bag_code} got its own label meanwhile. Reload the page. Nothing was bought.`);
       }
+      const busy = mates.find((m) => liveShipmentOf(again.rows, m.id));
+      if (!other && busy) return refuse(409, `Bag ${busy.bag_code} got a label (or one is being bought) meanwhile. Reload the page. Nothing was bought.`, { inProgress: true });
       return refuse(409, "This bag's label is being bought right now. Wait a few seconds, then reload.", { inProgress: true });
     }
+    // (the package column first: its message names bag_shipments too)
+    if (isMissingPackageColumn(claimErr)) return refuse(409, TOGETHER_MIGRATION_ERROR, { packagesReady: false });
     if (isMissingShipmentsTable(claimErr)) return refuse(500, SHIPMENTS_MIGRATION_ERROR, { shipmentsReady: false });
     return refuse(500, `Couldn't start the purchase (${claimErr?.message ?? "no row"}). Nothing was bought.`);
   }
-  const claim = claimed as BagShipmentRow;
+  // Lead first (the row that buys and holds the cost)
+  const claims = [...claimed].sort((a, b) => Number(b.id === (packageId ?? b.id)) - Number(a.id === (packageId ?? a.id)));
+  const claim = claims[0];
 
   // The order page's whole-order label, checked AFTER our claim (it checks
   // for ours after its own), so the two can never both buy: its claim, and
@@ -1030,14 +1396,17 @@ export async function buyBagLabel(
     admin.from("orders").select("return_label_url, tracking_number").eq("id", order.id).maybeSingle(),
     readShipments(admin, [order.id]).catch((e: unknown) => new Error(errText(e))),
   ]);
+  const dropAll = async (note: string) => {
+    for (const r of claims) await dropClaim(admin, r, note);
+  };
   const checkErr = orderClaim.error ?? freshOrder.error?.message ?? (freshShipments instanceof Error ? freshShipments.message : null)
     ?? (freshOrder.data ? null : "the order wasn't found");
   if (checkErr) {
-    await dropClaim(admin, claim, `Released: the order's label couldn't be checked (${checkErr}).`);
+    await dropAll(`Released: the order's label couldn't be checked (${checkErr}).`);
     return refuse(500, `Couldn't check the order's return label (${checkErr}). Nothing was bought.`);
   }
   if (orderClaim.row) {
-    await dropClaim(admin, claim, "Released: the order page was buying the order's label.");
+    await dropAll("Released: the order page was buying the order's label.");
     const kept = boughtOnClaim(orderClaim.row);
     return refuse(409, kept
       ? "A return label for the whole order was bought on the order page but not saved yet. Open the order page and buy there: it saves that label, which covers every bag."
@@ -1045,13 +1414,15 @@ export async function buyBagLabel(
   }
   const sinceRead = wholeOrderLabel(freshOrder.data as Pick<OrderRow, "return_label_url" | "tracking_number">, (freshShipments as { rows: BagShipmentRow[] }).rows);
   if (sinceRead) {
-    await dropClaim(admin, claim, "Released: the order already has a whole-order label.");
+    await dropAll("Released: the order already has a whole-order label.");
     return refuse(409, ORDER_LABEL_ERROR, { orderLabel: sinceRead });
   }
 
   const fail = async (error: string) => {
-    const released = await releaseClaim(admin, claim, error.slice(0, 1000));
-    if (!released.ok) console.error("[bag label] couldn't mark the claim failed:", released.error);
+    for (const r of claims) {
+      const released = await releaseClaim(admin, r, error.slice(0, 1000));
+      if (!released.ok) console.error("[bag label] couldn't mark the claim failed:", released.error);
+    }
   };
 
   // What goes in the box: customs and the insurance share
@@ -1066,11 +1437,12 @@ export async function buyBagLabel(
   // A refunded order's cards all go back (refunded ones too): they are what is in its packages
   const liveCount = returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder).length;
   const liveValueCards = valueCards.filter((x) => ctx.refundedOrder || x.status !== "refunded");
-  // The DO NOT WORK cards this package takes count in what is in it (customs, insurance share)
-  const carried = dngCardsFor(ctx).map((x) => x.id);
-  const bagValueCards = liveValueCards.filter((x) => x.bag_id === bag.id || carried.includes(x.id));
-  const wholeOrder = bagIsWholeOrder(ctx);
-  const customsCards = async () => customsCardsFor(valueCards, bag.id, wholeOrder, carried);
+  // Every bag in the package, and the DO NOT WORK cards this package takes, count in what is in it (customs, insurance share)
+  const pkgIds = pkgBags.map((b) => b.id);
+  const carried = dngCardsFor(ctx, ctx.shipments, pkgIds).map((x) => x.id);
+  const bagValueCards = liveValueCards.filter((x) => (x.bag_id !== null && pkgIds.includes(x.bag_id)) || carried.includes(x.id));
+  const wholeOrder = bagIsWholeOrder(ctx, pkgIds);
+  const customsCards = async () => customsCardsFor(valueCards, pkgIds, wholeOrder, carried);
   const insuranceCents = returnInsuranceCents(bagInsuranceFloorCents(order, bagValueCards, liveValueCards, liveCount), input.insuranceDeclaredValueCents);
 
   // The rate: the one chosen on the page, else (one tap) the service the customer paid for, else the cheapest
@@ -1095,14 +1467,14 @@ export async function buyBagLabel(
   }
 
   const bought = await purchaseReturnLabel({
-    order, rateObjectId, insuranceCents, customsCards, metadata: bagMetadata(bag), knownAmount,
+    order, rateObjectId, insuranceCents, customsCards, metadata: packageMetadata(pkgBags), knownAmount,
   }, port);
   if (!bought.ok) {
     if (bought.definite) {
       await fail(bought.error);
       return refuse(bought.status, bought.error);
     }
-    // No clear answer once the purchase was sent: keep the claim, so nobody buys again blind
+    // No clear answer once the purchase was sent: keep the claim(s), so nobody buys again blind
     const { error: noteErr } = await admin.from("bag_shipments")
       .update({ error: appendNote(claim.error, bought.error.slice(0, 1000)) }).eq("id", claim.id).eq("status", "claimed");
     if (noteErr) console.error("[bag label] couldn't note the unclear answer:", noteErr.message);
@@ -1110,7 +1482,7 @@ export async function buyBagLabel(
   }
 
   const label: BoughtLabel = bought;
-  return finishBagPurchase(admin, ctx, claim, label, {
+  return finishBagPurchase(admin, ctx, claims, label, {
     by: input.by,
     insuranceCents: !bought.international && insuranceCents > 0 ? insuranceCents : null,
     now,
@@ -1137,83 +1509,118 @@ export async function markBagShipped(
   }
   if (!c) return refuse(404, "Bag not found");
   if (!c.shipmentsReady) return refuse(500, SHIPMENTS_MIGRATION_ERROR.replace("Nothing was bought.", "Nothing was changed."), { shipmentsReady: false });
+
+  // A bag that goes in one package with others: Mark shipped is the package's (through its lead)
+  const own = liveShipmentOf(c.shipments, c.bag.id);
+  if (own && !isPackageLead(own)) {
+    const lead = leadOf(c.shipments, own);
+    if (lead && LIVE_SHIPMENT_STATUSES.includes(lead.status)) {
+      try {
+        c = await loadBagContext(admin, lead.bag_id);
+      } catch (e) {
+        return refuse(500, `Couldn't load this bag's package. Nothing was changed. (${errText(e)})`);
+      }
+      if (!c) return refuse(404, "Bag not found");
+    }
+  }
   const ctx = c;
   const { bag, order } = ctx;
   const packages = (rows: readonly BagShipmentRow[]) => packageSummaries(ctx.bags, ctx.ctx.cards, rows, tierNamer(ctx), ctx.refundedOrder);
 
-  const live = liveShipmentOf(ctx.shipments, bag.id);
+  let shipmentsNow = ctx.shipments;
+  let live = liveShipmentOf(shipmentsNow, bag.id);
   if (!live) return refuse(409, "Buy this bag's return label first.");
+  // A bag of the package a step behind (its save didn't reach it): it takes the label first
+  if (live.package_id && await settlePackage(admin, shipmentsNow, live)) {
+    shipmentsNow = (await readShipments(admin, [order.id]).catch(() => null))?.rows ?? shipmentsNow;
+    live = liveShipmentOf(shipmentsNow, bag.id) ?? live;
+  }
   if (live.status === "claimed") {
     return refuse(409, boughtOnClaim(live)
       ? "This bag's label was bought but isn't saved yet: tap Buy again to save it (nothing new is bought), then Mark shipped."
       : "The label is still being bought. Wait a few seconds, then try again.");
   }
+  const leadRow = live;
+  const pkgCodes = packageCodes(ctx, shipmentsNow, leadRow);
   // Already shipped (another tap, or earlier): nothing new for the bag, but
   // the order's ship-back step runs again if it failed or was skipped
   const already = async (row: BagShipmentRow): Promise<ServiceAnswer<MarkShippedResponse>> => {
     const fresh = await readShipments(admin, [order.id]).catch(() => null);
-    const rows = fresh?.rows.length ? fresh.rows : ctx.shipments.map((s) => (s.id === row.id ? row : s));
+    const rows = fresh?.rows.length ? fresh.rows : shipmentsNow.map((s) => (s.id === row.id ? row : s));
     const back = await retryShipBack(admin, ctx, rows, now());
     return {
       ok: true,
       status: 200,
       body: {
-        shipment: shipmentView(row), alreadyShipped: true, emailed: false, orderShipped: back.orderShipped,
+        shipment: liveView(rows, row), ...(pkgCodes ? { packageBags: pkgCodes } : {}), alreadyShipped: true, emailed: false, orderShipped: back.orderShipped,
         orderStatus: back.orderStatus, ...(back.notesEmailed ? { notesEmailed: back.notesEmailed } : {}), packages: packages(rows),
         message: [
-          "This bag was already marked shipped. No second email was sent.",
+          pkgCodes ? "This package was already marked shipped. No second email was sent." : "This bag was already marked shipped. No second email was sent.",
           back.changed ? "Every bag has shipped: the order is now Shipped Back." : "",
           back.problem ?? "",
         ].filter(Boolean).join(" "),
       },
     };
   };
-  if (live.status !== "purchased") return already(live);
+  if (leadRow.status !== "purchased") return already(leadRow);
 
-  // One tap wins: only the move purchased -> shipped sends the email
-  const { data: won, error: winErr } = await admin.from("bag_shipments")
-    .update({ status: "shipped", shipped_at: now().toISOString(), shipped_by: input.by })
-    .eq("id", live.id).eq("status", "purchased")
-    .select(SHIPMENT_COLUMNS);
+  // One tap wins: only the move purchased -> shipped sends the email (every bag of a package in one statement)
+  const patch = { status: "shipped", shipped_at: now().toISOString(), shipped_by: input.by };
+  const { data: won, error: winErr } = leadRow.package_id
+    ? await admin.from("bag_shipments").update(patch).eq("package_id", leadRow.package_id).eq("status", "purchased").select(columnsFor(ctx))
+    : await admin.from("bag_shipments").update(patch).eq("id", leadRow.id).eq("status", "purchased").select(columnsFor(ctx));
   if (winErr) return refuse(500, `Couldn't mark it shipped (${winErr.message}). Try again.`);
-  let shipment = (won as BagShipmentRow[] | null)?.[0];
+  const wonRows = (won as unknown as BagShipmentRow[] | null) ?? [];
+  let shipment = wonRows.find((r) => r.id === leadRow.id);
   if (!shipment) {
-    const again = await readShipments(admin, [order.id]).catch(() => ({ rows: [] as BagShipmentRow[], ready: true }));
-    return already(liveShipmentOf(again.rows, bag.id) ?? live);
+    const again = await readShipments(admin, [order.id]).catch(() => ({ rows: [] as BagShipmentRow[], ready: true, packagesReady: ctx.packagesReady }));
+    return already(liveShipmentOf(again.rows, bag.id) ?? leadRow);
   }
   // Read the order's shipments again now: two bags marked at the same moment
   // must not each see the other as unshipped (then neither ships the order)
-  const won1 = shipment;
   const fresh = await readShipments(admin, [order.id]).catch(() => null);
-  const shipments = fresh?.rows.length
-    ? fresh.rows.map((s) => (s.id === won1.id && s.status === "purchased" ? won1 : s))
-    : ctx.shipments.map((s) => (s.id === won1.id ? won1 : s));
+  const merge = (s: BagShipmentRow) => {
+    const w = wonRows.find((x) => x.id === s.id);
+    return w && s.status === "purchased" ? { ...s, ...w } : s;
+  };
+  const shipments = fresh?.rows.length ? fresh.rows.map(merge) : shipmentsNow.map((s) => wonRows.find((x) => x.id === s.id) ?? s);
 
+  // The bags in this package (a bag alone: itself)
+  const pkgBagIds = leadRow.package_id ? [...new Set([bag.id, ...wonRows.map((r) => r.bag_id), ...packageRowsOf(shipments, leadRow).map((r) => r.bag_id)])] : [bag.id];
+  const codes = pkgBagIds.length > 1 ? pkgBagIds.map((id) => ctx.bags.find((b) => b.id === id)?.bag_code ?? "a bag") : null;
   // A refunded order: its bags with cards, refunded ones too (its status moves only as shipBackIfDone allows: a cancelled one stays cancelled)
   const liveBagList = returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder);
-  const multi = liveBagList.length > 1;
+  // The order goes back in more than one package (other bags not in this one)
+  const multi = liveBagList.some((b) => !pkgBagIds.includes(b.id));
   const allShipped = ctx.refundedOrder
     ? liveBagList.every((b) => shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)))
     : everyBagShipped(ctx.bags, ctx.ctx.cards, shipments);
-  // (with the DO NOT WORK cards that went in this package: dngCardsFor, once this bag's label is the order's first)
-  const carriedIds = new Set(dngCardsFor(ctx, shipments).map((x) => x.id));
-  const bagCards = ctx.ctx.cards.filter((x) => (x.bag_id === bag.id && (ctx.refundedOrder || x.status !== "refunded")) || carriedIds.has(x.id));
-  const names = cardList(bagCards.map((x) => x.card_name ?? "").filter(Boolean));
+  // (with the DO NOT WORK cards that went in this package: dngCardsFor, once this package's label is the order's first)
+  const carriedIds = new Set(dngCardsFor(ctx, shipments, pkgBagIds).map((x) => x.id));
+  const bagCards = ctx.ctx.cards.filter((x) => (x.bag_id !== null && pkgBagIds.includes(x.bag_id) && (ctx.refundedOrder || x.status !== "refunded")) || carriedIds.has(x.id));
+  const names = cardList(bagCards.map((x) => x.card_name ?? "").filter(Boolean), codes ? 12 : 5);
   const tracking = shipment.tracking_number;
 
-  // The customer's shipped email, with this bag's tracking (the order page's email)
+  // The customer's shipped email, with this package's tracking (the order page's email): ONE for every bag in it
   let emailed = false;
   let emailFailed = false;
   if (order.customer_email && tracking) {
     const note = multi
       ? `This package has ${bagCards.length === 1 ? "1 of your cards" : `${bagCards.length} of your cards`}${names ? `: ${names}` : ""}. ${allShipped ? "It's the last package of your order." : "Your other cards will ship separately."}`
-      : null;
+      : codes
+        ? `Everything comes back together in this one package: ${bagCards.length === 1 ? "your card" : `all ${bagCards.length} of your cards`}${names ? ` (${names})` : ""}.`
+        : null;
     const sent = await sendReturnShippedEmail(order, { trackingNumber: tracking, trackingUrl: shipment.tracking_url }, note);
     emailed = sent.sent;
     emailFailed = !sent.sent;
     if (sent.sent) {
-      const { data: stamped } = await admin.from("bag_shipments").update({ email_sent_at: now().toISOString() }).eq("id", shipment.id).select(SHIPMENT_COLUMNS);
-      if ((stamped as BagShipmentRow[] | null)?.[0]) shipment = (stamped as BagShipmentRow[])[0];
+      // (every bag of the package: whichever row reads as the last to leave, its email went)
+      const stamp = { email_sent_at: now().toISOString() };
+      const { data: stamped } = leadRow.package_id
+        ? await admin.from("bag_shipments").update(stamp).eq("package_id", leadRow.package_id).in("status", [...SENT_SHIPMENT_STATUSES]).select(columnsFor(ctx))
+        : await admin.from("bag_shipments").update(stamp).eq("id", shipment.id).select(columnsFor(ctx));
+      const mine = ((stamped as unknown as BagShipmentRow[] | null) ?? []).find((r) => r.id === shipment!.id);
+      if (mine) shipment = mine;
     }
   }
 
@@ -1223,20 +1630,23 @@ export async function markBagShipped(
     event_type: "bag_shipped",
     description: multi
       ? `Return package shipped with ${bagCards.length === 1 ? "1 of your cards" : `${bagCards.length} of your cards`}${names ? ` (${names})` : ""}.${tracking ? ` Tracking: ${tracking}` : ""}`
-      : `Bag ${bag.bag_code} shipped.${tracking ? ` Tracking: ${tracking}` : ""}`,
+      : codes
+        ? `Bags ${bagCodesText(codes)} shipped together in one package.${tracking ? ` Tracking: ${tracking}` : ""}`
+        : `Bag ${bag.bag_code} shipped.${tracking ? ` Tracking: ${tracking}` : ""}`,
     is_customer_visible: multi,
-    metadata: { bag_id: bag.id, shipment_id: shipment.id, by: input.by, emailed },
+    metadata: { bag_id: bag.id, shipment_id: shipment.id, by: input.by, emailed, ...(codes ? { package_id: leadRow.package_id, bag_ids: pkgBagIds } : {}) },
   });
   if (eventErr) console.error("[bag shipped] event not logged:", eventErr.message);
 
   // Every bag with live cards gone: the order is shipped back with THIS
   // (the last) package's tracking. The status email goes only when this
-  // bag's shipped email didn't (failed, or skipped)
+  // package's shipped email didn't (failed, or skipped)
   const back = await shipBackIfDone(admin, ctx, shipments, { shipment, emailSent: emailed });
 
   const left = packages(shipments).filter((p) => p.status !== "shipped" && p.status !== "delivered").length;
   const loose = liveBags(ctx.bags, ctx.ctx.cards).looseCards.length;
   const message = [
+    codes ? `Bags ${bagCodesText(codes)} went in one package.` : "",
     emailed ? "Marked shipped and the customer was emailed the tracking." : emailFailed ? "Marked shipped, but the customer's email didn't send." : "Marked shipped.",
     back.changed ? "Every bag has shipped: the order is Shipped Back." : "",
     back.changed && back.statusEmailed ? "The customer was sent the order's shipped-back email instead." : "",
@@ -1251,7 +1661,7 @@ export async function markBagShipped(
     ok: true,
     status: 200,
     body: {
-      shipment: shipmentView(shipment), alreadyShipped: false, emailed, ...(emailFailed ? { emailFailed: true as const } : {}),
+      shipment: shipmentView(shipment), ...(codes ? { packageBags: codes } : {}), alreadyShipped: false, emailed, ...(emailFailed ? { emailFailed: true as const } : {}),
       orderShipped: back.orderShipped, orderStatus: back.orderStatus, ...(back.notesEmailed ? { notesEmailed: back.notesEmailed } : {}),
       packages: packages(shipments), message,
     },

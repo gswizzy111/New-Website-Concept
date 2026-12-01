@@ -966,7 +966,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 />
               )}
               {/* Each tier bag ships with its own label ("ship each bag when done"; owner, Nov 28: "labels for the seperate tiers") */}
-              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} />}
+              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} together={returnShipping?.ready ? { mode: returnShipping.shipMode, ready: returnShipping.packagesReady, suggested: returnShipping.suggestedTogether } : undefined} />}
               {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && (
                 <details className="mt-3">
                   <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Or one label for the whole order (every bag in one package)</summary>

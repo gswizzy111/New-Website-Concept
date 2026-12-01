@@ -12,6 +12,7 @@ import { UpdateRequestPanel } from "@/components/account/update-request-panel";
 import { getUpdateRequestState } from "@/lib/order-update-requests";
 import { trackingLink } from "@/lib/tracking-carrier";
 import { loadReturnPackages } from "@/lib/intake/shipping/return-packages";
+import { orderReturnShipNote } from "@/lib/return-shipping";
 import { OpenFileButton } from "@/components/open-file-button";
 import { labelHref } from "@/lib/label-link";
 import { ArrowLeft, Download } from "lucide-react";
@@ -87,6 +88,8 @@ export default async function AccountOrderPage({
   );
   // An order shipped back bag by bag: one tracking panel per package ([] = the single number)
   const returnPackages = await loadReturnPackages(admin, { id: order.id, tracking_number: order.tracking_number }, (cardsResult.data ?? []) as { bag_id?: string | null; status?: string | null; card_name?: string | null }[]);
+  // Cards on 2+ tiers: how the customer asked for them to come back (null: nothing to say)
+  const returnShipNote = orderReturnShipNote(order, (cardsResult.data ?? []) as { tier?: string | null; status?: string | null }[]);
 
   // Check Shippo inbound tracking to determine lock status
   let locked = false;
@@ -261,6 +264,13 @@ export default async function AccountOrderPage({
                   </div>
                 )}
               </div>
+              {returnShipNote && (
+                <div className="mt-4 rounded-[14px] bg-chalk px-4 py-3" data-return-ship-note>
+                  <p className="label-caps text-[13px] text-ink-soft">Return shipping</p>
+                  <p className="mt-1 text-[15px] font-semibold text-ink">{returnShipNote.title}</p>
+                  <p className="text-sm text-ink-soft">{returnShipNote.detail}</p>
+                </div>
+              )}
             </div>
           </div>
 

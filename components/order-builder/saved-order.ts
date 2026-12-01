@@ -33,6 +33,8 @@ export interface SavedOrder {
   insuranceElection: InsuranceElection;
   insurance: InsuranceSelection;
   addSignatureConfirmation: boolean;
+  /** Cards on 2+ tiers: how they come back (missing on answers saved before the choice: 'separate') */
+  returnShipMode?: "separate" | "together";
 }
 
 const KEY = "carddoc:order-builder:v1";

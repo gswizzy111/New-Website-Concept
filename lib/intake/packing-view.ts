@@ -1,6 +1,6 @@
 import {
-  CLAIM_STALE_MS, orderStatusBlock,
-  type BagShipment, type BagShipmentStatus, type PackageSummary, type PackingResponse, type ShipRate,
+  bagCodesText, CLAIM_STALE_MS, orderStatusBlock, paidPackagesText, shipModeText, TOGETHER_MONEY_NOTE,
+  type BagShipment, type BagShipmentStatus, type PackageSummary, type PackingResponse, type ReturnShipMode, type ShipRate,
 } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard, ShipCheckResponse } from "@/lib/intake/tracking/types";
 import { packCodePath } from "@/lib/intake/codes";
@@ -329,11 +329,16 @@ export function readError(status: number, body: unknown): string {
   return typeof b.error === "string" && b.error ? b.error : `Couldn't check this bag again (HTTP ${status}).`;
 }
 
-/** Mark shipped's question: says the customer will be emailed the tracking. */
-export function markShippedQuestion(email: string | null): string {
+/**
+ * Mark shipped's question: says the customer will be emailed the tracking.
+ * `packageBags`: the Bag IDs in one package (shipped together): every one of
+ * them is marked shipped, with ONE email.
+ */
+export function markShippedQuestion(email: string | null, packageBags?: readonly string[] | null): string {
+  const what = packageBags && packageBags.length > 1 ? `this package (bags ${bagCodesText(packageBags)})` : "this bag";
   return email
-    ? `Mark this bag shipped? The customer will be emailed the tracking number (${email}).`
-    : "Mark this bag shipped? This order has no email address, so the customer won't be emailed the tracking.";
+    ? `Mark ${what} shipped? The customer will be emailed the tracking number (${email}).`
+    : `Mark ${what} shipped? This order has no email address, so the customer won't be emailed the tracking.`;
 }
 
 /** Before buying again after a purchase that never finished. */
@@ -376,19 +381,57 @@ export type PackageRow = {
   href: string;
   /** The bag this page is about. */
   here: boolean;
+  /** "In one package with CD-2549-S" when it shares its label with other bags, else null. */
+  together: string | null;
 };
 
 export function packageRows(packages: readonly PackageSummary[], currentBagId: string | null = null): PackageRow[] {
   return packages.map((p) => ({
     bagId: p.bagId, bagCode: p.bagCode, tierName: p.tierName, status: packageStatus(p),
     trackingNumber: p.trackingNumber, href: packCodePath(p.bagCode), here: p.bagId === currentBagId,
+    together: p.packageId ? packageWithText(packages.filter((x) => x.bagId !== p.bagId && x.packageId === p.packageId).map((x) => x.bagCode)) : null,
   }));
 }
 
-/** "1 of 2 packages shipped" (shipped or delivered). */
-export function packagesHeadline(packages: readonly Pick<PackageSummary, "status">[]): string {
-  const sent = packages.filter((p) => p.status === "shipped" || p.status === "delivered").length;
-  return `${sent} of ${packages.length} ${packages.length === 1 ? "package" : "packages"} shipped`;
+/** "1 of 2 packages shipped" (shipped or delivered); bags shipped together (one label) count as one package. */
+export function packagesHeadline(packages: readonly (Pick<PackageSummary, "status"> & Partial<Pick<PackageSummary, "bagId" | "packageId">>)[]): string {
+  const byPackage = new Map<string, Pick<PackageSummary, "status">>();
+  packages.forEach((p, i) => byPackage.set(p.packageId ?? p.bagId ?? `#${i}`, p));
+  const all = [...byPackage.values()];
+  const sent = all.filter((p) => p.status === "shipped" || p.status === "delivered").length;
+  return `${sent} of ${all.length} ${all.length === 1 ? "package" : "packages"} shipped`;
+}
+
+// ─── Ship together or separately (owner, Dec 1 2026) ────────────────────
+
+/** "Customer chose: Everything together in one package" */
+export function shipModeLine(mode: ReturnShipMode): string {
+  return `Customer chose: ${shipModeText(mode)}`;
+}
+
+/** "Customer paid for 2 return packages. Combining or splitting bags doesn't refund or charge the customer anything." */
+export function togetherMoneyLine(paid: number | null): string {
+  return `${paidPackagesText(paid)}. ${TOGETHER_MONEY_NOTE}`;
+}
+
+/** The buy button with bags ticked to go in the same package: "Buy one label for 3 bags" (none ticked: "Buy return label"). */
+export function togetherBuyText(ticked: number): string {
+  return ticked > 0 ? `Buy one label for ${ticked + 1} bags` : "Buy return label";
+}
+
+/** The question before one label for several bags. */
+export function togetherQuestion(codes: readonly string[], paid: number | null): string {
+  return `Buy ONE return label for bags ${bagCodesText(codes)}? They go back in one package. ${togetherMoneyLine(paid)}`;
+}
+
+/** The question before shipping a bag on its own when the customer asked for one package. */
+export function splitQuestion(code: string): string {
+  return `The customer asked for everything in one package. Ship bag ${code} on its own now? Its label is bought now; the other bags get theirs later. ${TOGETHER_MONEY_NOTE}`;
+}
+
+/** "In one package with CD-2549-S" (the other Bag IDs of a bag's package), or null for a bag alone. */
+export function packageWithText(codes: readonly string[]): string | null {
+  return codes.length ? `In one package with ${bagCodesText(codes)}` : null;
 }
 
 // ─── A bag's label elsewhere (the scan landing, the Bags board) ─────────

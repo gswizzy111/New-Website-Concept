@@ -22,6 +22,7 @@ import { cta } from "@/components/brand";
 import { labelHref } from "@/lib/label-link";
 import { replyToAddress } from "@/lib/resend";
 import { loadReturnPackages } from "@/lib/intake/shipping/return-packages";
+import { orderReturnShipNote } from "@/lib/return-shipping";
 import { repaidCentsFromEvents } from "@/lib/order-repay";
 import { packingSlipPath } from "@/lib/packing-slip/token";
 import { SLIP_BUTTON_TEXT, SLIP_EMAIL_LINE } from "@/lib/packing-slip/email-html";
@@ -360,6 +361,8 @@ export default async function OrderDetailPage({
 
   // An order shipped back bag by bag: one tracking panel per package ([] = the single number below)
   const returnPackages = await loadReturnPackages(admin, { id: order.id, tracking_number: order.tracking_number }, cards ?? []);
+  // Cards on 2+ tiers: how the customer asked for them to come back (null: nothing to say)
+  const returnShipNote = orderReturnShipNote(order, cards ?? []);
 
   const currentIndex = STATUS_TIMELINE.indexOf(order.status as OrderStatus);
   const visibleStatuses = STATUS_TIMELINE.filter(s => s !== "awaiting_payment");
@@ -628,6 +631,13 @@ export default async function OrderDetailPage({
             <span>{formatCurrency((order.total_cents ?? 0) - repaidCentsFromEvents(visibleEvents))}</span>
           </div>
         </div>
+        {returnShipNote && (
+          <div className="mt-5 rounded-[14px] bg-chalk px-4 py-3" data-return-ship-note>
+            <p className="label-caps text-[13px] text-ink-soft">Return shipping</p>
+            <p className="mt-1 text-[15px] font-semibold text-ink">{returnShipNote.title}</p>
+            <p className="text-sm text-ink-soft">{returnShipNote.detail}</p>
+          </div>
+        )}
       </div>
 
       <ReportProblem orderRef={String(order.order_number)} email={email} />

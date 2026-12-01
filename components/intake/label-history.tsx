@@ -5,7 +5,8 @@ import type { LabelHistoryEntry } from "@/lib/intake/shipping/types";
  * The admin order page's Shipping card: every return label the order has
  * had, newest first (the owner, Nov 28 2026: buying another label when a
  * package came back or was lost keeps the earlier one here). Each: when it
- * was bought and by whom, the bag (or the whole order), carrier and service,
+ * was bought and by whom, the bag (or the whole order; or every bag of one
+ * package shipped together), carrier and service,
  * tracking, its state, and for a label set aside when, by whom and why.
  * Server component; nothing to press.
  */
@@ -35,7 +36,11 @@ export function LabelHistory({ entries }: { entries: readonly LabelHistoryEntry[
           return (
             <li key={e.id} className="flex flex-col gap-0.5 px-3 py-2 text-xs" data-label-status={e.status}>
               <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-bold text-foreground">{e.bagCode ? `${e.tierName ?? "Bag"} ${e.bagCode}` : "Whole order"}</span>
+                <span className="font-bold text-foreground">
+                  {e.packageBags
+                    ? `One package: ${e.packageBags.map((b) => `${b.tierName} ${b.code}`).join(" + ")}`
+                    : e.bagCode ? `${e.tierName ?? "Bag"} ${e.bagCode}` : "Whole order"}
+                </span>
                 <span className={`rounded-full px-2 py-0.5 font-bold ${st.cls}`}>{st.text}</span>
               </p>
               <p className="text-muted-foreground">

@@ -68,12 +68,24 @@ export type AuthorizedOrder = {
   choices: string[];
   /**
    * Restoration checkout, cards on more than one tier: the packages back
-   * charged (one per tier bag) and the price of one trip (lib/return-shipping.ts).
-   * Kept with the signature for the add-cards checkout and the per-bag labels;
-   * not part of the signed text (its order lines say the same in words).
+   * charged (one per tier bag, or 1 when everything comes back together) and
+   * the price of one trip (lib/return-shipping.ts). Kept with the signature
+   * for the add-cards checkout and the per-bag labels; not part of the signed
+   * text (its order lines say the same in words).
    */
-  return_shipping?: { packages: number; trip_cents: number; tiers: string[] };
+  return_shipping?: { packages: number; trip_cents: number; tiers: string[]; mode?: "separate" | "together" };
+  /**
+   * Cards on more than one tier: how the customer asked for them to come back
+   * (orders.return_ship_mode). One plain line in the signed text; left out
+   * for an order on one tier (its text is as it always was).
+   */
+  return_ship_mode?: "separate" | "together";
 };
+
+/** The signed text's line for the customer's return shipping choice. */
+export function returnShipModeLine(mode: "separate" | "together"): string {
+  return mode === "together" ? "Return shipping: everything together in one package" : "Return shipping: each tier separately";
+}
 
 export const usd = (cents: number) =>
   `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -106,6 +118,7 @@ export function authorizedOrderText(a: AuthorizedOrder): string {
     if (c.services.length) blocks.push(c.services.map(line).join("\n"));
   });
   if (a.order_lines.length) blocks.push("Order:", a.order_lines.map(line).join("\n"));
+  if (a.return_ship_mode) blocks.push(returnShipModeLine(a.return_ship_mode));
   blocks.push(`Order total: ${usd(a.total_cents)}`);
   if (a.choices.length) blocks.push("Your choices:", a.choices.map((c) => `- ${c}`).join("\n"));
   return blocks.join("\n\n");

@@ -10,7 +10,7 @@ import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers
 import { Clock } from "lucide-react";
 import { BLOCK_TITLE, FORM_PANEL, SUM_TOTAL } from "@/components/checkout/form-styles";
 import { MobileTotalBar } from "./mobile-total-bar";
-import { returnBagsLabel, returnShippingName } from "@/lib/return-shipping";
+import { RETURN_TOGETHER_NAME, returnBagsLabel, returnShippingName, type ReturnShipMode } from "@/lib/return-shipping";
 
 export interface OrderSummaryProps {
   cards: CardEntry[];
@@ -29,6 +29,8 @@ export interface OrderSummaryProps {
   tipCents?: number;
   /** The tiers with the admin's names and prices (lib/live-tiers.ts) */
   tiers?: RestorationTier[];
+  /** Cards on 2+ tiers: each tier separately (the default) or everything together in one package */
+  returnShipMode?: ReturnShipMode;
 }
 
 /**
@@ -36,7 +38,7 @@ export interface OrderSummaryProps {
  * breakdown, the charges (lib/order-totals.ts) and the turnaround line. The
  * sidebar panel and the phone total bar both read it, so they always agree.
  */
-export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPercent = 0, isInternational = false, selectedTier, insurance, addSignatureConfirmation = false, instagramFeature = false, giftCardAmountCents = 0, tipCents: tip = 0, tiers }: OrderSummaryProps) {
+export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPercent = 0, isInternational = false, selectedTier, insurance, addSignatureConfirmation = false, instagramFeature = false, giftCardAmountCents = 0, tipCents: tip = 0, tiers, returnShipMode }: OrderSummaryProps) {
   // Only tiers that exist reach the breakdown below (cards without one are skipped)
   const tierOf = (id: RestorationTierId) => tierFor(id, tiers) as RestorationTier;
   // Build per-tier breakdown
@@ -66,6 +68,7 @@ export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPe
     instagramFeature,
     giftCardAmountCents,
     tipCents: tip,
+    returnShipMode,
   });
 
   // Same wording as the tier's card on the booking page (lib/live-tiers.ts tierTurnaround)
@@ -88,7 +91,7 @@ type OrderSummaryData = ReturnType<typeof summarizeOrder>;
 function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0, loyaltyPercent = 0, isInternational = false, summary }: OrderSummaryProps & { summary: OrderSummaryData }) {
   const {
     tierOf, tierCents, tierEntries, isMixed, turnaroundText,
-    shippingCents, shipping, returnShipments, returnBags,
+    shippingCents, shipping, returnShipments, returnBags, returnShipMode: shipMode,
     subtotal, discountCents, discountKind, discountPercentApplied, taxCents, signatureCents, insuranceCents,
     slabCrackCount, slabCrackCents, pregradeCount, pregradeCents, instagramCents, tipCents, giftCardCents, total,
   } = summary;
@@ -144,8 +147,9 @@ function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0
           <span>Sales Tax (6.625%)</span>
           <span>{formatCurrency(taxCents)}</span>
         </div>
-        {selectedRate && shipping && returnShipments > 1 ? (
-          // One package back per tier: the trip to us once, then each package back
+        {selectedRate && shipping && (returnShipments > 1 || shipMode === "together") ? (
+          // One package back per tier: the trip to us once, then each package
+          // back; or everything together in one package back
           <>
             {shipping.inboundCents > 0 && (
               <div className="flex justify-between gap-3 text-muted-foreground">
@@ -154,7 +158,7 @@ function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0
               </div>
             )}
             <div className="flex justify-between gap-3 text-muted-foreground">
-              <span>{returnShippingName(returnShipments, returnBags)}</span>
+              <span>{shipMode === "together" ? RETURN_TOGETHER_NAME : returnShippingName(returnShipments, returnBags)}</span>
               <span>{formatCurrency(shipping.returnCents)}</span>
             </div>
           </>

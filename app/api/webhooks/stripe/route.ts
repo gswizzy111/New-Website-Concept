@@ -678,6 +678,11 @@ async function fulfilPaidOrder(
     ? `${shipFromAddr.street1}${shipFromAddr.street2 ? `, ${shipFromAddr.street2}` : ""}, ${shipFromAddr.city}, ${shipFromAddr.state} ${shipFromAddr.zip}`
     : "—";
 
+  // Cards on several tiers the customer wants back together (checkout's Stripe metadata)
+  const returnRow = session.metadata?.return_ship_mode === "together"
+    ? `<tr><td style="padding:4px 0;color:#666">Return</td><td style="font-weight:600">Everything together, 1 package (customer's choice)</td></tr>`
+    : "";
+
   const inboundShippingBlock = inboundTrackingNumber
     ? `
     <div style="background:#fbfaf9;border:1px solid #e6e4e2;border-radius:12px;padding:16px;margin:16px 0">
@@ -705,6 +710,7 @@ async function fulfilPaidOrder(
           <tr><td style="padding:4px 0;color:#666">Phone</td><td style="font-weight:600">${esc(o.customer_phone ?? "—")}</td></tr>
           <tr><td style="padding:4px 0;color:#666">Address</td><td style="font-weight:600">${esc(addressLine)}</td></tr>
           <tr><td style="padding:4px 0;color:#666">Shipping</td><td style="font-weight:600">${esc(o.inbound_carrier ? `${o.inbound_carrier} — ${o.inbound_service_level}` : o.return_carrier ? `Self-ship; return paid: ${o.return_carrier} — ${o.return_service_level}` : "Self-ship")}</td></tr>
+          ${returnRow}
         </table>
         ${inboundShippingBlock}
         <a href="${appUrl2}/admin/orders/${esc(orderId)}" style="display:inline-block;background:#c0392b;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:700;margin-top:8px">View Order</a>
@@ -759,9 +765,13 @@ async function fulfilPaidOrder(
   const slip = await packingSlipForEmail(admin, { id: orderId, orderNumber: String(order.order_number) });
 
   // Cards on several tiers come back in one package per tier, each paid for
-  // at checkout (app/api/checkout/route.ts, lib/return-shipping.ts)
+  // at checkout (app/api/checkout/route.ts, lib/return-shipping.ts), or all
+  // together in one package when the customer asked for that
   const packagesBack = parseInt(session.metadata?.return_shipments ?? "", 10);
-  const packagesSection = Number.isFinite(packagesBack) && packagesBack > 1
+  const togetherTiers = parseInt(session.metadata?.return_tiers ?? "", 10);
+  const packagesSection = session.metadata?.return_ship_mode === "together"
+    ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your cards are on ${Number.isFinite(togetherTiers) && togetherTiers > 1 ? `${togetherTiers} tiers` : "more than one tier"}${session.metadata?.return_bags ? ` (${esc(session.metadata.return_bags)})` : ""}, and you chose to get everything back together: one package, shipped once every tier is done. Return shipping for that one package is included in this order.</p>`
+    : Number.isFinite(packagesBack) && packagesBack > 1
     ? `<p style="margin:0 0 16px;font-size:14px;color:#333;line-height:1.6">Your cards are on ${packagesBack} tiers, and each tier ships back to you in its own package${session.metadata?.return_bags ? ` (${esc(session.metadata.return_bags)})` : ""}. Return shipping for those ${packagesBack} packages is included in this order.</p>`
     : "";
 

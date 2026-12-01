@@ -1,7 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { adminName, UUID } from "@/app/api/admin/intake/orders/guard";
 import { buyBagLabel, loadPacking } from "@/lib/intake/shipping/bag-shipments";
-import { parseReplace } from "@/lib/intake/shipping/types";
+import { parseReplace, parseTogether } from "@/lib/intake/shipping/types";
 
 /**
  * The packing page's return label for ONE bag ("ship each bag when done").
@@ -19,7 +19,13 @@ import { parseReplace } from "@/lib/intake/shipping/types";
  *   `replace: { shipmentId, reason: came_back | lost | other, note? }`:
  *   "Buy another return label" (the package came back or was lost): the
  *   bag's current label (the one the page showed) is set aside as replaced,
- *   then a new one is bought the same way.
+ *   then a new one is bought the same way (a label for several bags: for
+ *   every bag of its package again).
+ *   `together: [bagId, ...]`: other bags of the same order to ship in the
+ *   same package, ONE label for all ("Ship together with"); each must be done
+ *   and have no label of its own, else 409 and nothing is bought. Every bag
+ *   in the package then has that shipment. 409 `packagesReady: false` before
+ *   supabase/migrations/20261201_ship_together.sql.
  */
 
 export const dynamic = "force-dynamic";
@@ -64,8 +70,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     replace = { shipmentId: parsed.target, reason: parsed.reason, note: parsed.note };
   }
 
+  const together = parseTogether(body.together);
+  if (!together.ok) return Response.json({ error: together.error }, { status: 400, headers: noStore });
+
   const answer = await buyBagLabel(createAdminClient(), {
     bagId: id,
+    together: together.bagIds,
     by: who.by,
     rateObjectId: (body.rateObjectId as string | null | undefined) ?? null,
     insuranceDeclaredValueCents: body.insuranceDeclaredValueCents,

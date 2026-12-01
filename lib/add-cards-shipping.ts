@@ -1,6 +1,7 @@
 import type { createAdminClient } from "@/lib/supabase/admin";
 import { effectiveTier } from "@/lib/intake/codes";
 import { addsReturnShipment, chargedTripCents, isMissingColumnError } from "@/lib/return-shipping";
+import { readReturnShipMode } from "@/lib/return-ship-mode";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -14,8 +15,10 @@ export type AddCardsOrder = {
 export type AddCardsReturnShipping = {
   /** The added cards open a tier bag the order doesn't have yet */
   newBag: boolean;
-  /** What that one more package back costs (0: no new bag, or no price to charge it at) */
+  /** What that one more package back costs (0: no new bag, everything comes back together, or no price to charge it at) */
   cents: number;
+  /** The order comes back together in one package (orders.return_ship_mode): the new bag rides in it */
+  together?: boolean;
 };
 
 const positiveInt = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null);
@@ -30,7 +33,10 @@ const positiveInt = (v: unknown): number | null => (typeof v === "number" && Num
  * checkout_initiated event. Otherwise it is the order's shipping over the
  * trips it paid for (the return_shipments_charged column once it exists, else
  * one package back, as every order before per-tier shipping). Cards on a tier
- * the order already has ride in that tier's package: nothing more.
+ * the order already has ride in that tier's package: nothing more. An order
+ * the customer asked to get back together in one package (orders.return_ship_mode
+ * 'together', the owner's Dec 1 2026 choice) has its return shipping charged
+ * once: a new tier's cards ride in that package too, nothing more.
  *
  * `cards` are the order's cards when the caller has them (their tier only).
  */
@@ -48,6 +54,11 @@ export async function addCardsReturnShipping(
   }
   const newBag = addsReturnShipment(rows.map((c) => effectiveTier(c.tier, order.restoration_tier)), addedTier);
   if (!newBag) return { newBag: false, cents: 0 };
+
+  // Everything back together: one package, already paid for ('separate' before the migration)
+  const mode = await readReturnShipMode(admin, order.id);
+  if (typeof mode !== "string") return { error: mode.error };
+  if (mode === "together") return { newBag: true, cents: 0, together: true };
 
   // Checkout's own record, for an order it charged several packages back:
   // with the signature first (checkout stops if it can't be saved), then the

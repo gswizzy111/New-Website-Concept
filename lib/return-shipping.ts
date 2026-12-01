@@ -1,4 +1,5 @@
-import { isDngTier, normalizeTier, tierRank } from "@/lib/intake/codes";
+import { effectiveTier, isDngTier, normalizeTier, tierRank } from "@/lib/intake/codes";
+import { returnShipMode, type ReturnShipMode } from "@/lib/intake/shipping/types";
 
 /**
  * Return shipping, one package per tier bag. The owner (Nov 28, 2026): "make
@@ -118,4 +119,78 @@ export function isMissingColumnError(err: { code?: string | null; message?: stri
   if (!err) return false;
   const message = err.message ?? "";
   return (err.code === "PGRST204" || err.code === "42703" || /column/i.test(message)) && message.includes(column);
+}
+
+// ─── Ship together or separately (the owner, Dec 1 2026) ────────────────────
+//
+// "I want there to be an option to ship gold and silver orders or bronze and
+// silver, etc... together instead of only seperate. should be options for
+// both". An order whose cards would come back in 2+ packages (cards on 2+
+// tiers) lets the customer choose at checkout: each tier as soon as it's done
+// (one package per tier, the default, priced as before) or everything
+// together once all of it is done (one package, return shipping charged
+// once). Stored as orders.return_ship_mode (supabase/migrations/
+// 20261201_ship_together.sql); returnShipMode() reads it ('separate' when the
+// column is missing or empty). An order on one tier never sees the choice.
+
+export { returnShipMode, type ReturnShipMode };
+
+/** Whether the customer gets the choice: cards that would come back in 2+ packages. */
+export function offersShipTogether(tiers: readonly (string | null | undefined)[]): boolean {
+  return returnGroups(tiers).length > 1;
+}
+
+/**
+ * The mode that applies to these cards: 'together' only when asked for and
+ * the cards are on 2+ tiers; anything else is 'separate' (the default, and
+ * what every order on one tier is).
+ */
+export function chosenReturnShipMode(requested: unknown, tiers: readonly (string | null | undefined)[]): ReturnShipMode {
+  return requested === "together" && offersShipTogether(tiers) ? "together" : "separate";
+}
+
+/** The packages back charged: one for 'together', else one per tier group (returnShipmentCount). */
+export function returnShipmentsCharged(tiers: readonly (string | null | undefined)[], mode: ReturnShipMode): number {
+  return mode === "together" ? 1 : returnShipmentCount(tiers);
+}
+
+/** The checkout's question and its two answers (customer wording). */
+export const RETURN_SHIP_QUESTION = "How should we send your cards back?";
+export const RETURN_SHIP_OPTION_TITLE: Record<ReturnShipMode, string> = {
+  separate: "Each tier as soon as it's done",
+  together: "Everything together when all of it is done",
+};
+
+/** Under each answer: "2 packages (Gold bag, Silver bag). Each one ships as soon as its tier is done." */
+export function returnShipOptionDetail(mode: ReturnShipMode, packages: number, bags: string): string {
+  if (mode === "together") return "1 package, shipped once every tier is done. Return shipping is charged once.";
+  return `${packages} packages${bags ? ` (${bags})` : ""}. Each one ships as soon as its tier is done.`;
+}
+
+/** The charge's name in the order summary: "Return shipping, 1 package (everything together)". */
+export const RETURN_TOGETHER_NAME = "Return shipping, 1 package (everything together)";
+
+/** The customer's order pages: what they chose, in plain words. */
+export function returnShipModeSummary(mode: ReturnShipMode): { title: string; detail: string } {
+  return mode === "together"
+    ? { title: "Everything together", detail: "Your cards come back in one package once every tier is done." }
+    : { title: "Each tier separately", detail: "Each tier comes back in its own package as soon as it's done." };
+}
+
+/**
+ * What the customer's order pages say about return shipping, or null to say
+ * nothing (as before): only for cards on 2+ tiers (refunded cards aside) whose
+ * customer chose everything together, or paid for one package per tier
+ * (orders.return_shipments_charged past one). Orders on one tier, and mixed
+ * orders from before per-tier return shipping, show nothing new.
+ */
+export function orderReturnShipNote(
+  order: { return_ship_mode?: string | null; return_shipments_charged?: number | null; restoration_tier?: string | null },
+  cards: readonly { tier?: string | null; status?: string | null }[],
+): { title: string; detail: string } | null {
+  const tiers = cards.filter((c) => c.status !== "refunded").map((c) => effectiveTier(c.tier, order.restoration_tier));
+  if (!offersShipTogether(tiers)) return null;
+  const mode = returnShipMode(order);
+  if (mode !== "together" && !((order.return_shipments_charged ?? 1) > 1)) return null;
+  return returnShipModeSummary(mode);
 }

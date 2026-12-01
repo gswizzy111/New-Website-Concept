@@ -62,6 +62,24 @@ export function isMissingPackageColumn(error: { code?: string; message?: string 
   return /package_id/.test(msg) && (["42703", "PGRST204"].includes(error.code ?? "") || /does not exist|could not find|schema cache/i.test(msg));
 }
 
+/** The customer's choice in plain words (the order page, the packing page, the ship queue). */
+export function shipModeText(mode: ReturnShipMode): string {
+  return mode === "together" ? "Everything together in one package" : "Each tier as soon as it's done";
+}
+
+/** Combining bags before 20261201_ship_together.sql is applied: refused, in plain words. */
+export const TOGETHER_MIGRATION_ERROR =
+  "Shipping bags together needs the database update supabase/migrations/20261201_ship_together.sql, which isn't applied yet. Buy each bag's label on its own. Nothing was bought.";
+
+/** No automatic refund or charge when staff combine or split bags (owner, Dec 1 2026). */
+export const TOGETHER_MONEY_NOTE = "Combining or splitting bags doesn't refund or charge the customer anything.";
+
+/** "Customer paid for 2 return packages" / "Customer paid for 1 return package" / "No return shipping paid". */
+export function paidPackagesText(paid: number | null): string {
+  if (paid === null) return "No return shipping paid";
+  return `Customer paid for ${paid} return ${paid === 1 ? "package" : "packages"}`;
+}
+
 /** The bag_shipments table isn't in the database (yet): migration 20261125_bag_shipments.sql not applied (PGRST205 / 42P01). */
 export function isMissingShipmentsTable(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
@@ -71,6 +89,8 @@ export function isMissingShipmentsTable(error: { code?: string; message?: string
 
 export const SHIPMENT_COLUMNS =
   "id, bag_id, order_id, status, carrier, service, tracking_number, tracking_url, label_url, shippo_transaction_id, shippo_rate_id, cost_cents, insurance_cents, order_label, claimed_at, purchased_at, shipped_at, delivered_at, email_sent_at, created_by, shipped_by, error, replaced_at, replaced_by, replaced_reason, replaced_note, replaces_id";
+/** SHIPMENT_COLUMNS and the package (20261201_ship_together.sql); readers fall back to SHIPMENT_COLUMNS before it is applied. */
+export const PACKAGE_COLUMNS = `${SHIPMENT_COLUMNS}, package_id`;
 
 export type BagShipmentRow = {
   id: string;
@@ -100,6 +120,12 @@ export type BagShipmentRow = {
   replaced_reason?: string | null;
   replaced_note?: string | null;
   replaces_id?: string | null;
+  /**
+   * Several bags in one package (20261201_ship_together.sql): every row of
+   * the package has the id of the row that bought the label (the "lead": it
+   * holds the cost). Null or absent: the bag went in its own package.
+   */
+  package_id?: string | null;
 };
 
 export type BagShipment = {
@@ -130,18 +156,51 @@ export type BagShipment = {
   error: string | null;
   /** The label this one replaced (another label for the same package), or null. */
   replacesId: string | null;
+  /** Shipped together with other bags in one package (one label): the package's id, else null (or absent). */
+  packageId?: string | null;
 };
 
-export function shipmentView(r: BagShipmentRow): BagShipment {
+/**
+ * A row as the pages show it. `lead`: the row that bought the package's label
+ * (a bag shipped together with others): its cost and insured value are shown
+ * on every bag of the package (only the lead's row holds them).
+ */
+export function shipmentView(r: BagShipmentRow, lead?: BagShipmentRow | null): BagShipment {
+  const money = lead && lead.id !== r.id ? lead : r;
   return {
     id: r.id, bagId: r.bag_id, orderId: r.order_id, status: r.status,
     carrier: r.carrier, service: r.service, trackingNumber: r.tracking_number, trackingUrl: r.tracking_url,
-    labelUrl: r.label_url, costCents: r.cost_cents, insuranceCents: r.insurance_cents, orderLabel: !!r.order_label,
+    labelUrl: r.label_url, costCents: money.cost_cents, insuranceCents: money.insurance_cents, orderLabel: !!r.order_label,
     claimedAt: r.claimed_at, purchasedAt: r.purchased_at, shippedAt: r.shipped_at, deliveredAt: r.delivered_at,
     createdBy: r.created_by, shippedBy: r.shipped_by, emailSentAt: r.email_sent_at, error: r.error,
-    replacesId: r.replaces_id ?? null,
+    replacesId: r.replaces_id ?? null, packageId: r.package_id ?? null,
   };
 }
+
+// ─── Several bags in one package (owner, Dec 1 2026) ────────────────────────
+
+/** The package a row belongs to: its package_id, else its own id (a bag shipped alone). */
+export const packageKey = (r: Pick<BagShipmentRow, "id" | "package_id">): string => r.package_id ?? r.id;
+
+/** The row bought the package's label (a package's lead), or a bag shipped alone. */
+export const isPackageLead = (r: Pick<BagShipmentRow, "id" | "package_id">): boolean => !r.package_id || r.package_id === r.id;
+
+/**
+ * The rows of a row's package that are in `statuses` (default: live), lead
+ * first: just the row itself for a bag shipped alone.
+ */
+export function packageRowsOf<S extends Pick<BagShipmentRow, "id" | "package_id" | "status">>(
+  shipments: readonly S[],
+  row: S,
+  statuses: readonly BagShipmentStatus[] = LIVE_SHIPMENT_STATUSES,
+): S[] {
+  if (!row.package_id) return [row];
+  const rows = shipments.filter((s) => s.package_id === row.package_id && (s.id === row.id || statuses.includes(s.status)));
+  return [...rows].sort((a, b) => Number(isPackageLead(b)) - Number(isPackageLead(a)));
+}
+
+/** "CD-2549-G + CD-2549-S" */
+export const bagCodesText = (codes: readonly string[]): string => codes.join(" + ");
 
 // ─── Another label (the package came back, was lost, ...) ──────────────────
 
@@ -204,12 +263,18 @@ export type LabelHistoryEntry = {
   replacedWhy: string | null;
   /** This label replaces an earlier one (and why that one was replaced). */
   replacesWhy: string | null;
+  /**
+   * One label for several bags (shipped together): every bag in the package,
+   * this entry's own first. Absent: the label is one bag's (or the order's).
+   */
+  packageBags?: { code: string; tierName: string }[];
 };
 
 /**
  * Every label of an order, newest first: the rows that are labels (bought,
  * shipped, delivered, replaced, voided; never a claim or a failed try), each
- * with its bag. `bagName(bagId)` gives the Bag ID and tier name.
+ * with its bag. `bagName(bagId)` gives the Bag ID and tier name. The bags of
+ * one package (one label) are one entry: its lead's (the cost), naming every bag.
  */
 export function labelHistory(
   rows: readonly (Omit<BagShipmentRow, "bag_id"> & { bag_id: string | null })[],
@@ -217,11 +282,26 @@ export function labelHistory(
 ): LabelHistoryEntry[] {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const at = (r: { purchased_at: string | null; claimed_at: string }) => r.purchased_at ?? r.claimed_at;
-  return rows
-    .filter((r) => (LABEL_SHIPMENT_STATUSES as readonly string[]).includes(r.status) && !!r.label_url)
+  const labels = rows.filter((r) => (LABEL_SHIPMENT_STATUSES as readonly string[]).includes(r.status) && !!r.label_url);
+  // One entry per package: the lead's row (else the first one), naming every bag in it
+  const packages = new Map<string, typeof labels>();
+  for (const r of labels) if (r.package_id && r.bag_id) packages.set(r.package_id, [...(packages.get(r.package_id) ?? []), r]);
+  return labels
+    .filter((r) => {
+      if (!r.package_id || !r.bag_id) return true;
+      const group = packages.get(r.package_id) ?? [r];
+      return (group.find((g) => g.id === r.package_id) ?? group[0]).id === r.id;
+    })
     .map((r) => {
       const bag = r.bag_id ? bagName(r.bag_id) : null;
       const prior = r.replaces_id ? byId.get(r.replaces_id) : undefined;
+      const group = r.package_id && r.bag_id ? packages.get(r.package_id) ?? [] : [];
+      const packageBags = group.length > 1
+        ? [r, ...group.filter((g) => g.id !== r.id)].map((g) => {
+            const b = g.bag_id ? bagName(g.bag_id) : null;
+            return { code: b?.code ?? "a bag", tierName: b?.tierName ?? "Bag" };
+          })
+        : null;
       return {
         id: r.id, bagId: r.bag_id, bagCode: bag?.code ?? null, tierName: bag?.tierName ?? null, status: r.status,
         carrier: r.carrier, service: r.service, trackingNumber: r.tracking_number, trackingUrl: r.tracking_url, labelUrl: r.label_url,
@@ -230,6 +310,7 @@ export function labelHistory(
         replacedAt: r.replaced_at ?? null, replacedBy: r.replaced_by ?? null,
         replacedWhy: r.status === "replaced" ? replaceReasonText(r.replaced_reason, r.replaced_note) : null,
         replacesWhy: prior ? replaceReasonText(prior.replaced_reason, prior.replaced_note) : null,
+        ...(packageBags ? { packageBags } : {}),
         sortAt: at(r),
       };
     })
@@ -261,6 +342,14 @@ export type OrderBagLabel = {
    * (bagLabelStatusBlock). `cardCount` then counts every card in the bag.
    */
   refundedOrder: boolean;
+  /** Its label is one package with other bags (shipped together): those bags. [] when it went (or goes) alone. */
+  packageBags: { bagId: string; bagCode: string; tierName: string }[];
+  /**
+   * A 'together' order (the customer asked for one package) whose other bags
+   * aren't all done: this bag waits for them (plain sentence), else null.
+   * Staff may still ship it now on its own.
+   */
+  waiting: string | null;
 };
 
 /** The order page's Return to Customer: each bag's label, the whole-order label, every label so far. */
@@ -273,6 +362,16 @@ export type OrderReturnShipping = {
   orderLabel: { labelUrl: string; trackingNumber: string | null } | null;
   /** Every label of the order, newest first. */
   history: LabelHistoryEntry[];
+  /** How the customer asked for the cards back (orders.return_ship_mode; 'separate' before the migration). */
+  shipMode: ReturnShipMode;
+  /** Bags can be combined into one package (20261201_ship_together.sql applied). */
+  packagesReady: boolean;
+  /**
+   * The bags to tick at first for one label together: a 'together' order
+   * whose every bag can be bought now, or the bags of a package whose label
+   * was set aside for another one; else none.
+   */
+  suggestedTogether: string[];
 };
 
 /** A rate offered for a return label (the order page's GET return-label shape). */
@@ -296,6 +395,39 @@ export type PackageSummary = {
   doneCount: number;
   status: BagShipmentStatus | "none";
   trackingNumber: string | null;
+  /** Its live label's package (packageKey): bags with the same one go in one package. Null: no label yet. */
+  packageId?: string | null;
+};
+
+/** One other bag of the order, as the "Ship together with" ticks show it. */
+export type TogetherBag = {
+  bagId: string;
+  bagCode: string;
+  tierName: string;
+  cardCount: number;
+  doneCount: number;
+  /** It can go in this package now (done, in its bag, no label of its own). */
+  canJoin: boolean;
+  /** Why not (plain words: "2 of 3 done", "Has its own label"), else null. */
+  why: string | null;
+};
+
+/** The packing page's "ship together" part (owner, Dec 1 2026: "options for both"). */
+export type ShipTogether = {
+  /** How the customer asked for the cards back ('separate' before the migration). */
+  mode: ReturnShipMode;
+  /** Bags can be combined (20261201_ship_together.sql applied). */
+  ready: boolean;
+  /** Packages back the customer paid for (packagesPaidFor), null when no return shipping was paid. */
+  packagesPaid: number | null;
+  /** The order's other bags that go back to the customer, fastest tier first. */
+  others: TogetherBag[];
+  /** Ticked at first: a 'together' order's other bags that can join (or a set-aside package's bags); else none. */
+  suggested: string[];
+  /** A 'together' order whose other bags aren't all done: this bag waits (plain sentence), else null. */
+  waiting: string | null;
+  /** The bags in this bag's package (it and the others), when its label covers more than one bag. */
+  packageBags?: { bagId: string; bagCode: string; tierName: string }[];
 };
 
 /** What the packing page should offer next. */
@@ -326,6 +458,8 @@ export type PackingResponse = {
   /** Why a label can't be bought now (plain sentence), else null. */
   blocked: string | null;
   next: PackingNext;
+  /** Ship together or separately: the customer's choice and the other bags that may share this package. */
+  together?: ShipTogether;
   /** A refunded order: its cards still go back (bagLabelStatusBlock); the page says "Refunded order". */
   refundedOrder?: true;
   /**
@@ -369,14 +503,35 @@ export type BuyBagLabelRequest = {
   insuranceDeclaredValueCents?: number;
   retryStaleClaim?: boolean;
   replace?: { shipmentId: string; reason: ReplaceReason; note?: string };
+  /**
+   * Other bags of the same order to ship in the same package (one label for
+   * all: "Ship together with"). Each must be done and have no label of its
+   * own; every bag in the package then gets this shipment.
+   */
+  together?: string[];
 };
 
-/** POST /api/admin/intake/bags/<bagId>/ship-label 200. */
-export type BuyBagLabelResponse = { shipment: BagShipment; existing: boolean; orderLabel: boolean; message: string };
+/** POST /api/admin/intake/bags/<bagId>/ship-label 200. `packageBags`: the Bag IDs in the package when it holds more than one bag. */
+export type BuyBagLabelResponse = { shipment: BagShipment; existing: boolean; orderLabel: boolean; message: string; packageBags?: string[] };
+
+/** At most this many bags in one `together` request (an order has a handful of tier bags). */
+export const TOGETHER_MAX = 12;
+
+/** The `together` part of a POST ship-label body: bag ids (uuids), no repeats; an error in plain words otherwise. */
+export function parseTogether(raw: unknown): { ok: true; bagIds: string[] } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, bagIds: [] };
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string")) return { ok: false, error: "together must be a list of bag ids." };
+  const ids = [...new Set((raw as string[]).map((x) => x.trim()).filter(Boolean))];
+  if (ids.length > TOGETHER_MAX) return { ok: false, error: `At most ${TOGETHER_MAX} bags go in one package.` };
+  if (ids.some((x) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x))) return { ok: false, error: "Reload the page: a bag to ship together isn't valid." };
+  return { ok: true, bagIds: ids };
+}
 
 /** POST /api/admin/intake/bags/<bagId>/shipped 200. */
 export type MarkShippedResponse = {
   shipment: BagShipment;
+  /** The Bag IDs that went in this package, when it held more than one bag (each now reads shipped). */
+  packageBags?: string[];
   alreadyShipped: boolean;
   emailed: boolean;
   emailFailed?: true;
@@ -544,6 +699,7 @@ export function packageSummaries<B extends BagLike>(
       bagId: b.id, bagCode: b.bag_code, tierName: tierName(b.tier), cardCount: own.length,
       doneCount: own.filter((c) => !!c.completed).length,
       status: s?.status ?? "none", trackingNumber: s?.tracking_number ?? null,
+      packageId: s ? packageKey(s) : null,
     };
   });
 }
@@ -598,11 +754,19 @@ export function bagInsuranceFloorCents(
  * order's tracking number yet); [] means "show the order's single tracking
  * number as before".
  */
-export function returnPackagesToShow<S extends { status: string; tracking_number: string | null }>(
+export function returnPackagesToShow<S extends { status: string; tracking_number: string | null; id?: string; package_id?: string | null }>(
   orderTrackingNumber: string | null,
   shipments: readonly S[],
 ): S[] {
-  const sent = shipments.filter((s) => (SENT_SHIPMENT_STATUSES as readonly string[]).includes(s.status) && !!s.tracking_number);
+  // Bags shipped together are one package: its first row stands for it
+  const seen = new Set<string>();
+  const sent = shipments.filter((s) => {
+    if (!(SENT_SHIPMENT_STATUSES as readonly string[]).includes(s.status) || !s.tracking_number) return false;
+    if (!s.package_id) return true;
+    if (seen.has(s.package_id)) return false;
+    seen.add(s.package_id);
+    return true;
+  });
   if (sent.length === 0) return [];
   if (sent.length === 1 && orderTrackingNumber && sent[0].tracking_number === orderTrackingNumber) return [];
   return sent;

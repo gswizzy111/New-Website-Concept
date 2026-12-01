@@ -5,7 +5,10 @@ import { isMissingIntakeSchema } from "@/lib/intake/completed";
 import { packCodePath, tierDisplayName, tierRank } from "@/lib/intake/codes";
 import { chunks } from "@/lib/intake/tracking/context";
 import { isMissingShipmentsTable } from "@/lib/intake/shipping/bag-shipments";
-import { CLAIM_STALE_MS, LABEL_ORDER_STATUSES, LIVE_SHIPMENT_STATUSES, liveBags, SENT_SHIPMENT_STATUSES } from "@/lib/intake/shipping/types";
+import {
+  CLAIM_STALE_MS, isMissingPackageColumn, isMissingShipModeColumn, isPackageLead, LABEL_ORDER_STATUSES, LIVE_SHIPMENT_STATUSES, liveBags,
+  packageKey, returnShipMode, SENT_SHIPMENT_STATUSES, type ReturnShipMode,
+} from "@/lib/intake/shipping/types";
 
 /**
  * The bags waiting to ship ("ship each bag when done", owner, Nov 25 2026),
@@ -20,12 +23,27 @@ import { CLAIM_STALE_MS, LABEL_ORDER_STATUSES, LIVE_SHIPMENT_STATUSES, liveBags,
  * (order page, old site) isn't listed: that label covers it, and the order
  * stays in the whole-order list (it isn't in `orderIdsWithBags`).
  *
+ * Ship together (owner, Dec 1 2026): bags that share one label (bag_shipments
+ * package_id) are ONE entry (the bag that bought it, `packageBags` the
+ * others). A 'together' order (orders.return_ship_mode: the customer asked
+ * for one package) lists its bags without a label as one entry once every
+ * one of them is finished (or the order is Completed), and nothing while
+ * some aren't: its finished bags wait for the others.
+ *
  * Never throws: a failed read is `error` (list whole orders as before).
  * Before the bag_shipments migration `ready` is false and nothing is listed
- * per bag. Reads only; paged (lib/fetch-all.ts) and chunked.
+ * per bag; before 20261201_ship_together.sql every bag is its own entry, as
+ * before. Reads only; paged (lib/fetch-all.ts) and chunked.
  */
 
-export type ShipQueueCard = { id: string; name: string; set: string | null; year: string | null; valueCents: number | null; done: boolean };
+export type ShipQueueCard = {
+  id: string; name: string; set: string | null; year: string | null; valueCents: number | null; done: boolean;
+  /** The card's bag, when the entry is a package of several bags. */
+  bagCode?: string;
+};
+
+/** Another bag in the same package as the entry's (one label). */
+export type ShipQueuePackageBag = { bagId: string; bagCode: string; tier: string; tierName: string; cardCount: number; doneCount: number };
 
 export type ShipQueueBag = {
   bagId: string;
@@ -41,11 +59,19 @@ export type ShipQueueBag = {
   customerEmail: string | null;
   createdAt: string;
   address: { street1?: string; street2?: string | null; city?: string; state?: string; zip?: string; country?: string } | null;
-  /** The cards that go back in this bag (refunded left out), in card order. */
+  /** The cards that go back in this package (refunded left out), in card order (bag by bag for several bags). */
   cards: ShipQueueCard[];
   cardCount: number;
   doneCount: number;
   finished: boolean;
+  /** How the customer asked for the cards back ('separate' before the migration). */
+  shipMode: ReturnShipMode;
+  /**
+   * The other bags in this entry's package: they share its label (bought or
+   * being bought), or (a 'together' order, no label yet) they ship with it.
+   * [] when the bag goes alone.
+   */
+  packageBags: ShipQueuePackageBag[];
   /** The bag's label when one is bought and not shipped yet ('purchased'), or being bought ('claimed'). */
   shipment: {
     status: "claimed" | "purchased";
@@ -69,6 +95,8 @@ export type ShipQueue = {
 type OrderRow = {
   id: string; order_number: string; customer_name: string | null; customer_email: string | null; status: string; payment_status: string | null;
   return_label_url: string | null; ship_from_address: ShipQueueBag["address"]; created_at: string;
+  /** 20261201_ship_together.sql; absent before it is applied ('separate'). */
+  return_ship_mode?: string | null;
 };
 type BagRow = { id: string; order_id: string; bag_code: string; tier: string; batch: number | null };
 type CardRow = {
@@ -80,9 +108,14 @@ type CardRow = {
 type ShipmentRow = {
   id: string; bag_id: string; order_id: string; status: string; tracking_number: string | null; label_url: string | null;
   order_label: boolean | null; claimed_at: string; purchased_at: string | null;
+  /** 20261201_ship_together.sql; absent before it is applied (each bag its own package). */
+  package_id?: string | null;
 };
 
 const ORDER_COLUMNS = "id, order_number, customer_name, customer_email, status, payment_status, return_label_url, ship_from_address, created_at";
+const ORDER_COLUMNS_MODE = `${ORDER_COLUMNS}, return_ship_mode`;
+const SHIPMENT_COLUMNS = "id, bag_id, order_id, status, tracking_number, label_url, order_label, claimed_at, purchased_at";
+const SHIPMENT_COLUMNS_PACKAGE = `${SHIPMENT_COLUMNS}, package_id`;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const LIVE = LIVE_SHIPMENT_STATUSES as readonly string[];
 const SENT = SENT_SHIPMENT_STATUSES as readonly string[];
@@ -95,17 +128,40 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
   const now = deps.now?.() ?? new Date();
   const none = (error: string | null, ready = false): ShipQueue => ({ ready, bags: [], orderIdsWithBags: new Set(), error });
 
+  // The columns of 20261201_ship_together.sql, until a read says they aren't there yet
+  let orderColumns = ORDER_COLUMNS_MODE;
+  let shipmentColumns = SHIPMENT_COLUMNS_PACKAGE;
+  /** One read, again without the ship-together columns when they aren't in the database yet. */
+  async function withFallback<T>(read: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await read();
+      } catch (e) {
+        const message = errText(e);
+        if (attempt < 2 && isMissingShipModeColumn({ message }) && orderColumns !== ORDER_COLUMNS) {
+          orderColumns = ORDER_COLUMNS;
+          continue;
+        }
+        if (attempt < 2 && isMissingPackageColumn({ message }) && shipmentColumns !== SHIPMENT_COLUMNS) {
+          shipmentColumns = SHIPMENT_COLUMNS;
+          continue;
+        }
+        throw e;
+      }
+    }
+  }
+
   // Paid orders in the shop, and every bag label bought (or being bought) and not shipped, whatever its order's status
   let inShop: OrderRow[];
   let unsent: ShipmentRow[];
   try {
     [inShop, unsent] = await Promise.all([
-      fetchAll<OrderRow>((from, to) => admin.from("orders").select(ORDER_COLUMNS)
+      withFallback(() => fetchAll<OrderRow>((from, to) => admin.from("orders").select(orderColumns)
         .in("status", [...LABEL_ORDER_STATUSES]).eq("payment_status", "paid")
-        .order("created_at", { ascending: true }).order("id").range(from, to)),
-      fetchAll<ShipmentRow>((from, to) => admin.from("bag_shipments")
-        .select("id, bag_id, order_id, status, tracking_number, label_url, order_label, claimed_at, purchased_at")
-        .in("status", ["claimed", "purchased"]).not("bag_id", "is", null).order("id").range(from, to)),
+        .order("created_at", { ascending: true }).order("id").range(from, to) as unknown as PromiseLike<{ data: OrderRow[] | null; error: { message: string } | null }>)),
+      withFallback(() => fetchAll<ShipmentRow>((from, to) => admin.from("bag_shipments")
+        .select(shipmentColumns)
+        .in("status", ["claimed", "purchased"]).not("bag_id", "is", null).order("id").range(from, to) as unknown as PromiseLike<{ data: ShipmentRow[] | null; error: { message: string } | null }>)),
     ]);
   } catch (e) {
     const message = errText(e);
@@ -117,11 +173,11 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
   let orders: OrderRow[];
   let bags: BagRow[];
   try {
-    const extra = await inChunks(others, async (part) => {
-      const { data, error } = await admin.from("orders").select(ORDER_COLUMNS).in("id", part);
+    const extra = await withFallback(() => inChunks(others, async (part) => {
+      const { data, error } = await admin.from("orders").select(orderColumns).in("id", part);
       if (error) throw new Error(error.message);
-      return (data ?? []) as OrderRow[];
-    });
+      return (data ?? []) as unknown as OrderRow[];
+    }));
     orders = [...inShop, ...extra]
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
     if (orders.length === 0) return none(null, true);
@@ -142,9 +198,9 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
         admin.from("cards")
           .select("id, order_id, bag_id, card_name, card_set, card_year, card_seq, estimated_value_cents, completed, status, awaiting_arrival, tier")
           .in("order_id", part).order("id").range(from, to))),
-      inChunks(bagOrderIds, (part) => fetchAll<ShipmentRow>((from, to) =>
-        admin.from("bag_shipments").select("id, bag_id, order_id, status, tracking_number, label_url, order_label, claimed_at, purchased_at")
-          .in("order_id", part).not("bag_id", "is", null).order("id").range(from, to))),
+      withFallback(() => inChunks(bagOrderIds, (part) => fetchAll<ShipmentRow>((from, to) =>
+        admin.from("bag_shipments").select(shipmentColumns)
+          .in("order_id", part).not("bag_id", "is", null).order("id").range(from, to) as unknown as PromiseLike<{ data: ShipmentRow[] | null; error: { message: string } | null }>))),
     ]);
   } catch (e) {
     const message = errText(e);
@@ -154,6 +210,7 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
 
   const out: ShipQueueBag[] = [];
   const orderIdsWithBags = new Set<string>();
+  const packagesReady = shipmentColumns === SHIPMENT_COLUMNS_PACKAGE;
   for (const order of orders) {
     const orderBags = bags.filter((b) => b.order_id === order.id);
     if (orderBags.length === 0) continue;
@@ -168,24 +225,24 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
     const { bags: live } = liveBags(orderBags, orderCards);
     if (live.length === 0) continue;
     if (inShopOrder) orderIdsWithBags.add(order.id);
+    const shipMode = packagesReady ? returnShipMode(order) : "separate";
 
-    for (const bag of [...live].sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || (a.batch ?? 1) - (b.batch ?? 1))) {
-      const s = own.find((x) => x.bag_id === bag.id && LIVE.includes(x.status)) ?? null;
-      if (s && SENT.includes(s.status)) continue;
-      // Out of the shop (shipped back by hand, delivered, cancelled): only a label still to print or void
-      if (!inShopOrder && !s) continue;
+    const bagInfo = (bag: BagRow) => {
       const inBag = orderCards
         .filter((c) => c.bag_id === bag.id && c.status !== "refunded")
         .sort((a, b) => (a.card_seq ?? 1e9) - (b.card_seq ?? 1e9) || a.id.localeCompare(b.id));
       const doneCount = inBag.filter((c) => !!c.completed).length;
-      const finished = inBag.length > 0 && doneCount === inBag.length;
-      if (!finished && !s && order.status !== "completed") continue;
-      out.push({
-        bagId: bag.id,
-        bagCode: bag.bag_code,
-        tier: bag.tier,
-        tierName: tierDisplayName(bag.tier),
-        packHref: packCodePath(bag.bag_code),
+      return { bag, inBag, doneCount, finished: inBag.length > 0 && doneCount === inBag.length };
+    };
+    const entry = (lead: ReturnType<typeof bagInfo>, mates: ReturnType<typeof bagInfo>[], s: ShipmentRow | null): ShipQueueBag => {
+      const all = [lead, ...mates];
+      const several = mates.length > 0;
+      return {
+        bagId: lead.bag.id,
+        bagCode: lead.bag.bag_code,
+        tier: lead.bag.tier,
+        tierName: tierDisplayName(lead.bag.tier),
+        packHref: packCodePath(lead.bag.bag_code),
         orderId: order.id,
         orderNumber: order.order_number,
         orderStatus: order.status,
@@ -193,12 +250,17 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
         customerEmail: order.customer_email,
         createdAt: order.created_at,
         address: order.ship_from_address ?? null,
-        cards: inBag.map((c) => ({
+        cards: all.flatMap((x) => x.inBag.map((c) => ({
           id: c.id, name: c.card_name ?? "", set: c.card_set, year: c.card_year, valueCents: c.estimated_value_cents, done: !!c.completed,
+          ...(several ? { bagCode: x.bag.bag_code } : {}),
+        }))),
+        cardCount: all.reduce((n, x) => n + x.inBag.length, 0),
+        doneCount: all.reduce((n, x) => n + x.doneCount, 0),
+        finished: all.every((x) => x.finished),
+        shipMode,
+        packageBags: mates.map((x) => ({
+          bagId: x.bag.id, bagCode: x.bag.bag_code, tier: x.bag.tier, tierName: tierDisplayName(x.bag.tier), cardCount: x.inBag.length, doneCount: x.doneCount,
         })),
-        cardCount: inBag.length,
-        doneCount,
-        finished,
         shipment: s
           ? {
               status: s.status === "claimed" ? "claimed" : "purchased",
@@ -209,8 +271,35 @@ export async function loadShipQueueBags(admin: SupabaseClient, deps: { now?: () 
               stale: s.status === "claimed" && now.getTime() - Date.parse(s.claimed_at) >= CLAIM_STALE_MS,
             }
           : null,
-      });
+      };
+    };
+
+    const sorted = [...live].sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || (a.batch ?? 1) - (b.batch ?? 1));
+    const liveOf = (bagId: string) => own.find((x) => x.bag_id === bagId && LIVE.includes(x.status)) ?? null;
+    // Bags with a label bought or being bought, not shipped: one entry per package (its lead first)
+    const listed = new Set<string>();
+    for (const bag of sorted) {
+      const s = liveOf(bag.id);
+      if (!s || SENT.includes(s.status) || listed.has(bag.id)) continue;
+      // (bags shipped together share package_id; the lead's row bought the label)
+      const pkgRows = own.filter((x) => packageKey(x) === packageKey(s) && LIVE.includes(x.status));
+      const leadRow = pkgRows.find(isPackageLead) ?? s;
+      const leadBag = sorted.find((b) => b.id === leadRow.bag_id) ?? bag;
+      const mates = sorted.filter((b) => b.id !== leadBag.id && pkgRows.some((x) => x.bag_id === b.id));
+      for (const b of [leadBag, ...mates]) listed.add(b.id);
+      out.push(entry(bagInfo(leadBag), mates.map(bagInfo), leadRow));
     }
+    // Out of the shop (shipped back by hand, delivered, cancelled): only a label still to print or void
+    if (!inShopOrder) continue;
+    // The bags with no label yet
+    const waiting = sorted.filter((b) => !liveOf(b.id)).map(bagInfo);
+    const ready = (x: ReturnType<typeof bagInfo>) => x.finished || order.status === "completed";
+    if (shipMode === "together") {
+      // One package for all of them, once every one is ready; until then they wait for each other
+      if (waiting.length && waiting.every(ready)) out.push(entry(waiting[0], waiting.slice(1), null));
+      continue;
+    }
+    for (const x of waiting) if (ready(x)) out.push(entry(x, [], null));
   }
   return { ready: true, bags: out, orderIdsWithBags, error: null };
 }
