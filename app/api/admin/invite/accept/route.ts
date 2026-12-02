@@ -1,13 +1,15 @@
 import { cookies } from "next/headers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { ADMIN_SESSION_COOKIE, LEGACY_ADMIN_COOKIE, VIEW_AS_COOKIE, createAdminSession } from "@/lib/admin-session";
-import { acceptInvite } from "@/lib/admin-invites";
+import { acceptInvite, refuseCrossSite } from "@/lib/admin-invites";
 
 // The admin invite form (/admin/invite/<token>), signed out: claims the
 // invite and creates the admin login in one step (lib/admin-invites.ts), then
 // signs the new admin in the way /api/admin/login does. The token comes in
-// the body, never the address.
+// the body, never the address. Cross-site requests are refused (login CSRF).
 export async function POST(request: Request) {
+  const refused = refuseCrossSite(request);
+  if (refused) return refused;
   const result = await acceptInvite(await request.json().catch(() => null));
   if (!result.ok) return Response.json({ error: result.error }, { status: result.status });
 

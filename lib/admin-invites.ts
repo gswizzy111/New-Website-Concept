@@ -1,11 +1,11 @@
 import "server-only";
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { hashPassword } from "@/lib/crypto";
+import { hashPassword, verifyPassword } from "@/lib/crypto";
 import { endSessionsFor, sha256, type AdminSession } from "@/lib/admin-session";
-import { passwordProblem } from "@/lib/admin-password";
-import { takeAttempt, waitMessage, type AttemptRule } from "@/lib/attempt-limit";
-import { fromEmail, resend } from "@/lib/resend";
+import { passwordProblem, sendAdminEmail, sendRecoveryEmailSaved } from "@/lib/admin-password";
+import { clearAttempts, takeAttempt, waitMessage, type AttemptRule } from "@/lib/attempt-limit";
+import { businessName, fromEmail, resend } from "@/lib/resend";
 import { escapeHtml } from "@/lib/card-inquiries";
 import { siteUrl } from "@/lib/site-url";
 import { INVITE_DAYS, INVITE_INVALID, inviteState, normalizeUsername, usernameProblem, type InviteState } from "@/lib/admin-invite-rules";
@@ -14,17 +14,21 @@ import { INVITE_DAYS, INVITE_INVALID, inviteState, normalizeUsername, usernamePr
  * Admin invites (the Admin logins page, /admin/admins): a full admin makes a
  * one-time link, /admin/invite/<token>, that lets someone set up their own
  * admin login. The token is 32 random bytes (base64url); admin_invites keeps
- * only its SHA-256. A link lasts INVITE_DAYS and works once. Redeeming one
- * claims it and creates the admin_users row in one database transaction
- * (redeem_admin_invite in supabase/migrations/20261202_admin_invites.sql), so
- * two tabs can't both use it. The token is never logged, and the invite page
- * is private to analytics (KEY_PATH in lib/tracking-guard.ts covers /admin).
+ * only its SHA-256. A link lasts INVITE_DAYS, works once, and only while the
+ * admin who made it is still active. Redeeming one claims it and creates the
+ * admin_users row in one database transaction (redeem_admin_invite in
+ * supabase/migrations/20261202_admin_invites.sql), so two tabs can't both use
+ * it. The token is never logged or put in a notice, and the invite page is
+ * private to analytics (KEY_PATH in lib/tracking-guard.ts covers /admin).
  *
- * The same page lists the admin logins and switches one off (never your own,
- * never the last active one: set_admin_user_active in the same migration).
- * Only full admins (not accountants, support staff, or an admin viewing as
- * support) can make or revoke invites or switch admins off: everyone else gets
- * 403. Preview mode refuses every write (lib/preview.ts).
+ * Making or revoking an invite and switching a login off or on ask for the
+ * admin's current password (attempt-limited per admin), and only owners
+ * (admin_users.is_owner) can switch logins: never their own, never an owner's,
+ * never the last active admin (set_admin_user_active in the same migration).
+ * Accountants, support staff and an admin viewing as support get 403. Making
+ * an invite, a new login from one and every switch send a security notice to
+ * the admin alert inbox. The routes refuse cross-site requests and anything
+ * but JSON (refuseCrossSite). Preview mode refuses every write (lib/preview.ts).
  */
 
 export const INVITE_TOKEN_BYTES = 32;
@@ -32,6 +36,8 @@ export const INVITE_TOKEN_BYTES = 32;
 export const INVITE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /** Submits of the invite form, per invite (counted by the token's SHA-256). */
 export const INVITE_ATTEMPT_RULE: AttemptRule = { max: 10, windowMinutes: 15 };
+/** Wrong current passwords on the Admin logins page, per admin (like sign-in). */
+export const REAUTH_RULE: AttemptRule = { max: 10, windowMinutes: 15 };
 
 export type Outcome<T extends object = object> = ({ ok: true } & T) | { ok: false; status: number; error: string };
 
@@ -40,9 +46,44 @@ const fail = (status: number, error: string) => ({ ok: false as const, status, e
 /** A route's answer for an outcome. */
 export function outcomeResponse(outcome: Outcome) {
   if (!outcome.ok) return Response.json({ error: outcome.error }, { status: outcome.status });
-  const { ok: _ok, ...rest } = outcome;
-  return Response.json({ ok: true, ...rest });
+  return Response.json(outcome);
 }
+
+// ── Requests from this site only ────────────────────────────────────────────
+
+export const CROSS_SITE_REFUSED = "This request came from another site, so it was refused.";
+export const NOT_JSON_REFUSED = "This request wasn't sent by the site's own page, so it was refused.";
+
+/**
+ * Login CSRF and cross-site posts: refuses a request a browser marks as
+ * cross-site, one whose Origin isn't this site (siteUrl() or the host it was
+ * sent to), and anything that isn't JSON (a plain cross-site form can't send
+ * JSON). Null when the request may go ahead.
+ */
+export function refuseCrossSite(request: Request): Response | null {
+  if (request.headers.get("sec-fetch-site")?.toLowerCase() === "cross-site") {
+    return Response.json({ error: CROSS_SITE_REFUSED }, { status: 403 });
+  }
+  const origin = request.headers.get("origin");
+  if (origin !== null) {
+    let ours = false;
+    try {
+      const from = new URL(origin);
+      const host = request.headers.get("host") ?? new URL(request.url).host;
+      ours = from.origin === new URL(siteUrl()).origin || from.host === host;
+    } catch {
+      ours = false; // "null" and anything else that isn't an address
+    }
+    if (!ours) return Response.json({ error: CROSS_SITE_REFUSED }, { status: 403 });
+  }
+  const type = request.headers.get("content-type") ?? "";
+  if (!/^application\/json\s*(;|$)/i.test(type)) {
+    return Response.json({ error: NOT_JSON_REFUSED }, { status: 403 });
+  }
+  return null;
+}
+
+// ── Who may act ─────────────────────────────────────────────────────────────
 
 /** Full admins only: accountants, support staff and "View as Support" get 403. */
 function fullAdmin(session: AdminSession | null): { adminUserId: string; username: string } | null {
@@ -50,6 +91,65 @@ function fullAdmin(session: AdminSession | null): { adminUserId: string; usernam
   return { adminUserId: session.adminUserId, username: session.username };
 }
 const NOT_ALLOWED = fail(403, "Only full admins can manage admin logins.");
+const OWNERS_ONLY = fail(403, "Only an owner can switch admin logins off or on.");
+
+type Actor = { adminUserId: string; username: string; isOwner: boolean };
+
+/**
+ * The admin's current password, checked like the profile page does
+ * (verifyPassword against admin_users.password_hash), with an attempt limit
+ * per admin. `ownerOnly` refuses non-owners first, before any password check.
+ */
+async function confirmPassword(
+  by: { adminUserId: string },
+  password: string,
+  { ownerOnly = false } = {},
+): Promise<Outcome<{ actor: Actor }>> {
+  const { data: user, error } = await createAdminClient()
+    .from("admin_users")
+    .select("username, password_hash, active, is_owner")
+    .eq("id", by.adminUserId)
+    .maybeSingle();
+  if (error) {
+    console.error("Could not check an admin's password:", error.message);
+    return fail(500, "Could not check your password. Please try again.");
+  }
+  if (!user?.active) return NOT_ALLOWED;
+  if (ownerOnly && user.is_owner !== true) return OWNERS_ONLY;
+  if (!password) return fail(400, "Enter your current password.");
+  const { wait } = await takeAttempt("admin-reauth", by.adminUserId, REAUTH_RULE);
+  if (wait > 0) return fail(429, waitMessage(wait));
+  if (!(await verifyPassword(password, String(user.password_hash ?? "")))) {
+    return fail(400, "Your current password is incorrect.");
+  }
+  await clearAttempts("admin-reauth", by.adminUserId);
+  return { ok: true, actor: { adminUserId: by.adminUserId, username: String(user.username), isOwner: user.is_owner === true } };
+}
+
+// ── Emails ──────────────────────────────────────────────────────────────────
+
+/**
+ * The admin alert inbox: ADMIN_NOTIFICATION_EMAIL, else ADMIN_NOTIFY_EMAIL,
+ * else BUSINESS_SHIPPING_EMAIL (lib/checkout-error-log.ts's order). Null when
+ * none is set: the notice is skipped and logged.
+ */
+export function adminNoticeEmail(): string | null {
+  return process.env.ADMIN_NOTIFICATION_EMAIL || process.env.ADMIN_NOTIFY_EMAIL || process.env.BUSINESS_SHIPPING_EMAIL || null;
+}
+
+/** A security notice to the admin alert inbox. Never holds a link or token; a failure is logged and never blocks. */
+async function securityNotice(subject: string, text: string): Promise<boolean> {
+  const to = adminNoticeEmail();
+  if (!to) {
+    console.error("Admin security notice not sent: no ADMIN_NOTIFICATION_EMAIL is set.");
+    return false;
+  }
+  return sendAdminEmail(to, `${businessName}: ${subject}`, "Admin security notice", escapeHtml(text));
+}
+
+const nyTime = (iso: string) => new Date(iso).toLocaleString("en-US", {
+  timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
 
 export function newInviteToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(INVITE_TOKEN_BYTES));
@@ -87,10 +187,11 @@ async function sendInviteEmail(to: string, link: string): Promise<boolean> {
 
 const optionalText = (max: number) => z.string().trim().max(max).nullish().transform((v) => v || null);
 const validEmail = (email: string) => z.string().email().safeParse(email).success;
+const currentPassword = z.string().max(200).nullish().transform((v) => v ?? "");
 
 // ── Making, revoking and listing invites (full admins) ─────────────────────
 
-const CreateBody = z.object({ note: optionalText(200), email: optionalText(320) });
+const CreateBody = z.object({ note: optionalText(200), email: optionalText(320), current_password: currentPassword });
 
 /** Makes an invite and, when an email is given, emails the link. Returns the link once. */
 export async function createInvite(
@@ -104,6 +205,8 @@ export async function createInvite(
   const note = parsed.data.note;
   const email = parsed.data.email?.toLowerCase() ?? null;
   if (email && !validEmail(email)) return fail(400, "Enter a valid email, or leave it blank.");
+  const confirmed = await confirmPassword(by, parsed.data.current_password);
+  if (!confirmed.ok) return confirmed;
 
   const token = newInviteToken();
   const expiresAt = new Date(Date.now() + INVITE_DAYS * 86_400_000).toISOString();
@@ -118,10 +221,14 @@ export async function createInvite(
   }
   const link = inviteLink(token);
   const emailed = email ? await sendInviteEmail(email, link) : null;
+  await securityNotice(
+    "admin invite created",
+    `${confirmed.actor.username} created an admin invite (note: ${note ?? "none"})${email ? ` and emailed it to ${email}` : ""}. It works once and expires ${nyTime(expiresAt)}. Not expected? Revoke it on the Admin logins page.`,
+  );
   return { ok: true, id: data.id as string, link, expiresAt, email, emailed };
 }
 
-const IdBody = z.object({ id: z.string().uuid() });
+const IdBody = z.object({ id: z.string().uuid(), current_password: currentPassword });
 
 /** Revokes an open invite. */
 export async function revokeInvite(session: AdminSession | null, body: unknown): Promise<Outcome> {
@@ -129,6 +236,8 @@ export async function revokeInvite(session: AdminSession | null, body: unknown):
   if (!by) return NOT_ALLOWED;
   const parsed = IdBody.safeParse(body);
   if (!parsed.success) return fail(400, "Missing invite.");
+  const confirmed = await confirmPassword(by, parsed.data.current_password);
+  if (!confirmed.ok) return confirmed;
   const { data, error } = await createAdminClient()
     .from("admin_invites")
     .update({ revoked_at: new Date().toISOString(), revoked_by: by.adminUserId })
@@ -144,16 +253,22 @@ export async function revokeInvite(session: AdminSession | null, body: unknown):
   return { ok: true };
 }
 
-const ActiveBody = z.object({ id: z.string().uuid(), active: z.boolean() });
+const ActiveBody = z.object({ id: z.string().uuid(), active: z.boolean(), current_password: currentPassword });
 
-/** Switches another admin's login off (or back on). Never your own, never the last active admin. */
+/**
+ * Switches another admin's login off (or back on). Owners only; never your
+ * own login, never an owner's, never the last active admin.
+ */
 export async function setAdminActive(session: AdminSession | null, body: unknown): Promise<Outcome> {
   const by = fullAdmin(session);
   if (!by) return NOT_ALLOWED;
   const parsed = ActiveBody.safeParse(body);
   if (!parsed.success) return fail(400, "Missing admin.");
   const { id, active } = parsed.data;
-  const { data, error } = await createAdminClient().rpc("set_admin_user_active", {
+  const confirmed = await confirmPassword(by, parsed.data.current_password, { ownerOnly: true });
+  if (!confirmed.ok) return confirmed;
+  const admin = createAdminClient();
+  const { data, error } = await admin.rpc("set_admin_user_active", {
     p_admin_user_id: id,
     p_active: active,
     p_by: by.adminUserId,
@@ -163,16 +278,26 @@ export async function setAdminActive(session: AdminSession | null, body: unknown
     return fail(500, "Could not save. Please try again.");
   }
   switch (data) {
-    case "ok":
+    case "ok": {
       // Their sessions already stop working (sessions need an active login); clear them out
       if (!active) await endSessionsFor({ adminUserId: id });
+      const { data: target } = await admin.from("admin_users").select("username").eq("id", id).maybeSingle();
+      await securityNotice(
+        `admin login switched ${active ? "on" : "off"}`,
+        `${confirmed.actor.username} switched ${active ? "on" : "off"} the admin login ${target?.username ?? id}.`,
+      );
       return { ok: true };
+    }
     case "self":
       return fail(400, "You can't switch off your own login.");
+    case "owner":
+      return fail(403, "An owner's login can't be switched off.");
     case "last_admin":
       return fail(409, "You can't switch off the last active admin.");
     case "not_found":
       return fail(404, "That admin login doesn't exist.");
+    case "not_owner":
+      return OWNERS_ONLY;
     default:
       return NOT_ALLOWED;
   }
@@ -183,6 +308,7 @@ export type AdminLogin = {
   username: string;
   email: string | null;
   active: boolean;
+  is_owner: boolean;
   created_at: string;
   last_login_at: string | null;
 };
@@ -207,7 +333,7 @@ export async function loadAdminLogins(): Promise<{ admins: AdminLogin[]; invites
   const [users, invites] = await Promise.all([
     admin
       .from("admin_users")
-      .select("id, username, email, active, created_at, last_login_at")
+      .select("id, username, email, active, is_owner, created_at, last_login_at")
       .order("created_at", { ascending: true })
       .limit(500),
     admin
@@ -216,7 +342,7 @@ export async function loadAdminLogins(): Promise<{ admins: AdminLogin[]; invites
       .order("created_at", { ascending: false })
       .limit(200),
   ]);
-  const admins = (users.data ?? []) as AdminLogin[];
+  const admins = ((users.data ?? []) as AdminLogin[]).map((a) => ({ ...a, is_owner: a.is_owner === true }));
   const names = new Map(admins.map((a) => [a.id, a.username]));
   const now = Date.now();
   return {
@@ -233,23 +359,35 @@ export async function loadAdminLogins(): Promise<{ admins: AdminLogin[]; invites
 
 // ── The invite link (signed out) ───────────────────────────────────────────
 
-/** The open invite behind a link (unused, unrevoked, unexpired), or null. */
-export async function findOpenInvite(token: string): Promise<{ email: string | null } | null> {
-  if (!INVITE_TOKEN_PATTERN.test(token)) return null;
-  const now = new Date().toISOString();
+/**
+ * The open invite stored under a token's SHA-256 (unused, unrevoked,
+ * unexpired, its creator still an active admin), or null. One indexed
+ * SELECT on the hash.
+ */
+async function openInviteByHash(tokenHash: string): Promise<{ email: string | null } | null> {
   const { data, error } = await createAdminClient()
     .from("admin_invites")
-    .select("email")
-    .eq("token_hash", await sha256(token))
+    .select("email, creator:admin_users!admin_invites_created_by_fkey(active)")
+    .eq("token_hash", tokenHash)
     .is("used_at", null)
     .is("revoked_at", null)
-    .gt("expires_at", now)
+    .gt("expires_at", new Date().toISOString())
     .maybeSingle();
   if (error) {
     console.error("Admin invite lookup failed:", error.message);
     return null;
   }
-  return data ? { email: (data.email as string | null) ?? null } : null;
+  if (!data) return null;
+  const raw = data.creator as unknown;
+  const creator = (Array.isArray(raw) ? raw[0] : raw) as { active?: boolean } | null;
+  if (creator?.active !== true) return null;
+  return { email: (data.email as string | null) ?? null };
+}
+
+/** The open invite behind a link, or null. */
+export async function findOpenInvite(token: string): Promise<{ email: string | null } | null> {
+  if (!INVITE_TOKEN_PATTERN.test(token)) return null;
+  return openInviteByHash(await sha256(token));
 }
 
 const AcceptBody = z.object({
@@ -261,17 +399,20 @@ const AcceptBody = z.object({
 });
 
 /**
- * The invite form: checks the details, then claims the invite and creates the
- * admin login in one step (redeem_admin_invite). Every invite that can't be
- * used gets INVITE_INVALID, whatever the reason. Signing in is the route's job.
+ * The invite form: looks the invite up first (a dead link costs no attempt
+ * and no password hashing), checks the details, then claims the invite and
+ * creates the admin login in one step (redeem_admin_invite). Every invite that
+ * can't be used gets INVITE_INVALID, whatever the reason. Signing in is the
+ * route's job.
  */
 export async function acceptInvite(body: unknown): Promise<Outcome<{ adminUserId: string; username: string }>> {
   const parsed = AcceptBody.safeParse(body);
   if (!parsed.success) return fail(400, "Fill in every field.");
   const { token, password, confirm } = parsed.data;
   if (!INVITE_TOKEN_PATTERN.test(token)) return fail(400, INVITE_INVALID);
-
   const tokenHash = await sha256(token);
+  if (!(await openInviteByHash(tokenHash))) return fail(400, INVITE_INVALID);
+
   const { wait } = await takeAttempt("admin-invite", tokenHash, INVITE_ATTEMPT_RULE);
   if (wait > 0) return fail(429, waitMessage(wait));
 
@@ -294,10 +435,14 @@ export async function acceptInvite(body: unknown): Promise<Outcome<{ adminUserId
     console.error("Redeeming an admin invite failed:", error.message);
     return fail(500, "Something went wrong. Please try again.");
   }
-  const result = (data ?? {}) as { status?: string; admin_user_id?: string; username?: string };
+  const result = (data ?? {}) as { status?: string; admin_user_id?: string; username?: string; invited_by?: string | null };
   switch (result.status) {
-    case "ok":
-      return { ok: true, adminUserId: result.admin_user_id!, username: result.username ?? username };
+    case "ok": {
+      const created = result.username ?? username;
+      await securityNotice("new admin login", `New admin login ${created} created from ${result.invited_by ?? "an admin"}'s invite.`);
+      if (email) await sendRecoveryEmailSaved(email, created);
+      return { ok: true, adminUserId: result.admin_user_id!, username: created };
+    }
     case "username_taken":
       return fail(409, "That username is taken. Pick another one.");
     case "email_taken":

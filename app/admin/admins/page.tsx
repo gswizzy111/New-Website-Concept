@@ -17,11 +17,16 @@ export default async function AdminLoginsPage() {
         <div className="mb-8">
           <h1 className="font-heading font-black text-3xl text-foreground">Admin logins</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Everyone here has full admin access. Invite someone with a one-time link: they choose their own username and password.
+            Everyone here has full admin access. Invite someone with a one-time link: they choose their own username and password. Only an owner can switch a login off.
           </p>
         </div>
         {error && <p role="alert" className="text-sm text-red-600 mb-4">{error}</p>}
-        <AdminsManager admins={admins} invites={invites} meId={session.adminUserId ?? ""} />
+        <AdminsManager
+          admins={admins}
+          invites={invites}
+          meId={session.adminUserId ?? ""}
+          meIsOwner={admins.some((a) => a.id === session.adminUserId && a.is_owner)}
+        />
       </div>
     </div>
   );

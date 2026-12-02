@@ -17,6 +17,8 @@ export type AttemptKind =
   | "creator-login"
   // The admin invite form, per invite (the key is the link token's SHA-256)
   | "admin-invite"
+  // The current password asked for on the Admin logins page, per admin (the key is admin_users.id)
+  | "admin-reauth"
   | "partner-login"
   | "account-reset-email"
   | "account-confirm-email"

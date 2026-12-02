@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession } from "@/lib/admin-auth";
 import { verifyPassword } from "@/lib/crypto";
-import { sendAdminEmail } from "@/lib/admin-password";
+import { sendAdminEmail, sendRecoveryEmailSaved } from "@/lib/admin-password";
 import { escapeHtml } from "@/lib/card-inquiries";
 import { businessName } from "@/lib/resend";
 
@@ -41,12 +41,7 @@ export async function POST(request: Request) {
   await admin.from("admin_password_resets").delete().eq("admin_user_id", session.adminUserId);
 
   const who = `<strong>${escapeHtml(session.username)}</strong>`;
-  const sent = await sendAdminEmail(
-    email,
-    `${businessName}: recovery email for your admin login`,
-    "Recovery email saved",
-    `This is now the recovery email for the admin login ${who}. If you forget your password, "Forgot password?" on the admin sign-in page sends a reset link here.`,
-  );
+  const sent = await sendRecoveryEmailSaved(email, session.username);
   if (user.email) {
     await sendAdminEmail(
       user.email,

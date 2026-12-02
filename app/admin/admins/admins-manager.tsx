@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdminInvite, AdminLogin } from "@/lib/admin-invites";
 import { INVITE_DAYS } from "@/lib/admin-invite-rules";
@@ -9,6 +9,7 @@ const FIELD_CN = "w-full h-10 border border-border rounded-lg px-3 text-sm focus
 const LABEL_CN = "block text-xs font-semibold text-muted-foreground mb-1.5";
 const BUTTON_CN = "self-start h-10 px-5 bg-primary text-white text-sm font-bold rounded-lg hover:bg-primary/90 transition-colors disabled:opacity-50";
 const PANEL_CN = "bg-white rounded-xl border border-border overflow-hidden mb-6";
+const PILL_CN = "text-[10px] font-bold px-2 py-0.5 rounded-full";
 
 function when(iso: string | null) {
   if (!iso) return "Never";
@@ -25,33 +26,113 @@ async function send(method: string, url: string, body: unknown) {
 
 type Created = { link: string; email: string | null; emailed: boolean | null; expiresAt: string };
 
-export function AdminsManager({ admins, invites, meId }: { admins: AdminLogin[]; invites: AdminInvite[]; meId: string }) {
+/** An action waiting for the admin's current password. `run` answers an error to show, or null when done. */
+type Pending = { title: string; detail: string; confirmLabel: string; danger?: boolean; run: (password: string) => Promise<string | null> };
+
+/** The small confirm step: the admin's current password before an invite or a switch. */
+function ConfirmStep({ pending, onClose }: { pending: Pending; onClose: () => void }) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    input.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!password) return setError("Enter your current password.");
+    setBusy(true);
+    setError("");
+    const problem = await pending.run(password);
+    setBusy(false);
+    if (problem) {
+      setError(problem);
+      setPassword("");
+      input.current?.focus();
+      return;
+    }
+    onClose();
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        onSubmit={submit}
+        className="w-full max-w-sm bg-white rounded-xl border border-border p-6 shadow-lg flex flex-col gap-3"
+      >
+        <h2 id="confirm-title" className="font-heading font-black text-base text-foreground">{pending.title}</h2>
+        <p className="text-sm text-muted-foreground leading-relaxed">{pending.detail}</p>
+        <div>
+          <label htmlFor="confirm-password" className={LABEL_CN}>Your current password</label>
+          <input
+            id="confirm-password"
+            ref={input}
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={FIELD_CN}
+          />
+        </div>
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        <div className="flex gap-2 justify-end mt-1">
+          <button type="button" onClick={onClose} disabled={busy} className="h-10 px-4 rounded-lg border border-border text-sm font-bold text-foreground hover:bg-secondary disabled:opacity-50">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={busy}
+            className={`h-10 px-4 rounded-lg text-white text-sm font-bold disabled:opacity-50 ${pending.danger ? "bg-red-600 hover:bg-red-700" : "bg-primary hover:bg-primary/90"}`}
+          >
+            {busy ? "Checking…" : pending.confirmLabel}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function AdminsManager({ admins, invites, meId, meIsOwner }: { admins: AdminLogin[]; invites: AdminInvite[]; meId: string; meIsOwner: boolean }) {
   const router = useRouter();
   const [note, setNote] = useState("");
   const [email, setEmail] = useState("");
-  const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<Created | null>(null);
   const [copied, setCopied] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const [pending, setPending] = useState<Pending | null>(null);
+  const closePending = useCallback(() => setPending(null), []);
 
   const activeCount = admins.filter((a) => a.active).length;
   const open = invites.filter((i) => i.state === "open");
   const used = invites.filter((i) => i.state === "used");
 
-  async function createInvite(e: React.FormEvent) {
+  function createInvite(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
-    setCreated(null);
-    setCopied(false);
-    setCreating(true);
-    const { ok, data } = await send("POST", "/api/admin/admins/invites", { note: note.trim(), email: email.trim() });
-    setCreating(false);
-    if (!ok) return setError(String(data.error ?? "Could not create the invite. Please try again."));
-    setCreated({ link: String(data.link), email: (data.email as string | null) ?? null, emailed: (data.emailed as boolean | null) ?? null, expiresAt: String(data.expiresAt) });
-    setNote("");
-    setEmail("");
-    router.refresh();
+    const body = { note: note.trim(), email: email.trim() };
+    setPending({
+      title: "Create an invite link",
+      detail: body.email
+        ? `Whoever opens the link gets full admin access. It will also be emailed to ${body.email}.`
+        : "Whoever opens the link gets full admin access, so only send it to the person you mean.",
+      confirmLabel: "Create link",
+      run: async (current_password) => {
+        const { ok, data } = await send("POST", "/api/admin/admins/invites", { ...body, current_password });
+        if (!ok) return String(data.error ?? "Could not create the invite. Please try again.");
+        setCreated({ link: String(data.link), email: (data.email as string | null) ?? null, emailed: (data.emailed as boolean | null) ?? null, expiresAt: String(data.expiresAt) });
+        setCopied(false);
+        setNote("");
+        setEmail("");
+        router.refresh();
+        return null;
+      },
+    });
   }
 
   async function copy(link: string) {
@@ -64,28 +145,42 @@ export function AdminsManager({ admins, invites, meId }: { admins: AdminLogin[];
     }
   }
 
-  async function revoke(invite: AdminInvite) {
-    if (!confirm("Revoke this invite? The link stops working right away.")) return;
-    setError("");
-    setBusy(invite.id);
-    const { ok, data } = await send("DELETE", "/api/admin/admins/invites", { id: invite.id });
-    setBusy(null);
-    if (!ok) setError(String(data.error ?? "Could not revoke the invite. Please try again."));
-    router.refresh();
+  function revoke(invite: AdminInvite) {
+    setPending({
+      title: "Revoke this invite?",
+      detail: "The link stops working right away.",
+      confirmLabel: "Revoke",
+      danger: true,
+      run: async (current_password) => {
+        const { ok, data } = await send("DELETE", "/api/admin/admins/invites", { id: invite.id, current_password });
+        if (!ok) return String(data.error ?? "Could not revoke the invite. Please try again.");
+        router.refresh();
+        return null;
+      },
+    });
   }
 
-  async function setActive(a: AdminLogin, active: boolean) {
-    if (!active && !confirm(`Switch off the admin login ${a.username}? They'll be signed out right away, and open invites they made stop working.`)) return;
-    setError("");
-    setBusy(a.id);
-    const { ok, data } = await send("PATCH", "/api/admin/admins", { id: a.id, active });
-    setBusy(null);
-    if (!ok) setError(String(data.error ?? "Could not save. Please try again."));
-    router.refresh();
+  function setActive(a: AdminLogin, active: boolean) {
+    setPending({
+      title: active ? `Switch ${a.username} back on?` : `Switch off ${a.username}?`,
+      detail: active
+        ? "They can sign in again with their old password."
+        : "They'll be signed out right away, and open invites they made stop working.",
+      confirmLabel: active ? "Switch on" : "Switch off",
+      danger: !active,
+      run: async (current_password) => {
+        const { ok, data } = await send("PATCH", "/api/admin/admins", { id: a.id, active, current_password });
+        if (!ok) return String(data.error ?? "Could not save. Please try again.");
+        router.refresh();
+        return null;
+      },
+    });
   }
 
   return (
     <>
+      {pending && <ConfirmStep pending={pending} onClose={closePending} />}
+
       <div className="bg-white rounded-xl border border-border p-6 mb-6">
         <h2 className="font-heading font-black text-base text-foreground">Invite an admin</h2>
         <p className="text-sm text-muted-foreground mt-1 mb-4">
@@ -102,7 +197,7 @@ export function AdminsManager({ admins, invites, meId }: { admins: AdminLogin[];
               <input id="inv-email" className={FIELD_CN} type="email" maxLength={320} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="sam@example.com" />
             </div>
           </div>
-          <button type="submit" disabled={creating} className={BUTTON_CN}>{creating ? "Creating…" : "Invite an admin"}</button>
+          <button type="submit" disabled={!!pending} className={BUTTON_CN}>Invite an admin</button>
         </form>
 
         {created && (
@@ -125,8 +220,6 @@ export function AdminsManager({ admins, invites, meId }: { admins: AdminLogin[];
         )}
       </div>
 
-      {error && <p role="alert" className="text-sm text-red-600 mb-4">{error}</p>}
-
       <div className={PANEL_CN}>
         <div className="px-5 py-4 border-b border-border">
           <h2 className="font-heading font-black text-base text-foreground">Admin logins</h2>
@@ -134,34 +227,37 @@ export function AdminsManager({ admins, invites, meId }: { admins: AdminLogin[];
         {admins.map((a) => {
           const me = a.id === meId;
           const lastActive = a.active && activeCount <= 1;
+          // Only owners switch logins, never their own, never an owner's (off)
+          const canSwitch = meIsOwner && !me && (!a.active || !a.is_owner);
           return (
             <div key={a.id} className="px-5 py-4 border-b border-border last:border-0 flex items-center gap-4">
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <p className="font-semibold text-sm text-foreground">{a.username}</p>
-                  {me && <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">You</span>}
+                  {a.is_owner && <span className={`${PILL_CN} bg-amber-100 text-amber-800`}>Owner</span>}
+                  {me && <span className={`${PILL_CN} bg-primary/10 text-primary`}>You</span>}
                   {a.active ? (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-green-100 text-green-700">Active</span>
+                    <span className={`${PILL_CN} bg-green-100 text-green-700`}>Active</span>
                   ) : (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-200 text-gray-700">Switched off</span>
+                    <span className={`${PILL_CN} bg-gray-200 text-gray-700`}>Switched off</span>
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground truncate">{a.email ?? "No recovery email"}</p>
                 <p className="text-xs text-muted-foreground">Last sign-in: {when(a.last_login_at)}</p>
               </div>
-              {!me && (
+              {canSwitch && (
                 a.active ? (
                   <button
                     onClick={() => setActive(a, false)}
-                    disabled={busy === a.id || lastActive}
+                    disabled={!!pending || lastActive}
                     title={lastActive ? "The last active admin can't be switched off." : undefined}
                     className="shrink-0 text-xs font-bold text-red-600 hover:text-red-800 hover:underline disabled:opacity-50 disabled:no-underline"
                   >
-                    {busy === a.id ? "Saving…" : "Switch off"}
+                    Switch off
                   </button>
                 ) : (
-                  <button onClick={() => setActive(a, true)} disabled={busy === a.id} className="shrink-0 text-xs font-bold text-primary hover:underline disabled:opacity-50">
-                    {busy === a.id ? "Saving…" : "Switch back on"}
+                  <button onClick={() => setActive(a, true)} disabled={!!pending} className="shrink-0 text-xs font-bold text-primary hover:underline disabled:opacity-50">
+                    Switch back on
                   </button>
                 )
               )}
@@ -182,8 +278,8 @@ export function AdminsManager({ admins, invites, meId }: { admins: AdminLogin[];
               {i.note && i.email && <p className="text-xs text-muted-foreground truncate">{i.email}</p>}
               <p className="text-xs text-muted-foreground">Made by {i.created_by ?? "a removed admin"} · expires {when(i.expires_at)}</p>
             </div>
-            <button onClick={() => revoke(i)} disabled={busy === i.id} className="shrink-0 text-xs font-bold text-red-600 hover:text-red-800 hover:underline disabled:opacity-50">
-              {busy === i.id ? "Revoking…" : "Revoke"}
+            <button onClick={() => revoke(i)} disabled={!!pending} className="shrink-0 text-xs font-bold text-red-600 hover:text-red-800 hover:underline disabled:opacity-50">
+              Revoke
             </button>
           </div>
         ))}
