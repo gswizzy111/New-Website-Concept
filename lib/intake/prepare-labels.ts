@@ -646,6 +646,7 @@ async function writeTiers(admin: SupabaseClient, orderId: string, answers: Map<s
         sources: Object.fromEntries(ids.map((id) => [id, { guess: ctx.guesses[id]?.tier ?? null, confidence: ctx.guesses[id]?.confidence ?? "unknown", source: ctx.guesses[id]?.source ?? null }])),
       },
       is_customer_visible: false,
+      created_by: by,
     });
     if (error) console.error("[prepare labels] tier fill not logged:", error.message);
   }
@@ -766,6 +767,7 @@ export async function prepareLabels(
         description: `Cards received on an order that isn't paid (payment status: ${ctx.order.payment_status ?? "none"}), confirmed by ${input.by ?? "admin"}`,
         metadata: { by: input.by, payment_status: ctx.order.payment_status ?? null, card_ids: r.receivedCardIds, via: "prepare_labels" },
         is_customer_visible: false,
+        created_by: input.by,
       });
       if (error) console.error("[prepare labels] unpaid receipt not logged:", error.message);
     }
@@ -807,6 +809,7 @@ export async function prepareLabels(
         description: `Cards received on an order that isn't paid (payment status: ${ctx.order.payment_status ?? "none"}), confirmed by ${input.by ?? "admin"}`,
         metadata: { by: input.by, payment_status: ctx.order.payment_status ?? null, card_ids: r.cardIds, via: "prepare_labels" },
         is_customer_visible: false,
+        created_by: input.by,
       });
       if (error) console.error("[prepare labels] unpaid receipt not logged:", error.message);
     }

@@ -24,6 +24,7 @@ import {
   isMissingShipmentsTable,
 } from "@/lib/intake/shipping/types";
 import { packagesPaidFor } from "@/lib/intake/packing-view";
+import { SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * Per-bag return labels: "Ship each bag when done" (the owner, Nov 25 2026).
@@ -556,6 +557,8 @@ async function shipBackIfDone(
   c: BagContext,
   shipments: readonly BagShipmentRow[],
   last: { shipment: BagShipmentRow | null; emailSent: boolean },
+  /** Who: the admin who marked the last bag shipped, "USPS scan", or "system" (a page load's retry). */
+  by: string | null,
 ): Promise<ShipBack> {
   let status = c.order.status;
   const none = (problem: string | null = null): ShipBack => ({ orderShipped: isSentBack(status), orderStatus: status, changed: false, statusEmailed: false, problem });
@@ -567,6 +570,7 @@ async function shipBackIfDone(
       status: "shipped_back",
       ...(tracking ? { trackingNumber: tracking } : {}),
       onlyIfCurrent: status,
+      by,
       ...(last.emailSent ? { customerEmail: false as const } : {}),
     }, admin);
     if (!res.ok) {
@@ -596,13 +600,13 @@ async function shipBackIfDone(
  * a failed or skipped one is never left silent. Not while the tap that
  * marked the last bag shipped may still be at it (one email, one event).
  */
-async function retryShipBack(admin: SupabaseClient, c: BagContext, shipments: readonly BagShipmentRow[], now: Date): Promise<ShipBack> {
+async function retryShipBack(admin: SupabaseClient, c: BagContext, shipments: readonly BagShipmentRow[], now: Date, by: string | null): Promise<ShipBack> {
   const unchanged: ShipBack = { orderShipped: isSentBack(c.order.status), orderStatus: c.order.status, changed: false, statusEmailed: false, problem: null };
   if (!SHIP_BACK_FROM.includes(c.order.status) || !everyBagShipped(c.bags, c.ctx.cards, shipments)) return unchanged;
   const last = latestSentShipment(shipments);
   if (!last) return unchanged;
   if (last.shipped_at && now.getTime() - Date.parse(last.shipped_at) < SHIP_BACK_SETTLE_MS) return unchanged;
-  return shipBackIfDone(admin, c, shipments, { shipment: last, emailSent: !!last.email_sent_at });
+  return shipBackIfDone(admin, c, shipments, { shipment: last, emailSent: !!last.email_sent_at }, by);
 }
 
 // ─── GET: the packing page ───────────────────────────────────────────────────
@@ -871,7 +875,7 @@ export async function loadPacking(
   // was skipped): do it now, so it is never left behind silently
   let notice: string | undefined;
   if (c.shipmentsReady && !(deps.preview ?? PREVIEW_MODE)) {
-    const back = await retryShipBack(admin, c, c.shipments, now);
+    const back = await retryShipBack(admin, c, c.shipments, now, SYSTEM_ACTOR);
     if (back.orderStatus !== c.order.status) c = { ...c, order: { ...c.order, status: back.orderStatus } };
     if (back.problem) notice = back.problem;
     else if (back.changed) notice = "Every bag has shipped: the order is now Shipped Back.";
@@ -1063,7 +1067,8 @@ async function finishBagPurchase(
   const { error: eventErr } = await admin.from("order_events").insert({
     order_id: order.id,
     event_type: "bag_label_bought",
-    description: `${opts.replaces ? "Another return label" : "Return label"} bought for ${forWhat}${what ? ` (${what})` : ""}.${label.trackingNumber ? ` Tracking: ${label.trackingNumber}` : ""}${opts.replaces ? ` It replaces the earlier label (${replaceReasonText(opts.replaces.replaced_reason, opts.replaces.replaced_note)}).` : ""}${opts.recovered ? " Saved after an unfinished purchase: nothing new was bought." : ""}`,
+    created_by: opts.by,
+    description: `${opts.replaces ? "Another return label" : "Return label"} bought for ${forWhat}${what ? ` (${what})` : ""}${opts.by ? ` by ${opts.by}` : ""}.${label.trackingNumber ? ` Tracking: ${label.trackingNumber}` : ""}${opts.replaces ? ` It replaces the earlier label (${replaceReasonText(opts.replaces.replaced_reason, opts.replaces.replaced_note)}).` : ""}${opts.recovered ? " Saved after an unfinished purchase: nothing new was bought." : ""}`,
     is_customer_visible: false,
     metadata: {
       bag_id: bag.id, shipment_id: shipment.id, by: opts.by, order_label: isOrderLabel,
@@ -1139,6 +1144,7 @@ async function replaceShipment(
   const { error: eventErr } = await admin.from("order_events").insert({
     order_id: c.order.id,
     event_type: "return_label_replaced",
+    created_by: opts.by,
     description: `Return label for ${mates.length ? `bags ${bagCodesText(codes)} (one package)` : `bag ${c.bag.bag_code}`} set aside for another one (${why}) by ${opts.by ?? "staff"}.${was ? ` Earlier label: ${was}.` : ""}${reopened.ok && reopened.changed && reopened.to !== reopened.from ? ` The order is back to Completed until the ${mates.length ? "package ships" : "bag ships"} again.` : ""}`,
     is_customer_visible: false,
     metadata: {
@@ -1630,7 +1636,7 @@ export async function markBagShipped(
   const already = async (row: BagShipmentRow): Promise<ServiceAnswer<MarkShippedResponse>> => {
     const fresh = await readShipments(admin, [order.id]).catch(() => null);
     const rows = fresh?.rows.length ? fresh.rows : shipmentsNow.map((s) => (s.id === row.id ? row : s));
-    const back = await retryShipBack(admin, ctx, rows, now());
+    const back = await retryShipBack(admin, ctx, rows, now(), input.by);
     return {
       ok: true,
       status: 200,
@@ -1714,9 +1720,10 @@ export async function markBagShipped(
     description: multi
       ? `Return package shipped with ${bagCards.length === 1 ? "1 of your cards" : `${bagCards.length} of your cards`}${names ? ` (${names})` : ""}.${tracking ? ` Tracking: ${tracking}` : ""}`
       : codes
-        ? `Bags ${bagCodesText(codes)} shipped together in one package.${tracking ? ` Tracking: ${tracking}` : ""}`
-        : `Bag ${bag.bag_code} shipped.${tracking ? ` Tracking: ${tracking}` : ""}`,
+        ? `Bags ${bagCodesText(codes)} shipped together in one package${input.by ? ` by ${input.by}` : ""}.${tracking ? ` Tracking: ${tracking}` : ""}`
+        : `Bag ${bag.bag_code} shipped${input.by ? ` by ${input.by}` : ""}.${tracking ? ` Tracking: ${tracking}` : ""}`,
     is_customer_visible: multi,
+    created_by: input.by,
     metadata: { bag_id: bag.id, shipment_id: shipment.id, by: input.by, emailed, ...(codes ? { package_id: leadRow.package_id, bag_ids: pkgBagIds } : {}) },
   });
   if (eventErr) console.error("[bag shipped] event not logged:", eventErr.message);
@@ -1724,7 +1731,7 @@ export async function markBagShipped(
   // Every bag with live cards gone: the order is shipped back with THIS
   // (the last) package's tracking. The status email goes only when this
   // package's shipped email didn't (failed, or skipped)
-  const back = await shipBackIfDone(admin, ctx, shipments, { shipment, emailSent: emailed });
+  const back = await shipBackIfDone(admin, ctx, shipments, { shipment, emailSent: emailed }, input.by);
 
   const left = packages(shipments).filter((p) => p.status !== "shipped" && p.status !== "delivered").length;
   const loose = liveBags(ctx.bags, ctx.ctx.cards).looseCards.length;

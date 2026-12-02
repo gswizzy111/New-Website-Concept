@@ -12,6 +12,9 @@ const CHUNK = 50;
 
 export const DELIVERED_EVENT = "Marked Delivered — confirmed via Shippo transaction tracking.";
 
+/** order_events.created_by for what the carrier's tracking changed (the ship scan, delivered). */
+export const TRACKING_ACTOR = "USPS scan";
+
 /** Shippo's answer for a page number past the last page (404 "Invalid page."). */
 function isPastLastPage(err: unknown): boolean {
   const e = err as { statusCode?: unknown; body?: unknown; message?: unknown } | null;
@@ -56,7 +59,8 @@ function chunks<T>(items: T[]): T[][] {
  * each. Only rows that are still open change, so two runs that overlap never
  * mark an order twice or add a second event. Returns the order numbers marked.
  * `onlyFrom` (orders shipped in several bags): change only orders in one of
- * these statuses.
+ * these statuses. The line's `created_by` is "USPS scan": the carrier's
+ * tracking marked it, whoever ran the sync.
  */
 export async function markRestorationsDelivered(admin: Admin, orderIds: string[], opts: { onlyFrom?: string[] } = {}): Promise<string[]> {
   const marked: string[] = [];
@@ -73,7 +77,7 @@ export async function markRestorationsDelivered(admin: Admin, orderIds: string[]
     }
     if (!data?.length) continue;
     const { error: eventError } = await admin.from("order_events").insert(
-      data.map((o) => ({ order_id: o.id, event_type: "status_updated", description: DELIVERED_EVENT, is_customer_visible: true }))
+      data.map((o) => ({ order_id: o.id, event_type: "status_updated", description: DELIVERED_EVENT, is_customer_visible: true, created_by: TRACKING_ACTOR }))
     );
     if (eventError) console.error("[sync-delivered] order event insert failed:", eventError.message);
     marked.push(...data.map((o) => o.order_number as string));

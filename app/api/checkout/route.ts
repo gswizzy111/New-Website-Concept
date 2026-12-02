@@ -612,6 +612,7 @@ async function createRestorationCheckout(request: Request) {
 
   // Insert event
   await admin.from("order_events").insert({
+    created_by: "customer",
     order_id: order.id,
     event_type: "checkout_initiated",
     description: isMixed
@@ -706,6 +707,7 @@ async function createRestorationCheckout(request: Request) {
   }
 
   await admin.from("order_events").insert({
+    created_by: "customer",
     order_id: order.id,
     event_type: "terms_signed",
     description: [

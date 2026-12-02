@@ -365,14 +365,15 @@ async function planAndMove(
   }
 }
 
-/** The staff-only tier_changed line (never throws). */
-async function logChange(admin: SupabaseClient, row: { orderId: string; description: string; metadata: Record<string, unknown> }) {
+/** The staff-only tier_changed line (never throws); `by` is the admin (created_by). */
+async function logChange(admin: SupabaseClient, row: { orderId: string; description: string; metadata: Record<string, unknown>; by: string | null }) {
   const { error } = await admin.from("order_events").insert({
     order_id: row.orderId,
     event_type: "tier_changed",
     description: row.description,
     metadata: row.metadata,
     is_customer_visible: false,
+    created_by: row.by,
   });
   if (error) console.error("[retier] tier change not logged:", error.message);
 }
@@ -461,6 +462,7 @@ export async function changeCardTier(
         tierChanged: savedTier, moved: moved ? movedWords(moved) : null, today,
       }),
       metadata: { card_id: card.id, from, to: tier, by, ...(moved ? moveMetadata(moved) : {}) },
+      by,
     });
   }
   if (moved?.done.result) return { ok: true, moves: [moved.done.result] };
@@ -533,6 +535,7 @@ export async function changeOrderTier(
         moved: moved ? movedWords(moved) : null, today,
       }),
       metadata: { from, to: tier, by, ...(moved ? moveMetadata(moved) : {}) },
+      by,
     });
   }
   if (moved?.done.result) return { ok: true, moves: [moved.done.result] };

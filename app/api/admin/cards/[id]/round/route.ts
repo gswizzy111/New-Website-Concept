@@ -3,6 +3,7 @@ import { isAdmin } from "@/lib/admin-auth";
 import { STAGES, parseStageEvent } from "@/lib/restoration-stages";
 import { refreshBagCompletionForCard } from "@/lib/intake/stages";
 import { noWorkText } from "@/lib/intake/stage-plan";
+import { actorText, adminActor } from "@/lib/admin-actor";
 
 /**
  * Sends a card through another round of restoration: its round goes up by
@@ -43,12 +44,14 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   if (error) return Response.json({ error: error.message }, { status: 500 });
   await refreshBagCompletionForCard(id, admin); // a completed tier bag reopens
 
+  const by = await adminActor();
   await admin.from("order_events").insert({
     order_id: card.order_id,
     event_type: "round_started",
-    description: `Round ${next} started for ${card.card_name}`,
-    metadata: { card_id: id, round: next },
+    description: `Round ${next} started for ${card.card_name} by ${actorText(by)}`,
+    metadata: { card_id: id, round: next, ...(by ? { by } : {}) },
     is_customer_visible: false,
+    created_by: by,
   });
 
   return Response.json({ ok: true, round: next });

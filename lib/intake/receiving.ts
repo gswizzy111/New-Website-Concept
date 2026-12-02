@@ -7,6 +7,7 @@ import { BAG_COLUMNS, computeDueDate, loadHolidays, loadTurnarounds } from "@/li
 import { nextCardSeqs, cardCode } from "@/lib/intake/codes";
 import { planReceiving, type NeedsTier, type PlanBag, type PlanCard, type ReceivingPlan } from "@/lib/intake/receiving-plan";
 import { refreshBagCompletion } from "@/lib/intake/stages";
+import { withBy } from "@/lib/event-by";
 import type { DueStatus } from "@/lib/intake/types";
 
 /**
@@ -203,7 +204,7 @@ async function receiveOnce(
   let emailFailed = false;
   let statusError: string | undefined;
   if (order.status === "awaiting_cards" && receivedIds.length) {
-    const r = await setOrderStatus({ orderId: input.orderId, status: "received", onlyIfCurrent: "awaiting_cards" }, admin);
+    const r = await setOrderStatus({ orderId: input.orderId, status: "received", onlyIfCurrent: "awaiting_cards", by: input.by }, admin);
     if (r.ok) {
       orderStatusChanged = !r.skipped;
       emailFailed = !!r.emailFailed;
@@ -221,9 +222,10 @@ async function receiveOnce(
     const { error } = await admin.from("order_events").insert({
       order_id: input.orderId,
       event_type: "cards_received",
-      description: eventText,
+      description: withBy(eventText, input.by),
       metadata: { card_ids: receivedIds, bag_ids: bagsOut.map((b) => b.id), received_on: input.receivedOn, awaiting_card_ids: plan.markAwaiting, by: input.by },
       is_customer_visible: false,
+      created_by: input.by,
     });
     if (error) console.error("[intake] receiving not logged:", error.message);
   }
@@ -340,6 +342,7 @@ export async function unreceiveCard(
     description: `Receiving undone for ${card.card_code ?? card.card_name ?? "a card"}${input.by ? ` by ${input.by}` : ""}`,
     metadata: { card_id: card.id, bag_id: card.bag_id, bag_deleted: bagDeleted, by: input.by },
     is_customer_visible: false,
+    created_by: input.by,
   });
   return { ok: true, bagDeleted };
 }

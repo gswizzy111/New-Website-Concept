@@ -1,6 +1,8 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { z } from "zod";
 import { isAdmin } from "@/lib/admin-auth";
+import { actorText, adminActor } from "@/lib/admin-actor";
+import { orderEditDetails } from "@/app/api/admin/_lib/history";
 
 const BodySchema = z.object({
   // Only sent to reprice a manual order (no Stripe payment). Orders paid
@@ -29,7 +31,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   const d = parsed.data;
   const admin = createAdminClient();
 
-  const { data: order } = await admin.from("orders").select("id, stripe_session_id").eq("id", orderId).maybeSingle();
+  // "*": also the notes and due date before the edit, for the history line (due_date may not exist yet)
+  const { data: order } = await admin.from("orders").select("*").eq("id", orderId).maybeSingle();
   if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
   const paidThroughStripe = !!order.stripe_session_id;
   if (paidThroughStripe && d.price_per_card_cents !== undefined) {
@@ -38,7 +41,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
   const { data: existingCards, error: cardsErr } = await admin
     .from("cards")
-    .select("id, completed, status, cleaning_started_at, slab_opening_started_at, refunded_cents")
+    .select("id, card_name, completed, status, cleaning_started_at, slab_opening_started_at, refunded_cents")
     .eq("order_id", orderId);
   if (cardsErr) return Response.json({ error: "Couldn't read the order's cards. Nothing was changed." }, { status: 500 });
 
@@ -136,14 +139,26 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (error) problems.push("adding cards");
   }
 
-  // Log the change
+  // Log the change: who did it, and what changed (cards added, taken off or renamed, notes, due date)
+  const by = await adminActor();
+  const who = actorText(by);
+  const orderRow = order as Record<string, unknown>;
+  const details = orderEditDetails({
+    before: existingCards ?? [],
+    cards: d.cards,
+    notesBefore: orderRow.customer_notes,
+    notesAfter: d.notes ?? null,
+    ...("due_date" in orderRow ? { dueBefore: orderRow.due_date, dueAfter: d.due_date ?? null } : {}),
+  });
+  const detailText = details.length ? `. ${details.join("; ")}` : "";
   await admin.from("order_events").insert({
     order_id: orderId,
     event_type: "order_edited",
     description: reprice
-      ? `Order updated by admin — ${d.cards.length} card${d.cards.length !== 1 ? "s" : ""} @ $${(d.price_per_card_cents! / 100).toFixed(2)}/card — new total $${(totalCents! / 100).toFixed(2)}`
-      : `Order updated by admin: ${d.cards.length} card${d.cards.length !== 1 ? "s" : ""}, total unchanged`,
+      ? `Order updated by ${who} — ${d.cards.length} card${d.cards.length !== 1 ? "s" : ""} @ $${(d.price_per_card_cents! / 100).toFixed(2)}/card — new total $${(totalCents! / 100).toFixed(2)}${detailText}`
+      : `Order updated by ${who}: ${d.cards.length} card${d.cards.length !== 1 ? "s" : ""}, total unchanged${detailText}`,
     is_customer_visible: false,
+    created_by: by,
   });
 
   if (problems.length) {

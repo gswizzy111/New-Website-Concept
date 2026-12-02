@@ -62,6 +62,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orderId
       description: `Cards received on an order that isn't paid (payment status: ${order.payment_status ?? "none"}), confirmed by ${who.by}`,
       metadata: { by: who.by, payment_status: order.payment_status ?? null, card_ids: result.receivedCardIds },
       is_customer_visible: false,
+      created_by: who.by,
     });
     if (logError) console.error("[intake receive] unpaid receipt not logged:", logError.message);
   }

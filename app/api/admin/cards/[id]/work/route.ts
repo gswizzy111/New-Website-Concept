@@ -43,6 +43,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       event_type: cleaning ? "cleaning_undone" : "slab_opening_undone",
       description: `${cleaning ? "Cleaning" : "Slab opening"} start undone on ${card.card_name} by ${session.username} (it was started ${startedAt}${card[byColumn] ? ` by ${card[byColumn]}` : ""})`,
       is_customer_visible: false,
+      created_by: session.username,
     });
     return Response.json({ ok: true });
   }
@@ -67,6 +68,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     event_type: cleaning ? "cleaning_started" : "slab_opening_started",
     description: `${cleaning ? "Cleaning" : "Slab opening"} started on ${card.card_name} by ${session.username}`,
     is_customer_visible: false,
+    created_by: session.username,
   });
   return Response.json({ ok: true, at: now });
 }

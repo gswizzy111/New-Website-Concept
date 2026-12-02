@@ -1,6 +1,7 @@
 import { stripe } from "@/lib/stripe";
 import type { createAdminClient } from "@/lib/supabase/admin";
 import { giftCardCents } from "@/lib/order-totals";
+import { CUSTOMER_ACTOR } from "@/lib/event-by";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -178,6 +179,7 @@ async function releaseOwnOpenHolds(admin: Admin, giftCardId: string, email: stri
           event_type: "checkout_replaced",
           description: "Checkout closed unpaid: the customer started a new checkout with the same gift card.",
           is_customer_visible: false,
+          created_by: CUSTOMER_ACTOR,
         });
       }
     }

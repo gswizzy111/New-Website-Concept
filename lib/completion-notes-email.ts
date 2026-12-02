@@ -24,11 +24,13 @@ export type NotesEmailResult = "sent" | "already_sent" | "emailed_when_saved" | 
 /**
  * `savedNow`: called right after Save Notes on this site, so the notes are
  * new here (otherwise they go only if they were held for completion).
+ * `by`: who caused it (the admin who saved the notes or changed the status;
+ * "system" for an automatic step), saved as the history line's `created_by`.
  */
 export async function emailCompletionNotesOnce(
   admin: SupabaseClient,
   orderId: string,
-  { savedNow = false }: { savedNow?: boolean } = {},
+  { savedNow = false, by = null }: { savedNow?: boolean; by?: string | null } = {},
 ): Promise<NotesEmailResult> {
   const { data: order } = await admin
     .from("orders")
@@ -55,8 +57,9 @@ export async function emailCompletionNotesOnce(
       const { error } = await admin.from("order_events").insert({
         order_id: orderId,
         event_type: NOTES_HELD,
-        description: "Restoration notes saved. They go to the customer by email when the order is Completed.",
+        description: `Restoration notes saved${by ? ` by ${by}` : ""}. They go to the customer by email when the order is Completed.`,
         is_customer_visible: false,
+        created_by: by,
       });
       if (error) {
         // Without the note, completing the order wouldn't send them: say so (the next save tries again)
@@ -108,6 +111,7 @@ export async function emailCompletionNotesOnce(
     event_type: NOTES_EMAILED,
     description: "Restoration notes emailed to the customer",
     is_customer_visible: false,
+    created_by: by,
   });
   if (logErr) console.error("[notes email] sent but not logged:", logErr.message);
   return "sent";

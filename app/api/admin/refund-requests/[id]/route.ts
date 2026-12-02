@@ -85,6 +85,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       event_type: "refund_request_denied",
       description: `Refund request denied by ${who}: ${body.note}`,
       is_customer_visible: false,
+      created_by: who,
     });
     if (eventErr) console.error("[refund request] event insert failed:", eventErr.message, "request:", id);
     return Response.json({ ok: true });

@@ -317,7 +317,7 @@ test("one label for two bags: claimed together before Shippo, every bag gets the
   assert.equal(g.insurance_cents, 40000);
   // The order's first label, for the old site and the order page
   assert.equal(orderRow(SEP).return_label_url, "https://shippo.test/label-1.pdf");
-  assert.deepEqual(eventsOf(SEP, "bag_label_bought").map((e) => e.description), ["Return label bought for bags CD-6001-G + CD-6001-S (one package) (USPS Priority Mail). Tracking: 9400TOG1"]);
+  assert.deepEqual(eventsOf(SEP, "bag_label_bought").map((e) => e.description), ["Return label bought for bags CD-6001-G + CD-6001-S (one package) (USPS Priority Mail) by gavin. Tracking: 9400TOG1"]);
 
   // Every bag reads the label; the packing page of the Silver bag says it's one package
   const sp = await svc.loadPacking(admin, S_S);
@@ -394,7 +394,7 @@ test("one package for the whole order: the email lists every card, the order shi
   assert.equal(sent.length, 1, "the shipped email only, not the status email too");
   assert.match(sent[0].html, /Everything comes back together in this one package: all 2 of your cards \(Lugia, Togepi\)\./);
   assert.deepEqual(eventsOf(PAIR, "bag_shipped").map((e) => [e.description, e.is_customer_visible]),
-    [["Bags CD-6003-S + CD-6003-G shipped together in one package. Tracking: 9400TOG1", false]]);
+    [["Bags CD-6003-S + CD-6003-G shipped together in one package by gavin. Tracking: 9400TOG1", false]]);
   assert.deepEqual([orderRow(PAIR).status, orderRow(PAIR).tracking_number], ["shipped_back", "9400TOG1"]);
   // The customer page: the order's single tracking, as before
   const pk = await packagesMod.loadReturnPackages(admin, { id: PAIR, tracking_number: "9400TOG1" }, mock.store.table("cards").filter((c) => c.order_id === PAIR) as Row[]);

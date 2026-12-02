@@ -2023,3 +2023,54 @@ phone only) the Receiving and Support searches.
   exact search finds 25 orders or fewer.
 - Tests: `tests/intake/admin-search.test.ts`; the Scan search in
   `tracking-services.test.ts` and `scan-flow.test.ts`.
+
+## Who did it (order_events.created_by, Dec 2 2026)
+
+Owner, Dec 2 2026: "also make it so like for when people are updating cards
+logging them etc.. like any touchable information it says which admin did
+this". Column `order_events.created_by text` (nullable;
+`supabase/migrations/20261202_order_events_created_by.sql`, already applied
+to production).
+
+- `lib/admin-actor.ts` (server): `adminActor(): Promise<string | null>` is the
+  signed-in admin's username (support: their name, else email; accountant:
+  email; an admin in "View as Support": still their username); null when no
+  one is signed in. Uses the per-request cached `getAdminSession()`, so call
+  it as often as needed. Constants `ACTOR_SYSTEM = "system"` (jobs, webhooks,
+  carrier scans may use a more specific name such as "USPS scan" or the cron
+  name) and `ACTOR_CUSTOMER = "customer"` (customer pages and APIs), the
+  same values as `SYSTEM_ACTOR` / `CUSTOMER_ACTOR` in the pure
+  `lib/event-by.ts` (with `withBy(text, by)`). Also:
+  `actorText(by)` (the name for a line's text, "admin" when unknown),
+  `logStaffEvent(admin, { orderId, eventType, description, by, metadata? })`
+  (a staff-only line with `created_by`; logs and never throws), and
+  `photoChange(before, after)` ("+2", "−1", "+1/−1", "" when the same set).
+- Every `order_events` insert sets `created_by`. Admin routes
+  (`app/api/admin/**`) pass `await adminActor()` (or the session's
+  username); lib helpers that insert events for an admin route take the name
+  as a parameter (`by`), and jobs/webhooks pass `ACTOR_SYSTEM`.
+- Changes that wrote no history line before now write a staff-only line
+  (`is_customer_visible: false`) whose description names the admin. The
+  wording is in `app/api/admin/_lib/history.ts` (pure): `card_edited`
+  ("Card 'Charizard' edited by gswizz: name (now 'X'), value ($50.00 →
+  $80.00), photos (+1)", metadata `{ card_id, changes: { field: { from, to } } }`),
+  `card_added` (order page Add card), `customer_info_edited`,
+  `completion_notes_saved` (edits after the first save, which is the
+  `completion_notes_held` line), `restoration_photos_updated`,
+  `payment_method_changed` ("Paid via changed by gswizz: Cash → Venmo"),
+  `inbound_tracking_set`, `pregrade_flagged`, `pregrade_edited`; the order
+  edit's `order_edited` line names the admin and lists cards added, removed,
+  renamed, notes and due date. A change that changes nothing writes nothing.
+- Descriptions other code reads stay word for word, with only `created_by`
+  added: the dashboard's `Status updated to: ...`, `Marked Delivered...`,
+  `Drop-off order created...` (backlog) and `cards_added` / `tier_upgraded`
+  amounts (`20261023_dashboard_metrics.sql`), `Stage: <stage> [card:<id>]`
+  (SMS trigger), "Cards Received" (admin queues), and `label_regenerated`
+  ("by admin": claim documents print it). Customer-visible lines never name
+  the admin in their text.
+- The admin order page and the support order page Activity lists show
+  "· by <name>" when `created_by` is set. Customer pages (`app/orders/**`,
+  `app/account/**`) select explicit columns and never show `created_by`.
+- Tests: `tests/intake/admin-attribution-routes.test.ts` signs an admin in
+  through the real session lookup (cookies() answered via Next.js's request
+  storage) and runs the routes against the mock Supabase.

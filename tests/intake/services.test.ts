@@ -269,14 +269,15 @@ test("due dates: manual change needs a reason and is logged; loaders, card page,
 });
 
 test("setOrderStatus: same result shape as the route; onlyIfCurrent skips when the status moved on", async () => {
-  const bad = await svc.status.setOrderStatus({ orderId: ORDER, status: "nope" }, admin);
+  const bad = await svc.status.setOrderStatus({ orderId: ORDER, status: "nope", by: "gavin" }, admin);
   assert.deepEqual(bad, { ok: false, httpStatus: 400, error: "Invalid status" });
-  const skipped = await svc.status.setOrderStatus({ orderId: ORDER, status: "received", onlyIfCurrent: "awaiting_cards" }, admin);
+  const skipped = await svc.status.setOrderStatus({ orderId: ORDER, status: "received", onlyIfCurrent: "awaiting_cards", by: "gavin" }, admin);
   assert.deepEqual(skipped, { ok: true, skipped: true });
-  const ok = await svc.status.setOrderStatus({ orderId: ORDER, status: "in_progress" }, admin);
+  const ok = await svc.status.setOrderStatus({ orderId: ORDER, status: "in_progress", by: "gavin" }, admin);
   assert.deepEqual(ok, { ok: true });
   assert.equal(events().at(-1)!.description, "Status updated to: In Progress");
-  const missing = await svc.status.setOrderStatus({ orderId: "00000000-0000-4000-8000-00000000beef", status: "received" }, admin);
+  assert.equal(events().at(-1)!.created_by, "gavin");
+  const missing = await svc.status.setOrderStatus({ orderId: "00000000-0000-4000-8000-00000000beef", status: "received", by: "gavin" }, admin);
   assert.ok(!missing.ok && missing.httpStatus === 404);
 });
 

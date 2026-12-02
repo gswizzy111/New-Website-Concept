@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
 import { checkCatalogPicks, missingCatalogColumns } from "@/lib/card-catalog-pick";
+import { actorText, adminActor, logStaffEvent } from "@/lib/admin-actor";
 
 export async function POST(
   req: Request,
@@ -75,6 +76,15 @@ export async function POST(
     console.error("[add card] insert error:", insertErr);
     return Response.json({ error: insertErr?.message ?? "Failed to add card" }, { status: 500 });
   }
+
+  const by = await adminActor();
+  await logStaffEvent(admin, {
+    orderId,
+    eventType: "card_added",
+    description: `Card '${card.card_name}' added by ${actorText(by)}`,
+    by,
+    metadata: { card_id: card.id },
+  });
 
   return Response.json({ card });
 }

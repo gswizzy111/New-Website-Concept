@@ -3,6 +3,7 @@ import { RESTORATION_TIERS, applyDbOverride, getCardPriceCents, type Restoration
 import { resend, fromEmail, businessName } from "@/lib/resend";
 import { z } from "zod";
 import { isAdmin } from "@/lib/admin-auth";
+import { actorText, adminActor } from "@/lib/admin-actor";
 import { siteUrl } from "@/lib/site-url";
 import { checkCatalogPicks, missingCatalogColumns } from "@/lib/card-catalog-pick";
 import { accountInviteHtml, sendDropoffConfirmationEmail } from "@/lib/dropoff-confirmation-email";
@@ -67,6 +68,9 @@ export async function POST(request: Request) {
   if (!(await isAdmin())) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+  // Who entered it: the history lines' created_by and their text
+  const by = await adminActor();
+  const who = actorText(by);
 
   const body = await request.json();
   const parsed = BodySchema.safeParse(body);
@@ -313,8 +317,9 @@ export async function POST(request: Request) {
     const { error: noteErr } = await admin.from("order_events").insert({
       order_id: order.id,
       event_type: "show_dropoff_entered",
-      description: `Entered from ${dropoffLabel}`,
+      description: `Entered from ${dropoffLabel} by ${who}`,
       is_customer_visible: false,
+      created_by: by,
       metadata: { show_dropoff_id: d.show_dropoff_id, dropoff_number: dropoffNumber },
     });
     if (noteErr) console.error(`Order ${order.id}: show drop-off history line not saved:`, noteErr.message);
@@ -387,17 +392,19 @@ export async function POST(request: Request) {
     if (retryErr) console.error("Failed to save manual order cards:", retryErr);
   }
 
+  // "Drop-off order created..." starts the text on purpose: the dashboard's backlog reads it
   const eventDescription = d.order_type === "dropoff"
-    ? "Drop-off order created manually by admin"
+    ? `Drop-off order created manually by ${who}`
     : shippingLabelUrl
-    ? "Online order created manually — prepaid shipping label generated"
-    : "Online order created manually by admin";
+    ? `Online order created manually by ${who} — prepaid shipping label generated`
+    : `Online order created manually by ${who}`;
 
   await admin.from("order_events").insert({
     order_id: order.id,
     event_type: "manual_order_created",
     description: eventDescription,
     is_customer_visible: false,
+    created_by: by,
   });
 
   // Problems the admin should see; the order itself is saved
@@ -410,6 +417,7 @@ export async function POST(request: Request) {
       event_type: "email_failed",
       description: `Order confirmation email could not be sent: ${reason.slice(0, 300)}`,
       is_customer_visible: false,
+      created_by: by,
     });
   }
 

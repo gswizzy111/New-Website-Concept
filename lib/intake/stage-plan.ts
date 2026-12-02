@@ -156,6 +156,20 @@ type StageCard = StepCard & {
 
 type EventMeta = { by?: unknown; bulk?: unknown; card_id?: unknown; round?: unknown };
 const meta = (e: StageEventRow): EventMeta => (e.metadata && typeof e.metadata === "object" ? e.metadata as EventMeta : {});
+
+/**
+ * Who marked the card done: the newest 'cards_done' history line naming it
+ * (lib/intake/card-history.ts, since Dec 2 2026; `events` newest first).
+ * null when none was read (older cards, or a loader that reads only steps).
+ */
+function doneBy(cardId: string, events: readonly StageEventRow[]): string | null {
+  for (const e of events) {
+    if (e.event_type !== "cards_done") continue;
+    const m = meta(e) as { card_ids?: unknown; by?: unknown };
+    if (Array.isArray(m.card_ids) && m.card_ids.includes(cardId)) return typeof m.by === "string" && m.by.trim() ? m.by : null;
+  }
+  return null;
+}
 const timeOf = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
 
 /**
@@ -202,7 +216,7 @@ export function cardStageState(card: StageCard, events: readonly StageEventRow[]
     history.push({ kind: "received", at: card.received_at, by: card.received_by ?? null, round: 1, stage: null, label: "Received", bulk: false });
   }
   if (completed && card.completed_at) {
-    history.push({ kind: "completed", at: card.completed_at, by: null, round, stage: null, label: DONE_LABEL, bulk: false });
+    history.push({ kind: "completed", at: card.completed_at, by: doneBy(card.id, events), round, stage: null, label: DONE_LABEL, bulk: false });
     updatedAt = card.completed_at;
   }
   history.sort((a, b) => timeOf(a.at) - timeOf(b.at));

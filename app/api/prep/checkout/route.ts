@@ -345,6 +345,7 @@ async function createPrepCheckout(request: Request) {
     return Response.json({ error: "We couldn't save your signed order. Please try again." }, { status: 500 });
   }
   await admin.from("order_events").insert({
+    created_by: "customer",
     order_id: order.id,
     event_type: "terms_signed",
     description: [

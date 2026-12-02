@@ -1,6 +1,8 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
 import { checkCatalogPicks, missingCatalogColumns } from "@/lib/card-catalog-pick";
+import { actorText, adminActor, logStaffEvent } from "@/lib/admin-actor";
+import { cardEditChanges, cardEditLine, changeMetadata } from "@/app/api/admin/_lib/history";
 
 export async function PATCH(
   req: Request,
@@ -66,6 +68,19 @@ export async function PATCH(
     ({ error } = await admin.from("cards").update(update).eq("id", id));
   }
   if (error) return Response.json({ error: error.message }, { status: 500 });
+
+  // Staff-only history: who changed what ("Card 'X' edited by gswizz: value ($50.00 → $80.00), photos (+1)")
+  const changes = cardEditChanges(current as Record<string, unknown>, update);
+  if (changes.length) {
+    const by = await adminActor();
+    await logStaffEvent(admin, {
+      orderId: current.order_id as string,
+      eventType: "card_edited",
+      description: cardEditLine(current.card_name, actorText(by), changes),
+      by,
+      metadata: { card_id: id, changes: changeMetadata(changes) },
+    });
+  }
 
   return Response.json({ ok: true });
 }

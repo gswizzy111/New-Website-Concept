@@ -82,14 +82,14 @@ const staffReason = (why: RefundWhy | undefined, note: string | undefined) =>
 export async function cancelOrderAfterRefund(
   admin: Admin,
   orderId: string,
-  { emailCustomer = false }: { emailCustomer?: boolean } = {},
+  { emailCustomer = false, by }: { emailCustomer?: boolean; by: string | null },
 ): Promise<{ ok: true; changed: boolean; emailFailed: boolean } | { ok: false; error: string; status: number }> {
   const { data: order, error } = await admin.from("orders").select("id, status, payment_status, total_cents, refunded_cents").eq("id", orderId).single();
   if (error || !order) return { ok: false, error: `Couldn't read the order (${error?.message ?? "no data"}).`, status: 502 };
   let changed = false;
   let emailFailed = false;
   if (order.status !== "cancelled") {
-    const r = await setOrderStatus({ orderId, status: "cancelled", ...(emailCustomer ? {} : { customerEmail: false as const }) }, admin);
+    const r = await setOrderStatus({ orderId, status: "cancelled", by, ...(emailCustomer ? {} : { customerEmail: false as const }) }, admin);
     if (!r.ok) return { ok: false, error: r.error, status: r.httpStatus };
     changed = true;
     emailFailed = !!r.emailFailed;
@@ -337,7 +337,7 @@ export async function refundOrder(
   // Cancelled once the whole refund went through (a part that failed is retried first)
   let cancelled = legacyCancel;
   if (opts.outcome === "cancel" && !stripeError) {
-    const c = await cancelOrderAfterRefund(admin, orderId);
+    const c = await cancelOrderAfterRefund(admin, orderId, { by });
     if (c.ok) cancelled = true;
     else console.error("[refund] the order was refunded but not cancelled:", c.error, "order:", orderId);
   }
@@ -355,8 +355,9 @@ export async function refundOrder(
     const { error: eventErr } = await admin.from("order_events").insert({
       order_id: orderId,
       event_type: "refund_issued",
-      description: `Refund of $${(refundedNow / 100).toFixed(2)} issued${kindNote}${note ? ` — ${note}` : ""}${cancelled && opts.outcome === "cancel" ? ". Order cancelled" : ""}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
+      description: `Refund of $${(refundedNow / 100).toFixed(2)} issued by ${by}${kindNote}${note ? ` — ${note}` : ""}${cancelled && opts.outcome === "cancel" ? ". Order cancelled" : ""}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
       is_customer_visible: false,
+      created_by: by,
       ...(opts.choice ? {
         metadata: {
           request_id: requestId, refund_kind: opts.choice.kind, outcome: opts.outcome ?? null, kept_cents: keptCents,
@@ -588,6 +589,7 @@ export async function refundCard(
         ? `Refund of $${(refundedNow / 100).toFixed(2)} for ${card.card_name} by ${by}${note ? ` — ${note}` : ""}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`
         : `Refund of $${(refundedNow / 100).toFixed(2)} for ${card.card_name} (cancelled before work started) by ${by}. Stripe refund ID${fresh.length > 1 ? "s" : ""}: ${fresh.map((r) => r.id).join(", ")}`,
       is_customer_visible: false,
+      created_by: by,
       ...(chosen ? {
         metadata: {
           request_id: requestId, refund_kind: "card", card_id: card.id, reason_code: opts.why?.code ?? null,

@@ -5,6 +5,7 @@ import { completeOrderIfAllDone, type OrderAutoComplete } from "@/lib/intake/ord
 import { returnCardsToBags } from "@/lib/intake/tracking/bag-places";
 import { noWorkText } from "@/lib/intake/stage-plan";
 import type { TrackBagPlace } from "@/lib/intake/tracking/types";
+import { CARD_UNDONE_EVENT, cardsLine, doneLines, logCardLines } from "@/lib/intake/card-history";
 
 export type ToggleCardResult =
   | { ok: true; completed: boolean; orderCompletion?: OrderAutoComplete; bagPlaces?: TrackBagPlace[]; unbinned?: TrackBagPlace[] }
@@ -33,7 +34,7 @@ export async function toggleCardCompletion(admin: SupabaseClient, input: { cardI
   // Read current value
   const { data: card, error: fetchErr } = await admin
     .from("cards")
-    .select("completed, order_id, current_round, status, tier")
+    .select("completed, order_id, current_round, status, tier, card_name, card_code")
     .eq("id", id)
     .single();
 
@@ -58,6 +59,14 @@ export async function toggleCardCompletion(admin: SupabaseClient, input: { cardI
   if (updateErr || !updated) {
     console.error("[card complete] update error:", updateErr);
     return { ok: false, status: 500, error: updateErr?.message ?? "Update failed" };
+  }
+
+  // Who marked it done or un-marked it (staff only; never fails the toggle)
+  if (card.order_id && updated.completed !== card.completed) {
+    const named = { id, order_id: card.order_id as string, card_name: card.card_name as string | null, card_code: card.card_code as string | null };
+    await logCardLines(admin, updated.completed
+      ? doneLines([named], input.by)
+      : [{ orderId: named.order_id, eventType: CARD_UNDONE_EVENT, description: cardsLine("Done un-marked", input.by, [named]), by: input.by, metadata: { card_ids: [id] } }]);
   }
 
   // Its tier bag completes or reopens with it (reopened: out of the Ready to ship bin)

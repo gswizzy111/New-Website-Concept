@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { shippo } from "@/lib/shippo";
 import { isAdmin } from "@/lib/admin-auth";
+import { adminActor } from "@/lib/admin-actor";
 import { fetchAll } from "@/lib/fetch-all";
 import { latestShippedBags, shipmentsMissingTracking } from "@/lib/intake/shipping/bag-shipments";
 import { isPackageLead } from "@/lib/intake/shipping/types";
@@ -11,6 +12,8 @@ export async function POST() {
   if (!(await isAdmin())) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
+  // The admin who pressed Sync: the history lines' created_by (their text is shown to the customer, so it doesn't name them)
+  const by = await adminActor();
 
   const admin = createAdminClient();
 
@@ -94,6 +97,7 @@ export async function POST() {
         event_type: "tracking_synced",
         description: `Return tracking number synced from Shippo: ${tracking}`,
         is_customer_visible: s.status === "shipped",
+        created_by: by,
       });
       results.push({ order_number: orderNumber, tracking, status: "updated" });
     }
@@ -124,6 +128,7 @@ export async function POST() {
         event_type: "tracking_synced",
         description: `Return tracking number synced from Shippo: ${tracking}`,
         is_customer_visible: true,
+        created_by: by,
       });
       results.push({ order_number: order.order_number, tracking, status: "updated" });
     } else {

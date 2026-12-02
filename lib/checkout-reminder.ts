@@ -7,6 +7,7 @@ import { isSendableAddress, undeliverableEmails } from "@/lib/email-unsubscribe"
 import { bareAddress } from "@/lib/email-problem-labels";
 import { likeExact } from "@/lib/like-exact";
 import { checkoutReminderEmail } from "@/lib/checkout-reminder-email";
+import { SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * Unpaid order reminders. A restoration or prep customer who reaches Stripe
@@ -271,6 +272,7 @@ async function noteOnOrder(admin: SupabaseClient, orderId: string, description: 
     event_type: "payment_reminder",
     description,
     is_customer_visible: false,
+    created_by: SYSTEM_ACTOR,
   });
   if (error) console.error("[checkout-reminders] couldn't note it on the order:", error.message);
 }
