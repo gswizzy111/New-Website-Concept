@@ -14,6 +14,7 @@ import { escapeHtml } from "@/lib/card-inquiries";
 import { siteUrl } from "@/lib/site-url";
 import { logCheckoutError, getCheckoutErrors } from "@/lib/checkout-error-log";
 import { markGiftCardHoldsPaid } from "@/lib/gift-card-holds";
+import { CUSTOMER_ACTOR, SYSTEM_ACTOR } from "@/lib/event-by";
 import { getSubscriptionPriceCents } from "@/lib/store-config";
 import {
   PAYMENT_LINK_NOTE_EVENT, PAYMENT_LINK_PAID_EVENT, REPAY_SESSION_TYPE, decideRepay, parseRepayMetadata, statusLabelOf,
@@ -649,6 +650,7 @@ async function fulfilPaidOrder(
       ? "Payment confirmed — prepaid shipping label generated"
       : "Payment confirmed via Stripe",
     is_customer_visible: true,
+    created_by: CUSTOMER_ACTOR,
     metadata: { stripe_session_id: session.id, stripe_payment_intent_id: paidIntent ?? null, ...paymentEventMetadata },
   });
   if (paidEventError) {
@@ -661,6 +663,7 @@ async function fulfilPaidOrder(
       event_type: "label_failed",
       description: `Prepaid label could not be created: ${labelError.slice(0, 300)}. Use Regenerate label on this order.`,
       is_customer_visible: false,
+      created_by: SYSTEM_ACTOR,
     });
     if (labelEventError) {
       console.error(`label_failed event not saved (order ${orderId}):`, labelEventError.message);
@@ -814,6 +817,7 @@ async function fulfilPaidOrder(
       event_type: "email_failed",
       description: `Order confirmation email could not be sent: ${confirmationError.slice(0, 300)}`,
       is_customer_visible: false,
+      created_by: SYSTEM_ACTOR,
     });
     if (emailEventError) {
       console.error(`email_failed event not saved (order ${orderId}):`, emailEventError.message);
@@ -860,6 +864,7 @@ async function linkNote(admin: Admin, orderId: string, description: string, meta
     description,
     is_customer_visible: false,
     metadata,
+    created_by: SYSTEM_ACTOR,
   });
   return error ? error.message : null;
 }
@@ -1051,6 +1056,7 @@ async function addLinkPayment(claim: Claim, meta: RepayMeta, order: OrderRow, li
       // The dashboard and reports read the amount from the first "$" here
       description: `Payment received — ${usd(meta.amountCents)} through a new payment link`,
       is_customer_visible: true,
+      created_by: CUSTOMER_ACTOR,
       // The payment behind it, for refunds and for spotting a repeat
       metadata: { stripe_session_id: session.id, stripe_payment_intent_id: paymentIntentId, amount_cents: meta.amountCents, payment_link_id: meta.linkId },
     });
@@ -1716,6 +1722,7 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
             event_type: "cards_added",
             description: `Customer added ${newCardRows.length} card${newCardRows.length !== 1 ? "s" : ""} — additional payment of $${(paidCents / 100).toFixed(2)} received`,
             is_customer_visible: true,
+            created_by: CUSTOMER_ACTOR,
             // The payment behind it, for refunds and for spotting a repeat; the
             // package back it includes, which the reports keep out of the taxed sales
             metadata: {
@@ -1828,6 +1835,7 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
               // The dashboard reads the amount from the first "$" here
               description: `Repeat payment for the ${newTier} upgrade, which the order already had: additional payment of ${usd(upgradePaidCents)} received`,
               is_customer_visible: false,
+              created_by: CUSTOMER_ACTOR,
               metadata: { stripe_session_id: session.id, stripe_payment_intent_id: upgradeIntent, amount_cents: upgradePaidCents, repeat_upgrade: true },
             });
 
@@ -1944,6 +1952,7 @@ async function handleEvent(event: Stripe.Event): Promise<Response> {
             event_type: "tier_upgraded",
             description: `Upgraded to ${newTier} tier — additional payment of $${(upgradePaidCents / 100).toFixed(2)} received`,
             is_customer_visible: true,
+            created_by: CUSTOMER_ACTOR,
             // The payment behind it, for refunds and for spotting a repeat
             metadata: {
               stripe_session_id: session.id,

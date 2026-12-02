@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession, staffName } from "@/lib/admin-auth";
+import { adminActor } from "@/lib/admin-actor";
 import { emailAdminsAboutRequest } from "@/lib/refund-request-email";
 
 const Body = z.object({
@@ -61,6 +62,7 @@ export async function POST(request: Request) {
     event_type: "refund_requested",
     description: `Refund requested by ${requestedBy}: ${reason}`,
     is_customer_visible: false,
+    created_by: await adminActor(),
   });
   await emailAdminsAboutRequest(admin, { orderNumber: order.order_number, requestedBy, reason }).catch((e) =>
     console.error("[refund request] admin email failed:", e)

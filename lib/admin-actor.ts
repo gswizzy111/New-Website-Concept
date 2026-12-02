@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAdminSession } from "@/lib/admin-auth";
+import { CUSTOMER_ACTOR, SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * Who did it (the owner, Dec 2 2026: "like any touchable information it says
@@ -17,8 +18,9 @@ export async function adminActor(): Promise<string | null> {
   return session.username;
 }
 
-export const ACTOR_SYSTEM = "system";
-export const ACTOR_CUSTOMER = "customer";
+/** The same names as lib/event-by.ts (pure, for client code and tests). */
+export const ACTOR_SYSTEM = SYSTEM_ACTOR;
+export const ACTOR_CUSTOMER = CUSTOMER_ACTOR;
 
 /** The name a history line's text uses for the admin ("admin" if nobody is known). */
 export function actorText(by: string | null | undefined): string {

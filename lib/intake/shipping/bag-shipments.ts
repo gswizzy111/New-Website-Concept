@@ -24,6 +24,7 @@ import {
   isMissingShipmentsTable,
 } from "@/lib/intake/shipping/types";
 import { packagesPaidFor } from "@/lib/intake/packing-view";
+import { SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * Per-bag return labels: "Ship each bag when done" (the owner, Nov 25 2026).
@@ -874,7 +875,7 @@ export async function loadPacking(
   // was skipped): do it now, so it is never left behind silently
   let notice: string | undefined;
   if (c.shipmentsReady && !(deps.preview ?? PREVIEW_MODE)) {
-    const back = await retryShipBack(admin, c, c.shipments, now, "system");
+    const back = await retryShipBack(admin, c, c.shipments, now, SYSTEM_ACTOR);
     if (back.orderStatus !== c.order.status) c = { ...c, order: { ...c.order, status: back.orderStatus } };
     if (back.problem) notice = back.problem;
     else if (back.changed) notice = "Every bag has shipped: the order is now Shipped Back.";

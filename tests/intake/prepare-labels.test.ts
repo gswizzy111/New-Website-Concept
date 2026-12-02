@@ -408,7 +408,8 @@ test("in progress: one tap bags every card by tier, from the order's own receive
   const logged = eventsOf(O.A).filter((e) => e.event_type !== "status_updated" && e.event_type !== "checkout_initiated");
   assert.deepEqual(logged.map((e) => [e.event_type, e.is_customer_visible]), [["tier_changed", false], ["intake_setup", false]]);
   assert.equal(logged[0].description, "Tiers filled in for labels: Platinum (2), Gold (1) by gavin");
-  assert.match(String(logged[1].description), /^Bagged for labels: /);
+  assert.match(String(logged[1].description), /^Bagged for labels by gavin: /);
+  assert.deepEqual(logged.map((e) => e.created_by), ["gavin", "gavin"]);
 });
 
 test("pressing again bags nothing new and answers the same bags (no new activity)", async () => {

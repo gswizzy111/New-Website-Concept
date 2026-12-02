@@ -5,6 +5,7 @@ import { ORDER_STATUSES } from "@/lib/constants";
 import { fetchAll } from "@/lib/fetch-all";
 import { setOrderStatus } from "@/lib/order-status";
 import { DONE_STATUSES, type NotesEmailResult } from "@/lib/completion-notes-email";
+import { SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * The owner's rule (Nov 25 2026, "Do it automatically"): the moment the last
@@ -140,7 +141,7 @@ export async function completeOrderIfAllDone(admin: SupabaseClient, orderId: str
   // sends nothing
   const hasEmail = !!order.customer_email?.trim();
   // An automatic step: its history lines are the system's (created_by); the staff line names who did the last card
-  const r = await setOrderStatus({ orderId, status: "completed", onlyIfCurrent: status!, by: "system" }, admin);
+  const r = await setOrderStatus({ orderId, status: "completed", onlyIfCurrent: status!, by: SYSTEM_ACTOR }, admin);
   if (!r.ok) {
     console.error("[intake] order auto-complete failed:", orderId, r.error);
     return done({ ...info, reason: "failed", error: r.error });
@@ -157,7 +158,7 @@ export async function completeOrderIfAllDone(admin: SupabaseClient, orderId: str
     description: `Order completed automatically: last card done by ${who}.`,
     metadata: { auto: true, by: who, cards: live.length },
     is_customer_visible: false,
-    created_by: "system",
+    created_by: SYSTEM_ACTOR,
   });
   if (eventErr) console.error("[intake] order auto-complete: who wasn't recorded:", orderId, eventErr.message);
 

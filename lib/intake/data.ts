@@ -26,8 +26,8 @@ export const CARD_COLUMNS =
   "id, order_id, card_name, card_set, card_year, card_number, variation, notes, photo_urls, catalog_image_url, tier, status, completed, completed_at, current_round, created_at, card_seq, card_code, bag_id, received_at, received_by, awaiting_arrival, receiving_photo_urls";
 export const ORDER_COLUMNS =
   "id, order_number, customer_name, customer_email, customer_phone, status, payment_status, restoration_tier, inbound_method, customer_notes, created_at";
-/** The order_events the receiving pages read (stage history, rounds, the historical received day). */
-export const INTAKE_EVENT_TYPES = ["stage_update", "round_started", "status_updated", "manual_order_created"];
+/** The order_events the receiving pages read (stage history, rounds, who marked a card done, the historical received day). */
+export const INTAKE_EVENT_TYPES = ["stage_update", "round_started", "status_updated", "manual_order_created", "cards_done"];
 
 /** restoration_settings display names by tier ("premium" -> "Gold"). */
 export async function loadTierNames(admin: SupabaseClient): Promise<Record<string, string>> {

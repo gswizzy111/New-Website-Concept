@@ -279,6 +279,7 @@ export async function POST(
 
   // The added cards' full details wait here until payment (Stripe metadata is too small for them)
   const { data: pending } = await admin.from("order_events").insert({
+    created_by: "customer",
     id: pendingEventId,
     order_id: order.id,
     event_type: "add_cards_pending",

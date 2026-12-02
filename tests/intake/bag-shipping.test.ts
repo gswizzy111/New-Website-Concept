@@ -337,7 +337,8 @@ test("single-bag order: Mark shipped sends the usual shipped email once and ship
   const o = orderRow(SOLO);
   assert.deepEqual([o.status, o.tracking_number, o.return_label_url], ["shipped_back", "9400TEST1", "https://shippo.test/label-1.pdf"]);
   assert.deepEqual(eventsOf(SOLO, "status_updated").map((e) => [e.description, e.is_customer_visible]), [["Status updated to: Shipped Back — Tracking: 9400TEST1", true]]);
-  assert.deepEqual(eventsOf(SOLO, "bag_shipped").map((e) => [e.description, e.is_customer_visible]), [["Bag CD-5001-G shipped. Tracking: 9400TEST1", false]]);
+  assert.deepEqual(eventsOf(SOLO, "bag_shipped").map((e) => [e.description, e.is_customer_visible]), [["Bag CD-5001-G shipped by gavin. Tracking: 9400TEST1", false]]);
+  assert.deepEqual(eventsOf(SOLO, "bag_shipped").map((e) => e.created_by), ["gavin"]);
   assert.ok(shipmentsOf(B_SOLO)[0].email_sent_at);
 
   // A second tap: nothing new
@@ -1187,7 +1188,7 @@ test("another label for a bag: the earlier one is set aside with the reason, the
     "Return label for bag CD-5001-G set aside for another one (Came back to us: didn't clear customs) by sam. Earlier label: USPS Priority Mail, tracking 9400TEST1. The order is back to Completed until the bag ships again.",
     false,
   ]]);
-  assert.match(String(eventsOf(SOLO, "bag_label_bought").at(-1)!.description), /^Another return label bought for bag CD-5001-G \(USPS Priority Mail\)\. Tracking: 9400TEST2 It replaces the earlier label \(Came back to us: didn't clear customs\)\.$/);
+  assert.match(String(eventsOf(SOLO, "bag_label_bought").at(-1)!.description), /^Another return label bought for bag CD-5001-G \(USPS Priority Mail\) by sam\. Tracking: 9400TEST2 It replaces the earlier label \(Came back to us: didn't clear customs\)\.$/);
 
   // The tracking sync never delivers the order from the replaced package's number
   const markOrders = (ids: string[]) => syncDelivered.markRestorationsDelivered(admin as never, ids, { onlyFrom: ["shipped_back"] });

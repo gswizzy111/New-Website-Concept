@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { setOrderStatus } from "@/lib/order-status";
 import { takesCardOut } from "@/lib/intake/tracking/bag-home";
 import type { LocationRef } from "@/lib/intake/tracking/types";
+import { SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * The owner's rule (Dec 1 2026: "when I take a card out of the bag and move
@@ -116,7 +117,7 @@ export async function startOrder(
   let r: Awaited<ReturnType<typeof setOrderStatus>>;
   try {
     // An automatic step: its history lines are the system's (created_by); the staff line names who moved the card
-    r = await setOrderStatus({ orderId: input.orderId, status: "in_progress", onlyIfCurrent: "received", by: "system" }, admin);
+    r = await setOrderStatus({ orderId: input.orderId, status: "in_progress", onlyIfCurrent: "received", by: SYSTEM_ACTOR }, admin);
   } catch (e) {
     r = { ok: false, httpStatus: 500, error: errText(e) };
   }
@@ -136,7 +137,7 @@ export async function startOrder(
       description: `Order In Progress automatically: ${card} moved${place ? ` to ${place}` : ""} by ${who}.`,
       metadata: { auto: true, by: who, card_id: input.cardId },
       is_customer_visible: false,
-      created_by: "system",
+      created_by: SYSTEM_ACTOR,
     });
     if (error) console.error("[intake] order In Progress: who wasn't recorded:", input.orderId, error.message);
   } catch (e) {
