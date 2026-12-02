@@ -804,10 +804,10 @@ test("migration: redeem_admin_invite claims once, refuses dead invites alike, ke
   await invite("d", ", created_at, expires_at", ", now() - interval '8 days', now() - interval '1 second'");
   // 3: the creator switched off, or gone
   const helper = await idOf(db, "helper");
-  await invite("g", "", "", helper);
+  await invite("7", "", "", helper);
   await db.exec(`update admin_users set active = false where id = '${helper}'`);
-  await invite("n", "", "", null);
-  for (const c of ["c", "d", "e", "g", "n"]) assert.equal((await redeem(c, `name${c}`)).status, "invalid", c);
+  await invite("8", "", "", null);
+  for (const c of ["c", "d", "e", "7", "8"]) assert.equal((await redeem(c, `name${c}`)).status, "invalid", c);
   const count = (await db.query<{ n: number }>("select count(*)::int n from admin_users")).rows[0].n;
   assert.equal(count, 3, "gswizz, helper and sam only");
 
