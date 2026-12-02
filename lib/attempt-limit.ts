@@ -15,6 +15,8 @@ export type AttemptKind =
   | "accountant-login"
   | "support-login"
   | "creator-login"
+  // The admin invite form, per invite (the key is the link token's SHA-256)
+  | "admin-invite"
   | "partner-login"
   | "account-reset-email"
   | "account-confirm-email"

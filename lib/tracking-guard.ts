@@ -48,7 +48,8 @@ export const CHECKOUT_SESSION_ID = /^cs_[A-Za-z0-9_]{10,200}$/;
  *    page with it, and Next.js reads the cleaned address when it starts (its
  *    router takes window.location as the first URL), so nothing after this
  *    line sees it.
- * 2. Private pages (staff areas, pages whose address is a key or holds an
+ * 2. Private pages (staff areas, including admin invite links
+ *    /admin/invite/<token>, pages whose address is a key or holds an
  *    email, and any address with such a parameter or an email in it) are
  *    never reported. If the page opens on one, neither tracker is loaded for
  *    the rest of the tab.
