@@ -376,12 +376,14 @@ async function stillWaiting(admin: SupabaseClient, c: ScanCandidate): Promise<bo
   return tracking === c.trackingNumber;
 }
 
-async function logAutoShipped(admin: SupabaseClient, c: ScanCandidate, line: string, scan: TrackEvent, track: TrackInfo): Promise<void> {
+/** `by`: "USPS scan" (the carrier's name + " scan"), the line's created_by. */
+async function logAutoShipped(admin: SupabaseClient, c: ScanCandidate, line: string, scan: TrackEvent, track: TrackInfo, by: string): Promise<void> {
   const { error } = await admin.from("order_events").insert({
     order_id: c.orderId,
     event_type: "shipped_by_tracking",
     description: line,
     is_customer_visible: false,
+    created_by: by,
     metadata: {
       tracking_number: c.trackingNumber,
       scan_status: scan.status,
@@ -411,6 +413,8 @@ async function markScanned(
   if (!(await stillWaiting(admin, c))) return { kind: "gone" };
   const delivered = isDelivered(info);
   const line = autoShippedLine(carrierName, scan);
+  // Who did it, in every history line this writes: the carrier's scan ("USPS scan")
+  const by = `${carrierName} scan`;
 
   if (c.kind === "kit") {
     // The Ship Queue's Mark as Shipped (the status only; shipped_at by trigger), only from the status read
@@ -425,20 +429,20 @@ async function markScanned(
 
   if (c.kind === "bag") {
     // The Mark shipped button's own code: one conditional move, one email
-    const res = await markBagShipped(admin, { bagId: c.bagId!, by: `${carrierName} scan` }, { preview: deps.preview, now: deps.now });
+    const res = await markBagShipped(admin, { bagId: c.bagId!, by }, { preview: deps.preview, now: deps.now });
     if (!res.ok) return { kind: "error", error: res.body.error, scanned: true };
     if (res.body.alreadyShipped) return { kind: "gone" };
     const extra = res.body.emailFailed ? " The customer's shipped email didn't send." : "";
-    await logAutoShipped(admin, c, `${line}${extra}`, scan, info);
+    await logAutoShipped(admin, c, `${line}${extra}`, scan, info, by);
     return { kind: "shipped", delivered };
   }
 
   // A whole-order label: the status button's code, only from the status it was read with
-  const res = await setOrderStatus({ orderId: c.orderId, status: "shipped_back", trackingNumber: c.trackingNumber, onlyIfCurrent: c.orderStatus }, admin);
+  const res = await setOrderStatus({ orderId: c.orderId, status: "shipped_back", trackingNumber: c.trackingNumber, onlyIfCurrent: c.orderStatus, by }, admin);
   if (!res.ok) return { kind: "error", error: res.error, scanned: true };
   if (res.skipped) return { kind: "gone" };
   const extra = res.emailFailed ? " The customer's shipped email didn't send." : "";
-  await logAutoShipped(admin, c, `${line}${extra}`, scan, info);
+  await logAutoShipped(admin, c, `${line}${extra}`, scan, info, by);
   return { kind: "shipped", delivered };
 }
 

@@ -271,6 +271,7 @@ async function noteOnOrder(admin: SupabaseClient, orderId: string, description: 
     event_type: "payment_reminder",
     description,
     is_customer_visible: false,
+    created_by: "system",
   });
   if (error) console.error("[checkout-reminders] couldn't note it on the order:", error.message);
 }

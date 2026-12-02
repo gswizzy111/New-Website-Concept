@@ -1,6 +1,8 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { z } from "zod";
 import { isAdmin } from "@/lib/admin-auth";
+import { actorText, adminActor, logStaffEvent } from "@/lib/admin-actor";
+import { changeMetadata, customerChanges } from "@/app/api/admin/_lib/history";
 
 // Address lines come back as null for orders whose address was saved with an
 // empty field (street2 is stored as null), so every optional field takes null too.
@@ -37,8 +39,13 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   // change only the lines edited here; an international address stays international
   const hasAddress = street1 || city || state || zip;
   let addressUpdate: Record<string, unknown> = {};
+  // What the order has now: kept address fields, and what changed for the history line
+  const { data: current, error: readError } = await admin
+    .from("orders")
+    .select("customer_name, customer_email, customer_phone, ship_from_address")
+    .eq("id", orderId)
+    .maybeSingle();
   if (hasAddress) {
-    const { data: current, error: readError } = await admin.from("orders").select("ship_from_address").eq("id", orderId).maybeSingle();
     if (readError) {
       console.error("Failed to read order address:", readError);
       return Response.json({ error: "Couldn't load the order. Try again." }, { status: 500 });
@@ -70,6 +77,26 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     return Response.json({ error: "Failed to update customer" }, { status: 500 });
   }
   if (!updated?.length) return Response.json({ error: "Order not found" }, { status: 404 });
+
+  // Staff-only history: who changed the customer's details, and which ones
+  const changes = current
+    ? customerChanges(current as Record<string, unknown>, {
+        customer_name,
+        customer_email,
+        customer_phone,
+        ...(hasAddress ? { ship_from_address: addressUpdate.ship_from_address as Record<string, unknown> } : {}),
+      })
+    : [];
+  if (changes.length || !current) {
+    const by = await adminActor();
+    await logStaffEvent(admin, {
+      orderId,
+      eventType: "customer_info_edited",
+      description: `Customer details edited by ${actorText(by)}${changes.length ? `: ${changes.map((c) => c.text).join(", ")}` : ""}`,
+      by,
+      ...(changes.length ? { metadata: { changes: changeMetadata(changes) } } : {}),
+    });
+  }
 
   return Response.json({ ok: true });
 }

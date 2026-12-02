@@ -323,6 +323,7 @@ export async function catchUpRefunds(
       ? `Refund of $${(sum(refunds) / 100).toFixed(2)} found on Stripe and recorded (it wasn't saved here before). Stripe refund ID${refunds.length > 1 ? "s" : ""}: ${refunds.map((r) => r.id).join(", ")}`
       : `Refunded total brought up to $${(total / 100).toFixed(2)} from the refund records (it showed $${(recorded / 100).toFixed(2)}).`,
     is_customer_visible: false,
+    created_by: "system",
   });
   if (eventErr) console.error("[order payments] event insert failed:", eventErr.message, "order:", orderId);
   return total;

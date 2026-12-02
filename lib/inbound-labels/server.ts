@@ -40,8 +40,9 @@ async function labelNumber(admin: Admin, order: Pick<LabelOrder, "id" | "shippin
   return earlier + 1 + (order.shipping_label_url ? 1 : 0);
 }
 
-async function event(admin: Admin, orderId: string, eventType: string, description: string) {
-  const { error } = await admin.from("order_events").insert({ order_id: orderId, event_type: eventType, description, is_customer_visible: false });
+/** A staff-only history line; `by` is the admin who did it (order_events.created_by). */
+async function event(admin: Admin, orderId: string, eventType: string, description: string, by: string | null) {
+  const { error } = await admin.from("order_events").insert({ order_id: orderId, event_type: eventType, description, is_customer_visible: false, created_by: by });
   if (error) console.error(`[inbound-labels] ${eventType} event not saved (order ${orderId}):`, error.message);
 }
 
@@ -119,7 +120,7 @@ export async function buyExtraInboundLabel(
   const fail = async (status: number, error: string): Promise<Refusal> => {
     const { error: saveError } = await admin.from("inbound_labels").update({ status: "failed", error: error.slice(0, 500) }).eq("id", claim.id).eq("status", "claimed");
     if (saveError) console.error("[inbound-labels] failed claim not released:", claim.id, saveError.message);
-    await event(admin, order.id, "label_failed", `Another inbound label could not be bought: ${error.slice(0, 300)}. Nothing was charged.`);
+    await event(admin, order.id, "label_failed", `Another inbound label could not be bought${input.by ? ` (tried by ${input.by})` : ""}: ${error.slice(0, 300)}. Nothing was charged.`, input.by);
     return { ok: false, status, error };
   };
 
@@ -204,12 +205,12 @@ export async function buyExtraInboundLabel(
 
   await event(admin, order.id, "inbound_label_purchased", purchasedEventText({
     number, by: input.by, note, carrier: bought.carrier, service: bought.service, costCents: bought.cost_cents, trackingNumber,
-  }) + (saveError ? ` NOT SAVED (${saveError}): label ${labelUrl}` : ""));
+  }) + (saveError ? ` NOT SAVED (${saveError}): label ${labelUrl}` : ""), input.by);
 
   // ── Email ──────────────────────────────────────────────────────────────
   // The permanent link re-signs the label when Shippo's link expires; without a saved row, Shippo's own link
   const labelLink = saveError ? labelUrl : `${siteUrl()}${extraLabelPath(claim.id)}`;
-  const { emailed, emailError } = await emailLabel(admin, order, claim.id, labelLink, trackingNumber, sendEmail, now);
+  const { emailed, emailError } = await emailLabel(admin, order, claim.id, labelLink, trackingNumber, sendEmail, now, input.by);
 
   return {
     ok: true, label: { ...label, ...(emailed ? { emailed_at: new Date(now()).toISOString(), email_error: null } : { email_error: emailError }) },
@@ -218,7 +219,7 @@ export async function buyExtraInboundLabel(
   };
 }
 
-async function emailLabel(admin: Admin, order: LabelOrder, labelId: string, labelLink: string, trackingNumber: string | null, sendEmail: LabelEmail, now: () => number) {
+async function emailLabel(admin: Admin, order: LabelOrder, labelId: string, labelLink: string, trackingNumber: string | null, sendEmail: LabelEmail, now: () => number, by: string | null) {
   let emailed = false;
   let emailError: string | null = null;
   if (order.customer_email) {
@@ -236,8 +237,8 @@ async function emailLabel(admin: Admin, order: LabelOrder, labelId: string, labe
     .update(emailed ? { emailed_at: new Date(now()).toISOString(), email_error: null } : { email_error: emailError?.slice(0, 500) ?? null })
     .eq("id", labelId);
   await event(admin, order.id, emailed ? "label_emailed" : "label_email_failed", emailed
-    ? `Another shipping label emailed to ${order.customer_email}.`
-    : `Another shipping label could not be emailed: ${emailError}`);
+    ? `Another shipping label emailed to ${order.customer_email}${by ? ` by ${by}` : ""}.`
+    : `Another shipping label could not be emailed: ${emailError}`, by);
   return { emailed, emailError };
 }
 
@@ -290,6 +291,6 @@ export async function clearUnfinishedClaim(
     .eq("id", row.id).eq("status", "claimed").select("id");
   if (clearError) return { ok: false, status: 500, error: clearError.message };
   if (!cleared?.length) return { ok: false, status: 409, error: "That label changed meanwhile. Refresh the page." };
-  await event(admin, input.orderId, "label_failed", `${why}. Another label can be bought now.`);
+  await event(admin, input.orderId, "label_failed", `${why}. Another label can be bought now.`, input.by);
   return { ok: true };
 }

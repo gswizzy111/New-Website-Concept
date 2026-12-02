@@ -1,5 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
+import { actorText, adminActor } from "@/lib/admin-actor";
 import { sendAccountInviteEmail } from "@/lib/dropoff-confirmation-email";
 
 /**
@@ -23,13 +24,15 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   if (!email) return Response.json({ error: "This order has no email. Add the customer's email first." }, { status: 400 });
 
   const sendError = await sendAccountInviteEmail({ order_number: order.order_number, customer_name: order.customer_name, customer_email: email });
+  const by = await adminActor();
   await admin.from("order_events").insert({
     order_id: order.id,
     event_type: sendError ? "email_failed" : "account_invite_sent",
     description: sendError
       ? `Sign-up email could not be sent: ${sendError.slice(0, 300)}`
-      : `Sign-up email sent to ${email}`,
+      : `Sign-up email sent to ${email} by ${actorText(by)}`,
     is_customer_visible: false,
+    created_by: by,
   });
   if (sendError) {
     console.error(`Sign-up email failed (order ${order.id}):`, sendError);

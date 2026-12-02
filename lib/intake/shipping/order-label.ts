@@ -207,6 +207,7 @@ async function setAsideOrderLabel(
   const { error: eventErr } = await admin.from("order_events").insert({
     order_id: order.id,
     event_type: "return_label_replaced",
+    created_by: opts.by,
     description: `Return label set aside for another one (${replaceReasonText(replace.reason, replace.note)}) by ${opts.by ?? "staff"}.${was ? ` Earlier label: ${was}.` : ""}${reopened.ok && reopened.to !== reopened.from ? " The order is back to Completed until it ships again." : ""}`,
     is_customer_visible: false,
     metadata: {
@@ -280,6 +281,7 @@ async function saveOnOrder(
       ? `Return label purchased — marked Shipped Back. Tracking: ${trackingNumber}`
       : "Return label purchased — marked Shipped Back.",
     is_customer_visible: true,
+    created_by: opts.by,
   });
 
   if (order.customer_email && trackingNumber) {
@@ -287,7 +289,7 @@ async function saveOnOrder(
   }
 
   // Shipping it back means the work is done: the customer gets the restoration notes (once)
-  const notesEmailed = DONE_STATUSES.includes(order.status as string) ? null : await emailCompletionNotesOnce(admin, id);
+  const notesEmailed = DONE_STATUSES.includes(order.status as string) ? null : await emailCompletionNotesOnce(admin, id, { by: opts.by });
 
   await endClaim(admin, claim, label, opts);
   return { status: 200, body: { labelUrl, trackingNumber, ...(notesEmailed ? { notesEmailed } : {}) } };

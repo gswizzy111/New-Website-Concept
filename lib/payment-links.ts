@@ -564,6 +564,7 @@ export async function createPaymentLink(admin: Admin, input: CreatePaymentLinkIn
       + (emailError ? ` The email wasn't sent (${emailError.slice(0, 200)}): copy the link from this page and send it yourself.` : "")
       + ` Stripe session ${session.id}.`,
     is_customer_visible: false,
+    created_by: by,
     metadata: { payment_link_id: linkId, amount_cents: amountCents },
   });
   if (noteError) console.error("[payment link] note not saved:", noteError.message, orderId);

@@ -13,6 +13,7 @@ import { isDngCard } from "@/lib/intake/no-work";
 import { completeOrderIfAllDone, type OrderAutoComplete } from "@/lib/intake/order-autocomplete";
 import { returnCardsToBags, unbinReopenedBags } from "@/lib/intake/tracking/bag-places";
 import { leaveOtherStations, readCardSpots, type CardSpot } from "@/lib/intake/tracking/step-slot";
+import { doneLines, logCardLines } from "@/lib/intake/card-history";
 import type { LocationRef, StepRelease, TrackBagPlace } from "@/lib/intake/tracking/types";
 
 /**
@@ -133,6 +134,7 @@ export async function setCardStage(
     metadata: { card_id: cardId, stage, round, by: input.by },
     // Going back (or to a step it already reached) isn't news for the customer
     is_customer_visible: email,
+    created_by: input.by,
   });
   if (error) return { ok: false, status: 500, error: error.message };
   if (!email) {
@@ -221,7 +223,7 @@ export async function advanceCards(
     read = await Promise.all([
       admin.from("orders").select("customer_email, customer_name, order_number").eq("id", input.orderId).maybeSingle(),
       // Paged, both: the API returns at most 1,000 rows per request
-      fetchAll((from, to) => admin.from("cards").select("id, card_name, completed, current_round, status, tier, awaiting_arrival, bag_id")
+      fetchAll((from, to) => admin.from("cards").select("id, card_name, card_code, completed, current_round, status, tier, awaiting_arrival, bag_id")
         .eq("order_id", input.orderId).order("created_at").order("id").range(from, to)),
       loadStageEvents(admin, input.orderId),
       // Where the cards are before their step changes (a slot of another step: they come out, below)
@@ -263,6 +265,7 @@ export async function advanceCards(
       metadata: { card_id: m.cardId, stage: m.stage, round: m.round, by: input.by, bulk },
       // Going back (or to a step it already reached) isn't news for the customer
       is_customer_visible: m.email,
+      created_by: input.by,
     })));
     if (error) return { ok: false, status: 500, error: `Couldn't save the step. Nothing was changed. (${error.message})` };
   }
@@ -276,6 +279,11 @@ export async function advanceCards(
       .select("id");
     if (error) return { ok: false, status: 500, error: `Couldn't mark the cards done. (${error.message})` };
     completed = (data ?? []).map((r) => r.id as string);
+    // Who marked them done (staff only; the cards are done whatever happens to the line)
+    const done = new Set(completed);
+    await logCardLines(admin, doneLines(rows.filter((c) => done.has(c.id as string)).map((c) => ({
+      id: c.id as string, order_id: input.orderId, card_code: c.card_code as string | null, card_name: c.card_name as string | null,
+    })), input.by));
   }
 
   // One email for the whole move: only the cards at a new step for the customer

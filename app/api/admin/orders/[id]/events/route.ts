@@ -1,5 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
+import { adminActor } from "@/lib/admin-actor";
 import { escapeHtml, sendOrderUpdateEmail } from "@/lib/customer-email";
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -22,6 +23,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     event_type: "checkpoint",
     description: description.trim(),
     is_customer_visible,
+    // The checkpoint's text is the admin's own; who added it shows on the admin page only
+    created_by: await adminActor(),
   });
 
   if (error) return Response.json({ error: error.message }, { status: 500 });

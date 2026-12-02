@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { withBy } from "@/lib/event-by";
 import { fetchAll } from "@/lib/fetch-all";
 import { loadHolidays, loadTurnarounds } from "@/lib/intake/due-dates";
 import { ensureCardCodes } from "@/lib/intake/receiving";
@@ -270,12 +271,15 @@ export function supabaseSetupStore(admin: SupabaseClient): SetupStore {
     },
 
     async logSetup(orderId, description, metadata) {
+      // Who ran it (metadata.by): named in the line and its created_by
+      const by = typeof metadata.by === "string" && metadata.by.trim() ? metadata.by : null;
       const { error } = await admin.from("order_events").insert({
         order_id: orderId,
         event_type: "intake_setup",
-        description,
+        description: withBy(description, by),
         metadata,
         is_customer_visible: false,
+        created_by: by,
       });
       // The work is done; a missing activity line shouldn't turn it into an error
       if (error) console.error("[intake setup] activity not logged:", error.message);

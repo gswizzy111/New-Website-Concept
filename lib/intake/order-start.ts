@@ -115,7 +115,8 @@ export async function startOrder(
   const base = { orderId: input.orderId, orderNumber: input.orderNumber, started: false, emailed: false };
   let r: Awaited<ReturnType<typeof setOrderStatus>>;
   try {
-    r = await setOrderStatus({ orderId: input.orderId, status: "in_progress", onlyIfCurrent: "received" }, admin);
+    // An automatic step: its history lines are the system's (created_by); the staff line names who moved the card
+    r = await setOrderStatus({ orderId: input.orderId, status: "in_progress", onlyIfCurrent: "received", by: "system" }, admin);
   } catch (e) {
     r = { ok: false, httpStatus: 500, error: errText(e) };
   }
@@ -135,6 +136,7 @@ export async function startOrder(
       description: `Order In Progress automatically: ${card} moved${place ? ` to ${place}` : ""} by ${who}.`,
       metadata: { auto: true, by: who, card_id: input.cardId },
       is_customer_visible: false,
+      created_by: "system",
     });
     if (error) console.error("[intake] order In Progress: who wasn't recorded:", input.orderId, error.message);
   } catch (e) {

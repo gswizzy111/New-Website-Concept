@@ -2,6 +2,7 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAdminSession } from "@/lib/admin-auth";
 import { escapeHtml, sendOrderUpdateEmail, type EmailOrder } from "@/lib/customer-email";
+import { actorText, adminActor, logStaffEvent } from "@/lib/admin-actor";
 
 const Body = z.discriminatedUnion("action", [
   // Mark whether this card is one of the order's paid pre-grades
@@ -55,10 +56,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const admin = createAdminClient();
   const { data: card } = await admin
     .from("cards")
-    .select("id, order_id, card_name, pregrade_selected, pregrade_submitted_at")
+    .select("id, order_id, card_name, pregrade_selected, pregrade_submitted_at, pregrade_result, pregrade_notes")
     .eq("id", id)
     .single();
   if (!card) return Response.json({ error: "Card not found" }, { status: 404 });
+  const by = await adminActor();
 
   if (body.action === "flag") {
     if (!body.selected && card.pregrade_submitted_at) {
@@ -66,6 +68,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }
     const { error } = await admin.from("cards").update({ pregrade_selected: body.selected }).eq("id", id);
     if (error) return Response.json({ error: error.message }, { status: 500 });
+    if (!!card.pregrade_selected !== body.selected) {
+      await logStaffEvent(admin, {
+        orderId: card.order_id,
+        eventType: "pregrade_flagged",
+        description: `${card.card_name} ${body.selected ? "marked" : "unmarked"} as a pre-grade by ${actorText(by)}`,
+        by,
+        metadata: { card_id: id, selected: body.selected },
+      });
+    }
     return Response.json({ ok: true });
   }
 
@@ -80,6 +91,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       .update({ pregrade_result: body.result, pregrade_notes: body.notes || null })
       .eq("id", id);
     if (error) return Response.json({ error: error.message }, { status: 500 });
+    const changed = [
+      (card.pregrade_result ?? "") !== body.result ? `grade ${card.pregrade_result ?? "none"} → ${body.result}` : "",
+      (card.pregrade_notes ?? "") !== (body.notes || "") ? "notes" : "",
+    ].filter(Boolean);
+    if (changed.length) {
+      await logStaffEvent(admin, {
+        orderId: card.order_id,
+        eventType: "pregrade_edited",
+        description: `Pre-grade for ${card.card_name} edited by ${actorText(by)}: ${changed.join(", ")}`,
+        by,
+        metadata: { card_id: id, result: { from: card.pregrade_result ?? null, to: body.result } },
+      });
+    }
     return Response.json({ ok: true });
   }
 
@@ -102,6 +126,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     description: `Pre-grade submitted for ${card.card_name}`,
     metadata: { card_id: id },
     is_customer_visible: true,
+    created_by: by ?? session.username,
   });
 
   return Response.json({ ok: true, emailed: await emailResults(admin, card.order_id) });

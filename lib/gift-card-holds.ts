@@ -178,6 +178,7 @@ async function releaseOwnOpenHolds(admin: Admin, giftCardId: string, email: stri
           event_type: "checkout_replaced",
           description: "Checkout closed unpaid: the customer started a new checkout with the same gift card.",
           is_customer_visible: false,
+          created_by: "customer",
         });
       }
     }
