@@ -72,6 +72,19 @@ export async function sendAdminEmail(
 }
 
 /**
+ * "Recovery email saved": tells an address it is now the recovery email of an
+ * admin login (the profile page, and an admin invite that sets one).
+ */
+export function sendRecoveryEmailSaved(email: string, username: string): Promise<boolean> {
+  return sendAdminEmail(
+    email,
+    `${businessName}: recovery email for your admin login`,
+    "Recovery email saved",
+    `This is now the recovery email for the admin login <strong>${escapeHtml(username)}</strong>. If you forget your password, "Forgot password?" on the admin sign-in page sends a reset link here.`,
+  );
+}
+
+/**
  * "Forgot password": emails a reset link to whoever `login` names (an admin
  * username, an admin's recovery email, or an accountant's or support
  * member's email). Sends

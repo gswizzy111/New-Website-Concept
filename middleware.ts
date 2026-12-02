@@ -25,9 +25,10 @@ export async function middleware(request: NextRequest) {
   // only on admin paths and remembered for 5 minutes per edge instance. Each page and
   // route checks the role again itself, uncached.
   const onAdminPath = pathname === "/admin" || pathname.startsWith("/admin/") || pathname.startsWith("/api/admin/");
-  // Signing in and recovering a forgotten password work without a session
-  const isAuthRoute = ["/api/admin/login", "/api/admin/logout", "/api/admin/forgot-password", "/api/admin/reset-password"].includes(pathname);
-  const isAuthPage = ["/admin/login", "/admin/forgot-password", "/admin/reset-password"].some((p) => pathname === p || pathname.startsWith(p + "/"));
+  // Signing in, recovering a forgotten password and setting up a login from an
+  // admin invite link (/admin/invite/<token>, lib/admin-invites.ts) work without a session
+  const isAuthRoute = ["/api/admin/login", "/api/admin/logout", "/api/admin/forgot-password", "/api/admin/reset-password", "/api/admin/invite/accept"].includes(pathname);
+  const isAuthPage = ["/admin/login", "/admin/forgot-password", "/admin/reset-password", "/admin/invite"].some((p) => pathname === p || pathname.startsWith(p + "/"));
   // An admin in "View as Support" is treated as support everywhere
   const adminSession = onAdminPath && !PREVIEW_MODE
     ? withViewAs(await lookupAdminSessionForMiddleware(request.cookies.get(ADMIN_SESSION_COOKIE)?.value), request.cookies.get(VIEW_AS_COOKIE)?.value)

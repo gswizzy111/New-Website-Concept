@@ -43,6 +43,7 @@ const NAV_ITEMS = [
   { href: "/admin/testimonials",     label: "Reviews",         icon: "⭐" },
   { href: "/admin/accountant",      label: "Accountant Access", icon: "🔐" },
   { href: "/admin/support-team",    label: "Support Access", icon: "🪪" },
+  { href: "/admin/admins",          label: "Admin Logins",   icon: "🔑" },
   { href: "/admin/checkout-errors", label: "Checkout Errors", icon: "🚨" },
   { href: "/admin/checkout-funnel", label: "Checkout Funnel", icon: "📉" },
 ];

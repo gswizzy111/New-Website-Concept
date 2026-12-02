@@ -41,7 +41,7 @@ const aliases = {
     b.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "intake-empty" }));
     // next/headers, next/server and next/navigation are CommonJS files with no exports map, so
     // Node's ESM loader needs their ".js" (route tests: return-shipping-routes.test.ts;
-    // admin routes through lib/admin-auth.ts: admin-attribution-routes.test.ts)
+    // admin routes through lib/admin-auth.ts: admin-attribution-routes.test.ts, admin-invites.test.ts)
     b.onResolve({ filter: /^next\/(headers|server|navigation)$/ }, (args) => ({ path: `${args.path}.js`, external: true }));
     // The Shippo SDK is imported by directory (lib/kit-shipping.ts, through the
     // Stripe webhook), which Next.js's bundler resolves and Node's ESM loader
