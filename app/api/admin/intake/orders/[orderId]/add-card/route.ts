@@ -124,6 +124,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orderId
     description: `Card added at receiving: ${d.card_name} by ${who.by}`,
     metadata: { card_id: card.id, tier: d.tier, by: who.by, ...(d.requestId ? { request_id: d.requestId } : {}) },
     is_customer_visible: false,
+    created_by: who.by,
   });
   if (logError) console.error("[intake add card] not logged:", logError.message);
 
@@ -154,6 +155,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ orderId
       description: `Card received on an order that isn't paid (payment status: ${order.payment_status ?? "none"}), confirmed by ${who.by}`,
       metadata: { by: who.by, payment_status: order.payment_status ?? null, card_ids: [card.id] },
       is_customer_visible: false,
+      created_by: who.by,
     });
     if (unpaidLogError) console.error("[intake add card] unpaid receipt not logged:", unpaidLogError.message);
   }

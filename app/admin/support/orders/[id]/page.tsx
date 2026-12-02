@@ -66,7 +66,7 @@ type Card = {
   photo_urls: string[] | null; notes: string | null; current_round: number | null; status: string | null;
   pregrade_selected: boolean | null; pregrade_result: string | null; pregrade_notes: string | null; pregrade_submitted_at: string | null;
 };
-type Event = { id: string; event_type: string; description: string | null; is_customer_visible: boolean | null; metadata: unknown; created_at: string };
+type Event = { id: string; event_type: string; description: string | null; is_customer_visible: boolean | null; metadata: unknown; created_at: string; created_by?: string | null };
 
 function TrackingBox({ track, tone }: { track: TrackingSnapshot | null; tone: "blue" | "cyan" }) {
   if (!track) return <p className="text-xs text-muted-foreground">Live tracking status unavailable.</p>;
@@ -91,7 +91,7 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
   const [{ data: orderRow }, { data: cardRows }, { data: eventRows }, { data: requestRows }, { data: payment }] = await Promise.all([
     admin.from("orders").select(ORDER_COLUMNS).eq("id", id).maybeSingle(),
     admin.from("cards").select(CARD_COLUMNS).eq("order_id", id).order("created_at"),
-    admin.from("order_events").select("id, event_type, description, is_customer_visible, metadata, created_at").eq("order_id", id).order("created_at", { ascending: false }),
+    admin.from("order_events").select("id, event_type, description, is_customer_visible, metadata, created_at, created_by").eq("order_id", id).order("created_at", { ascending: false }),
     admin.from("refund_requests").select("*").eq("order_id", id).order("created_at", { ascending: false }),
     // Only whether there's anything left to refund, never the amounts
     admin.from("orders").select("payment_status").eq("id", id).maybeSingle(),
@@ -286,6 +286,7 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
                     <p className="text-foreground break-words [overflow-wrap:anywhere] whitespace-pre-wrap">{e.text}</p>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {etDate(e.created_at, true)}
+                      {typeof e.created_by === "string" && e.created_by.trim() ? ` · by ${e.created_by.trim()}` : null}
                       {e.is_customer_visible ? <span className="text-green-600 font-medium"> · customer can see this</span> : null}
                     </p>
                   </div>

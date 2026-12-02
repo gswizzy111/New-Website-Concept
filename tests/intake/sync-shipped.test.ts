@@ -291,7 +291,8 @@ test("TRANSIT is marked shipped through Mark shipped's code: one email, the orde
   assert.match(sent[0].html, /9400A/);
   const o = orderRow(A);
   assert.deepEqual([o.status, o.tracking_number], ["shipped_back", "9400A"]);
-  assert.deepEqual(eventsOf(A, "bag_shipped").map((e) => [e.description, e.is_customer_visible]), [["Bag CD-6001-G shipped. Tracking: 9400A", false]]);
+  assert.deepEqual(eventsOf(A, "bag_shipped").map((e) => [e.description, e.is_customer_visible]), [["Bag CD-6001-G shipped by USPS scan. Tracking: 9400A", false]]);
+  assert.deepEqual(eventsOf(A, "bag_shipped").map((e) => e.created_by), ["USPS scan"]);
   assert.deepEqual(eventsOf(A, "status_updated").map((e) => e.description), ["Status updated to: Shipped Back — Tracking: 9400A"]);
   // The staff-only line, with Shippo's event and time
   assert.deepEqual(eventsOf(A, "shipped_by_tracking").map((e) => [e.description, e.is_customer_visible]), [[AUTO_LINE, false]]);
@@ -312,6 +313,9 @@ test("DELIVERED is marked shipped, then the delivered sync's own code delivers t
   assert.equal(mailTo("CD-6002").length, 1, "the shipped email once");
   assert.deepEqual(eventsOf(B, "status_updated").map((e) => e.description), ["Status updated to: Shipped Back — Tracking: 9400B", syncDelivered.DELIVERED_EVENT]);
   assert.deepEqual(eventsOf(B, "shipped_by_tracking").map((e) => e.description), [AUTO_LINE]);
+  // Who did it: the carrier's scan, every line (the status changes, the bag, the delivered sync)
+  assert.deepEqual([...eventsOf(B, "status_updated"), ...eventsOf(B, "shipped_by_tracking"), ...eventsOf(B, "bag_shipped")].map((e) => e.created_by),
+    ["USPS scan", "USPS scan", "USPS scan", "USPS scan"]);
   // Nothing else moved
   assert.equal(shipmentRow(SA).status, "purchased");
 });

@@ -195,7 +195,7 @@ test("minus shipping & handling, order kept going: one Stripe refund with no shi
   assert.deepEqual(ledger().map((l) => [l.amount_cents, l.shipping_cents, l.kind, l.created_by]), [[22325, 0, "restoration", "gavin"]]);
   assert.deepEqual([row().refunded_cents, row().status, row().payment_status], [22325, "in_progress", "paid"]);
   // Staff history: what was kept; the customer's: the amount and the reason
-  assert.match(String(events("refund_issued")[0].description), /^Refund of \$223\.25 issued \(minus shipping & handling: \$45\.50 kept\) — Didn't make good improvements · card came back the same\. Stripe refund ID: re_1$/);
+  assert.match(String(events("refund_issued")[0].description), /^Refund of \$223\.25 issued by gavin \(minus shipping & handling: \$45\.50 kept\) — Didn't make good improvements · card came back the same\. Stripe refund ID: re_1$/);
   assert.equal(events("refund_issued")[0].is_customer_visible, false);
   assert.deepEqual(events("refund_explained").map((e) => [e.description, e.is_customer_visible]), [[`Refunded $223.25 for your order: ${NO_IMPROVEMENT}`, true]]);
   assert.equal(events("status_updated").length, 0, "kept going: no status change");

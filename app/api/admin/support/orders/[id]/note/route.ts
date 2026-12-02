@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdminOrSupport, staffName } from "@/lib/admin-auth";
+import { adminActor } from "@/lib/admin-actor";
 
 const Body = z.object({ body: z.string().trim().min(1).max(2000) });
 
@@ -23,6 +24,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     event_type: "support_note",
     description: `Note from ${author}: ${parsed.data.body}`,
     is_customer_visible: false,
+    created_by: await adminActor(),
     metadata: { author },
   });
   if (error) return Response.json({ error: "Could not save the note. Please try again." }, { status: 500 });

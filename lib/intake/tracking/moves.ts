@@ -18,6 +18,7 @@ import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { holdsOneCard, isSlot, locationRef } from "@/lib/intake/tracking/places";
 import { loadCardSummaries } from "@/lib/intake/tracking/resolve";
 import { sendStageUpdateEmail } from "@/lib/intake/tracking/stage-email";
+import { doneLines, logCardLines } from "@/lib/intake/card-history";
 import { isDngRow, isReceived, isRefunded, type TrackCardRow } from "@/lib/intake/tracking/summaries";
 import type {
   CapacityConflict, HolderFull, LocationRef, LocationRow, MoveAction, TrackActionResponse, TrackCardResult, TrackCardSummary,
@@ -635,6 +636,7 @@ async function writePlan(
       metadata: { card_id: m.cardId, stage: m.stageEvent.stage, round: m.stageEvent.round, by, bulk: (stagedPerOrder.get(m.orderId)?.length ?? 0) > 1 },
       // Going back (or to a step it already reached) isn't news for the customer
       is_customer_visible: m.email,
+      created_by: by,
     })));
     if (error) return { ok: false, status: 500, error: `Couldn't save the step. (${error.message})` };
   }
@@ -646,6 +648,11 @@ async function writePlan(
       .in("id", part).not("completed", "is", true).select("id");
     if (error) return { ok: false, status: 500, error: `Couldn't mark the cards done. (${error.message})` };
     completed.push(...(data ?? []).map((r) => r.id as string));
+  }
+  // Who marked them done, in each order's history (staff only; card_moves has the move itself)
+  if (completed.length) {
+    const done = new Set(completed);
+    await logCardLines(admin, doneLines(ctx.cards.filter((c) => done.has(c.id)), by));
   }
 
   // 5. One email per order, for the cards at a step new to the customer

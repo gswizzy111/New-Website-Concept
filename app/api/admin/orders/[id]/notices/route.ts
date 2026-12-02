@@ -41,6 +41,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     event_type: "notice_sent",
     description: `${kind.replace(/_/g, " ")} notice ${channel === "email" ? "emailed" : "logged"} by ${session.username}${note ? `: ${note.slice(0, 200)}` : ""}`,
     is_customer_visible: false,
+    created_by: session.username,
   });
   return Response.json({ ok: true });
 }

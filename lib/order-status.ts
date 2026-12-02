@@ -36,9 +36,13 @@ export type SetOrderStatusResult =
  * `customerEmail: false` (a bag's "Mark shipped", lib/intake/shipping): the
  * caller has just sent the customer the shipped email with the tracking, so
  * the status email is not sent too; everything else is unchanged.
+ * `by`: who changed it, saved as the history line's `created_by` (the
+ * admin's username; "system" for jobs and automatic steps, "USPS scan" for
+ * the tracking sync). The line's text never names them: the dashboard and
+ * backlog read 'Status updated to: <label>' exactly.
  */
 export async function setOrderStatus(
-  input: { orderId: string; status: unknown; trackingNumber?: string; onlyIfCurrent?: string; customerEmail?: false },
+  input: { orderId: string; status: unknown; trackingNumber?: string; onlyIfCurrent?: string; customerEmail?: false; by: string | null },
   client?: SupabaseClient,
 ): Promise<SetOrderStatusResult> {
   const id = input.orderId;
@@ -84,6 +88,7 @@ export async function setOrderStatus(
     event_type: "status_updated",
     description: eventDescription,
     is_customer_visible: true,
+    created_by: input.by,
   });
   if (eventErr) console.error("Failed to log status change:", eventErr.message);
 
@@ -167,7 +172,7 @@ export async function setOrderStatus(
   // The work is done: the customer gets the restoration notes (once)
   let notesEmailed: NotesEmailResult | null = null;
   if (DONE_STATUSES.includes(status) && !DONE_STATUSES.includes(previousStatus)) {
-    notesEmailed = await emailCompletionNotesOnce(admin, id);
+    notesEmailed = await emailCompletionNotesOnce(admin, id, { by: input.by });
   }
 
   return { ok: true, ...(emailFailed ? { emailFailed: true as const } : {}), ...(notesEmailed ? { notesEmailed } : {}) };

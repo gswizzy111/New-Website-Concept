@@ -58,6 +58,7 @@ import { InboundLabelsPanel, type PanelEntry } from "./inbound-labels-panel";
 import { loadInboundLabels } from "@/lib/inbound-labels/data";
 import { extraLabelTracking } from "@/lib/inbound-labels/tracking";
 import { siteUrl } from "@/lib/site-url";
+import { ACTOR_SYSTEM } from "@/lib/admin-actor";
 import {
   NOT_SET_UP_TEXT, anotherPackageLines, dollars, extraLabelPath, inboundInsuranceCents, inboundLabelEntries, labelRefusal, paidInboundService,
 } from "@/lib/inbound-labels/rules";
@@ -180,6 +181,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
         event_type: "status_updated",
         description: `Marked Shipped Back — return label detected. Tracking: ${order.tracking_number}`,
         is_customer_visible: true,
+        created_by: ACTOR_SYSTEM,
       }),
     ]);
     order = { ...order, status: "shipped_back" };
@@ -215,6 +217,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
           event_type: "status_updated",
           description: "Marked Delivered — USPS confirmed delivery of return package.",
           is_customer_visible: true,
+          created_by: ACTOR_SYSTEM,
         }),
       ]);
       order = { ...order, status: "delivered" };
@@ -1038,7 +1041,11 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   <div key={e.id} className="text-sm border-l-2 border-border pl-3">
                     <p className="text-foreground break-words [overflow-wrap:anywhere]">{e.description}</p>
                     <div className="flex items-center gap-2 mt-0.5">
-                      <p className="text-xs text-muted-foreground">{new Date(e.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {new Date(e.created_at).toLocaleString("en-US", { timeZone: "America/New_York" })}
+                        {/* Who did it (order_events.created_by): staff pages only, never the customer's */}
+                        {typeof e.created_by === "string" && e.created_by.trim() ? ` · by ${e.created_by.trim()}` : null}
+                      </p>
                       {e.is_customer_visible && (
                         <span className="text-xs text-green-600 font-medium">visible to customer</span>
                       )}

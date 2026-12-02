@@ -66,7 +66,7 @@ async function cancelOnly(admin: Admin, orderId: string, input: RefundActionInpu
   const { data: order, error } = await admin.from("orders").select("id, status").eq("id", orderId).single();
   if (error || !order) return fail("Order not found", 404);
   if (order.status === "cancelled") return fail("This order is already cancelled.", 409);
-  const c = await cancelOrderAfterRefund(admin, orderId, { emailCustomer: input.sendEmail });
+  const c = await cancelOrderAfterRefund(admin, orderId, { emailCustomer: input.sendEmail, by });
   if (!c.ok) return fail(c.error, c.status);
   const note = input.note?.trim();
   const { error: eventErr } = await admin.from("order_events").insert({
@@ -74,6 +74,7 @@ async function cancelOnly(admin: Admin, orderId: string, input: RefundActionInpu
     event_type: "order_cancelled",
     description: `Cancelled without a refund by ${by}${note ? `: ${note}` : ""}.`,
     is_customer_visible: false,
+    created_by: by,
   });
   if (eventErr) console.error("[refund action] cancel note not saved:", eventErr.message, "order:", orderId);
   return { ok: true, amountCents: 0, refundIds: [], cancelled: true, emailed: input.sendEmail && !c.emailFailed, emailFailed: c.emailFailed, failed: [] };
@@ -192,7 +193,7 @@ export async function runRefundAction(
     }
     if (amount === 0) return fail(failed.join(" · ") || "Nothing was refunded.", 400);
     if (input.outcome === "cancel" && failed.length === 0) {
-      const c = await cancelOrderAfterRefund(admin, orderId);
+      const c = await cancelOrderAfterRefund(admin, orderId, { by });
       if (c.ok) cancelled = true;
       else failed.push(`The order wasn't cancelled: ${c.error}`);
     }
@@ -225,6 +226,7 @@ export async function runRefundAction(
       event_type: EXPLAINED_EVENT,
       description: historyLine(amount, names, sentence),
       is_customer_visible: true,
+      created_by: by,
       metadata: { request_id: keys.requestId, reason_code: why.code, amount_cents: amount, card_ids: cardIds, outcome, outcome_asked: input.outcome, emailed: willEmail },
     });
     if (lineErr) console.error("[refund action] history line not saved:", lineErr.message, "order:", orderId);
@@ -250,6 +252,7 @@ export async function runRefundAction(
           event_type: "email_failed",
           description: `The refund email (${usd(amount)}) to ${order.customer_email} failed. Tell the customer another way.`,
           is_customer_visible: false,
+          created_by: by,
         });
         if (noteErr) console.error("[refund action] email failure not noted:", noteErr.message, "order:", orderId);
       }

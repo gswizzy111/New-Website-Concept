@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { stripe } from "@/lib/stripe";
 import { recordRefund, upsertStripeRefund, type RefundKind } from "@/lib/refund-ledger";
+import { SYSTEM_ACTOR } from "@/lib/event-by";
 
 /**
  * The Stripe payments behind a restoration order: the original checkout, plus
@@ -323,6 +324,7 @@ export async function catchUpRefunds(
       ? `Refund of $${(sum(refunds) / 100).toFixed(2)} found on Stripe and recorded (it wasn't saved here before). Stripe refund ID${refunds.length > 1 ? "s" : ""}: ${refunds.map((r) => r.id).join(", ")}`
       : `Refunded total brought up to $${(total / 100).toFixed(2)} from the refund records (it showed $${(recorded / 100).toFixed(2)}).`,
     is_customer_visible: false,
+    created_by: SYSTEM_ACTOR,
   });
   if (eventErr) console.error("[order payments] event insert failed:", eventErr.message, "order:", orderId);
   return total;
