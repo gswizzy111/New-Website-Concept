@@ -42,6 +42,8 @@ export function AdminCardEditor({ card }: { card: Card }) {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
+  /** The card's photo list as last saved (an upload saves at once; a second upload builds on it). */
+  const savedPhotos = useRef<string[] | null>(null);
 
   const [name, setName] = useState(card.card_name);
   const [set, setSet] = useState(card.card_set ?? "");
@@ -103,7 +105,7 @@ export function AdminCardEditor({ card }: { card: Card }) {
     setYear(origYear);
     setValueStr(origValue);
     setNotes(origNotes);
-    setPhotos(card.photo_urls ?? []);
+    setPhotos(savedPhotos.current ?? card.photo_urls ?? []);
     setNumber(origNumber);
     setCatalog(origCatalog);
     setError("");
@@ -117,8 +119,34 @@ export function AdminCardEditor({ card }: { card: Card }) {
     setError("");
     try {
       const { urls: uploaded, error: uploadError } = await uploadPhotos(files);
-      setPhotos((prev) => [...prev, ...uploaded]);
       if (uploadError) setError(uploadError);
+      if (uploaded.length) {
+        // Added photos are kept straight away (the owner, Dec 2 2026: "When I add a photo,
+        // dont make me save it, just include it"): only the photo list is saved here, other
+        // edits still wait for Save Changes
+        const next = [...photos, ...uploaded];
+        // What the card keeps now: its saved photos plus the new ones (a photo removed but not
+        // yet saved stays until Save Changes)
+        const savedNow = savedPhotos.current ?? card.photo_urls ?? [];
+        const keep = [...savedNow, ...uploaded.filter((u) => !savedNow.includes(u))];
+        setPhotos(next);
+        try {
+          const res = await fetch(`/api/admin/cards/${card.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ photo_urls: keep }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            setError(`Photo uploaded but not saved to the card (${data.error ?? res.status}). Press Save Changes to keep it.`);
+          } else {
+            savedPhotos.current = keep;
+            router.refresh();
+          }
+        } catch {
+          setError("Photo uploaded but not saved to the card (network error). Press Save Changes to keep it.");
+        }
+      }
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -150,6 +178,7 @@ export function AdminCardEditor({ card }: { card: Card }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { setError(data.error ?? "Failed to save."); setSaving(false); return; }
+      savedPhotos.current = photos;
       setSaving(false);
       setOpen(false);
       router.refresh();
