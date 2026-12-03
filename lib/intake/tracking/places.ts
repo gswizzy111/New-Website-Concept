@@ -29,7 +29,7 @@ export const OPEN_BAGS_CODE = "LOC-OPEN-BAGS";
  * waiting to be worked on"); Nov 30: BOOK DRYING too; Dec 1: the SLAB CRACK
  * station, a work-station slot that keeps its step but holds any number).
  */
-export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BOOK-DRYING", "LOC-SLAB-CRACK-01"]);
+export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BOOK-DRYING", "LOC-SLAB-CRACK-01", "LOC-BOOKS-FOR-HEAT-PRESS"]);
 
 /** What a one-card holder holds (holdsOneCard). */
 export const ONE_CARD = 1;
