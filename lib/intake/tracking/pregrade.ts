@@ -158,3 +158,52 @@ export function cardsPregradeView(
 export function orderPagePath(orderId: string): string {
   return `/admin/orders/${encodeURIComponent(orderId)}`;
 }
+
+// ─── Entering a pre-grade on the Scan page ──────────────────────────────
+// (owner, Dec 4 2026: "can you make it so that in the scan page when I pull up
+// a card that needs a pregrade I can enter the pregrade in the same scan
+// page"). components/intake/scan/pregrade-entry.tsx posts to the order page's
+// route (/api/admin/cards/[id]/pregrade, action "submit": saved, logged for the
+// customer and emailed, exactly as the order page's "Submit Pre-Grade").
+
+type EntryCard = { pregrade?: TrackCardPregrade | null; orderPregrade?: TrackOrderPregrade | null; refunded?: boolean; dng?: boolean };
+
+/**
+ * Whether the picked card offers "Enter pregrade": its pre-grade is still to
+ * do, or (an older order: only the count paid for) it has none marked and its
+ * order still has pre-grades no card is marked with. Never on a refunded or
+ * DO NOT WORK / DNG card, and never once it is done (corrections stay on the
+ * order page, with the notes).
+ */
+export function canEnterPregrade(card: EntryCard): boolean {
+  if (card.refunded || card.dng) return false;
+  if (card.pregrade) return card.pregrade.status === "needed";
+  return unmarkedPregrades(card.orderPregrade) > 0;
+}
+
+export const PREGRADE_RESULT_MAX = 100;
+
+/**
+ * Why a typed estimated grade can't be sent, or null. A scanned code that
+ * landed in the box (the scanner types into whatever box has focus) is
+ * refused, so it never goes to a customer as their grade.
+ */
+export function pregradeResultProblem(text: string): string | null {
+  const t = String(text ?? "").trim();
+  if (!t) return "Enter the estimated grade.";
+  if (t.length > PREGRADE_RESULT_MAX) return `Keep the grade under ${PREGRADE_RESULT_MAX} characters.`;
+  if (/CD[-\s]?\d{3,}/i.test(t) || /LOC-/i.test(t)) return "That looks like a scanned code, not a grade.";
+  return null;
+}
+
+/** The card as it is once its pre-grade was submitted (shown until it is read again). */
+export function withPregradeDone<T extends EntryCard>(card: T, result: string): T {
+  const wasMarked = !!card.pregrade;
+  const o = card.orderPregrade;
+  const marked = o ? o.marked + (wasMarked ? 0 : 1) : 0;
+  return {
+    ...card,
+    pregrade: { status: "done", result: result.trim() || null },
+    orderPregrade: o ? { owed: Math.max(o.owed, marked), marked, done: o.done + 1 } : o,
+  };
+}

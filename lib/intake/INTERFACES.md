@@ -899,6 +899,19 @@ scan on the spot along with the photo"):
   `HolderFull` answer and a 409 `overCapacity` from before the rule alike;
   `afterSave` in `scan-flow.ts`).
 
+  **Enter pregrade on the Scan page** (owner, Dec 4 2026: "when I pull up a
+  card that needs a pregrade I can enter the pregrade in the same scan
+  page"): the picked card shows "Enter pregrade" when
+  `canEnterPregrade` (its pre-grade is still to do, or an older order's
+  unmarked ones; never refunded or DNG, never once done). The form
+  (`components/intake/scan/pregrade-entry.tsx`: estimated grade, optional
+  notes) posts `action: "submit"` to `/api/admin/cards/[id]/pregrade`, the
+  order page's route (saved, customer history line, emailed). Enter in the
+  box never sends it, and `pregradeResultProblem` refuses a scanned code
+  typed into the box. The card reads "Pregrade done · <grade>" at once
+  (`withPregradeDone`), then is read again. Corrections and resends stay on
+  the order page. Tests: `tests/intake/scan-pregrade-entry.test.ts`.
+
 ## Scanners (one per login)
 
 Owner, Dec 1 2026: "I want to basicly assign each scanner to a user ... and

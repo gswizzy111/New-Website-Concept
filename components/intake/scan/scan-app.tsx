@@ -17,6 +17,7 @@ import {
   listOfOrder, pickCard, planScan, quickRepeat, refreshCard, refreshList, saveCall, scannerRead, startFlow, startSave, tapSave, tapStep, type FlowSound, type FlowState, type Found, type Panel,
   type Save, type SaveOutcome, type Step, PENDING_MS,
 } from "./scan-flow";
+import { withPregradeDone } from "@/lib/intake/tracking/pregrade";
 import { addLogItem, logStore, scanSessionId, soundStore, useScanLog, useSound } from "./session-store";
 import { Flash, SessionLog, useNow, type FlashState } from "./views";
 
@@ -212,6 +213,25 @@ export function ScanApp({ initialLoc, initialShip, scanners = [], me = null }: S
     setFlash({ key: Date.now(), tone, text });
     flashTimer.current = setTimeout(() => setFlash(null), tone === "error" ? 1800 : tone === "info" ? 1200 : 900);
   }, []);
+
+  /**
+   * A pre-grade entered on the picked card ("Enter pregrade"): the card reads
+   * "Pregrade done · <grade>" at once, the session log keeps it, and then the
+   * card is read again as saved.
+   */
+  const onPregradeSaved = useCallback(
+    async (card: TrackCardSummary, result: string, emailed: boolean) => {
+      setFlow(refreshCard(flowRef.current, withPregradeDone(card, result)));
+      addLogItem("ok", `Pregrade ${result} saved: ${card.code ?? card.name ?? "card"}${emailed ? " · emailed" : ""}`);
+      if (!emailed) addLogItem("warn", "The pregrade email didn't send. Resend it from the order page.");
+      showFlash(emailed ? "ok" : "info", emailed ? "Pregrade saved and emailed" : "Pregrade saved, email didn't send");
+      if (card.code) {
+        const again = await api.resolve(card.code);
+        if (again.ok && again.data.kind === "card") setFlow(refreshCard(flowRef.current, again.data.card));
+      }
+    },
+    [setFlow, showFlash],
+  );
 
   /**
    * The scanner's repeat gate dropped a code. The waiting spot scanned again
@@ -641,6 +661,7 @@ export function ScanApp({ initialLoc, initialShip, scanners = [], me = null }: S
           onDone={() => tap("done")}
           onTakeOut={() => tap("takeout")}
           onStep={tapToStep}
+          onPregradeSaved={(result, emailed) => void onPregradeSaved(screen.card, result, emailed)}
         />
       )}
       {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} onReceived={(n) => void onReceived(n)} />}
