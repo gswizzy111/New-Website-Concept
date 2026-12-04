@@ -14,6 +14,7 @@ import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
 import { cardsPregradeView, pregradeBannerTitle, unmarkedPregrades } from "@/lib/intake/tracking/pregrade";
 import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/types";
 import { CardPhotos, cardPhotoLabel } from "./card-photos";
+import { PregradeEntry } from "./pregrade-entry";
 import { placeSubtitle } from "./format";
 import {
   ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CHANGE_STEP_LABEL, CLOSE_MATCHES_TITLE, CLOSE_STEPS_LABEL, DONE_LABEL, DONE_QUESTION,
@@ -276,7 +277,7 @@ export function NoteBox({ note }: { note: CardNote }) {
  * work on): the bag and "See all N cards".
  */
 export function PickedCard({
-  card, from, direct, now, asking, disabled, onBack, onAskDone, onCancelDone, onDone, onTakeOut, onStep,
+  card, from, direct, now, asking, disabled, onBack, onAskDone, onCancelDone, onDone, onTakeOut, onStep, onPregradeSaved,
 }: {
   card: TrackCardSummary;
   from: CardList | null;
@@ -292,6 +293,8 @@ export function PickedCard({
   onTakeOut: () => void;
   /** A step tapped (a stored stage name). */
   onStep: (target: string) => void;
+  /** Its pre-grade was entered here ("Enter pregrade") and sent. */
+  onPregradeSaved: (result: string, emailed: boolean) => void;
 }) {
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [steps, setSteps] = useState(false);
@@ -358,6 +361,8 @@ export function PickedCard({
                 {pregradeBannerTitle(card.orderPregrade.owed)}
               </p>
             )}
+            {/* Its pre-grade, entered right here (owner, Dec 4 2026) */}
+            <PregradeEntry card={card} onSaved={onPregradeSaved} />
           </div>
         </div>
         <ul className="mt-3 flex flex-col gap-1 border-t border-border pt-3 text-base text-foreground">
