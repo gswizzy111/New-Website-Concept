@@ -521,7 +521,7 @@ export function ScanApp({ initialLoc, initialShip, scanners = [], me = null }: S
   // ----- taps -----
 
   /** A tap that saves: nothing starts while a scan or save runs (the panel keeps its message; only a flash says so). */
-  function tap(kind: "done" | "takeout" | "retry") {
+  function tap(kind: "done" | "takeout" | "cracked" | "retry") {
     const t = tapSave(flowRef.current, kind, pendingTasks.current > 0);
     if (!t.ok) {
       beep("error", soundStore.get());
@@ -662,6 +662,7 @@ export function ScanApp({ initialLoc, initialShip, scanners = [], me = null }: S
           onTakeOut={() => tap("takeout")}
           onStep={tapToStep}
           onPregradeSaved={(result, emailed) => void onPregradeSaved(screen.card, result, emailed)}
+          onCracked={() => tap("cracked")}
         />
       )}
       {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} onReceived={(n) => void onReceived(n)} />}

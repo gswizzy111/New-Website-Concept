@@ -182,8 +182,8 @@ test("the scan landing: a refunded card out of its bag says where, and the bag's
 
 test("the Scan page: a refunded card offers no step and no Done, Take out while it is out, and says it goes back in its bag", () => {
   const summary = cardSummary(row("c2", { status: "refunded", completed: false, completed_at: null, location_id: CLAMP.id }), ctx);
-  assert.deepEqual(cardActions(summary), { done: false, takeout: true, step: false });
-  assert.deepEqual(cardActions({ ...summary, location: null }), { done: false, takeout: false, step: false });
+  assert.deepEqual(cardActions(summary), { done: false, takeout: true, step: false, cracked: false });
+  assert.deepEqual(cardActions({ ...summary, location: null }), { done: false, takeout: false, step: false, cracked: false });
   assert.equal(placeLine(summary), "Refunded · still in CLAMP 07");
   assert.equal(rowStepLine(summary), null);
   assert.deepEqual(moveHints(summary), ["Back to the bag: tap Take out."]);

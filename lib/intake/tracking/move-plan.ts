@@ -2,7 +2,7 @@ import { dngPlaceText } from "@/lib/intake/no-work";
 import { adminStageLabel } from "@/lib/restoration-stages";
 import { doneCardPlaceText, stageIndex, stepEmailsCustomer } from "@/lib/intake/stage-plan";
 import { isBackInBag } from "@/lib/intake/tracking/bag-home";
-import { DONE_STAGE_KEY } from "@/lib/intake/tracking/places";
+import { DONE_STAGE_KEY, placeStep } from "@/lib/intake/tracking/places";
 import type { LocationKind, MoveAction, TrackCardResult } from "@/lib/intake/tracking/types";
 
 /**
@@ -17,7 +17,9 @@ import type { LocationKind, MoveAction, TrackCardResult } from "@/lib/intake/tra
  * - Into a slot (kind 'station'): the card's step becomes the slot's step,
  *   whether that is later or earlier than its step now: steps are taken in
  *   any order (the owner, Nov 25 2026), so a Clamp Work card put in a heat
- *   press is at Heat Press.
+ *   press is at Heat Press. Into the CRACKED AND WAITING TO BE WORKED ON
+ *   pile (owner, Dec 6 2026): the card is at Cracked and Waiting, the same
+ *   way (placeStep in places.ts).
  * - A done card is at no step and in no holder (owner, Nov 28 2026: "When a
  *   card is marked as done, mark it as done and remove it from any of the
  *   steps"): assign / move refuse to put it in a holder, on a desk or at any
@@ -125,7 +127,9 @@ export function planCards(input: {
   const results: TrackCardResult[] = [];
   const notes = { stageSet: 0, completed: 0, released: 0 };
   const refused: string[] = [];
-  const stageLabel = target?.kind === "station" && target.stage ? adminStageLabel(target.stage) : null;
+  // The step a card takes there: a slot's, or the Cracked pile's (placeStep); null anywhere else
+  const targetStep = placeStep(target);
+  const stageLabel = targetStep ? adminStageLabel(targetStep) : null;
 
   for (const id of [...new Set(input.cardIds)]) {
     const card = byId.get(id);
@@ -167,15 +171,15 @@ export function planCards(input: {
     let note: Note = null;
     if (action === "done") {
       if (!card.completed) { complete = true; note = "completed"; }
-    } else if (target?.kind === "station" && target.stage && !card.completed && card.current !== target.stage) {
-      stageEvent = { stage: target.stage, round: card.round };
+    } else if (targetStep && !card.completed && card.current !== targetStep) {
+      stageEvent = { stage: targetStep, round: card.round };
       note = "stage_set";
     }
     const email = !!stageEvent && stepEmailsCustomer(stageEvent.stage, card.furthest ?? stageIndex(card.current));
     if (action === "release" && locationChanges) note = "released";
     const after = complete ? DONE_STAGE_KEY : stageEvent ? stageEvent.stage : before;
-    const atStage = target?.kind === "station" && !!target.stage && after === target.stage;
-    const stageFields = atStage && stageLabel ? { stage: target!.stage!, stageLabel } : {};
+    const atStage = !!targetStep && after === targetStep;
+    const stageFields = atStage && stageLabel ? { stage: targetStep!, stageLabel } : {};
 
     if (!locationChanges && !stageEvent && !complete) {
       const message = action === "release" ? "Not in a slot."

@@ -7,12 +7,12 @@ import {
   DONE_TARGET, groupPickerCards, pickerChips, pickerNeedsConfirm, pickerNothingToMove, pickerOutcome, pickerRequest, type PickerCard,
 } from "@/lib/intake/step-picker";
 
-test("chips: all 8 steps in order with their admin names, then Done; one card's step highlighted, reached steps checked", () => {
+test("chips: all 9 steps in order with their admin names, then Done; one card's step highlighted, reached steps checked", () => {
   const chips = pickerChips([{ id: "a", current: "Humidor" }], ["Clamp Work"]);
   assert.deepEqual(chips.map((c) => [c.target, c.number, c.label]), [
-    ["Ready for Slab Crack", 1, "Ready for Slab Crack"], ["Humidor", 2, "Humidor"], ["Humidity Press", 3, "Humidity Press"],
-    ["Book", 4, "Drying"], ["Heat Press", 5, "Heat Press"], ["Clamp Work", 6, "Clamp Work"], ["Book with Weights", 7, "Book with Weights"],
-    ["Final Dry", 8, "Final Dry"], [DONE_TARGET, null, "Done"],
+    ["Ready for Slab Crack", 1, "Ready for Slab Crack"], ["Cracked and Waiting", 2, "Cracked and Waiting"], ["Humidor", 3, "Humidor"],
+    ["Humidity Press", 4, "Humidity Press"], ["Book", 5, "Drying"], ["Heat Press", 6, "Heat Press"], ["Clamp Work", 7, "Clamp Work"],
+    ["Book with Weights", 8, "Book with Weights"], ["Final Dry", 9, "Final Dry"], [DONE_TARGET, null, "Done"],
   ]);
   assert.deepEqual(chips.filter((c) => c.current).map((c) => c.target), ["Humidor"]);
   assert.deepEqual(chips.filter((c) => c.reached).map((c) => c.target), ["Clamp Work"]);
@@ -20,7 +20,7 @@ test("chips: all 8 steps in order with their admin names, then Done; one card's 
   assert.equal(pickerChips([{ id: "a", current: null }]).some((c) => c.current), false);
   assert.deepEqual(pickerChips([{ id: "a", current: null, completed: true }]).filter((c) => c.current).map((c) => c.target), [DONE_TARGET]);
   // The current step is never also "reached"
-  assert.equal(pickerChips([{ id: "a", current: "Humidor" }], ["Humidor"])[1].reached, false);
+  assert.equal(pickerChips([{ id: "a", current: "Humidor" }], ["Humidor"])[2].reached, false);
 });
 
 test("chips for a bag: counts per step; highlighted only when every card not done is there", () => {
@@ -108,5 +108,5 @@ test("a bag's picker cards from its step groups (the Bags board)", () => {
   assert.deepEqual(groupPickerCards(groups), [
     { id: "c", current: null, completed: false }, { id: "a", current: "Humidor", completed: false }, { id: "b", current: null, completed: true },
   ]);
-  assert.equal(STAGES.length, 8);
+  assert.equal(STAGES.length, 9);
 });

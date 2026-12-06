@@ -2,7 +2,7 @@
 
 import { forwardRef, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, Clock, ImageOff, Info, LayoutGrid, ListChecks, LoaderCircle, LogOut,
+  ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, CircleCheck, Clock, ImageOff, Info, LayoutGrid, Layers, ListChecks, LoaderCircle, LogOut,
   MapPin, PackageCheck, ScanLine, StickyNote, TriangleAlert, X,
 } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
@@ -17,7 +17,7 @@ import { CardPhotos, cardPhotoLabel } from "./card-photos";
 import { PregradeEntry } from "./pregrade-entry";
 import { placeSubtitle } from "./format";
 import {
-  ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CHANGE_STEP_LABEL, CLOSE_MATCHES_TITLE, CLOSE_STEPS_LABEL, DONE_LABEL, DONE_QUESTION,
+  ADD_ANYWAY_LABEL, BAGS_HERE_LABEL, CANCEL_LABEL, CARD_PAGE_LABEL, CHANGE_STEP_LABEL, CRACKED_BUTTON_LABEL, CLOSE_MATCHES_TITLE, CLOSE_STEPS_LABEL, DONE_LABEL, DONE_QUESTION,
   DONE_YES_LABEL, HAS_NOTES_LABEL, HIDE_MESSAGE_LABEL, HINTS_TITLE, NOT_CHECKED_IN_TEXT, NO_BAGS_TEXT, OPEN_DESK_LABEL, OPEN_ORDER_LABEL, PACK_AND_SHIP_LABEL,
   REFUNDED_TEXT, DNG_TEXT, DNG_PILL, dngCount, SEARCH_TRUNCATED_TEXT, SHOW_LESS_LABEL, SHOW_MORE_LABEL, TAKE_OUT_LABEL, TAP_TO_PICK, backLabel, barCardLine,
   cardDetails, cardNoteList, customerTierLine, dueLine, closeMatchesText, emptyListText, emptySpotText, emptySpotTitle, hasCardNotes, listCountText,
@@ -277,7 +277,7 @@ export function NoteBox({ note }: { note: CardNote }) {
  * work on): the bag and "See all N cards".
  */
 export function PickedCard({
-  card, from, direct, now, asking, disabled, onBack, onAskDone, onCancelDone, onDone, onTakeOut, onStep, onPregradeSaved,
+  card, from, direct, now, asking, disabled, onBack, onAskDone, onCancelDone, onDone, onTakeOut, onStep, onPregradeSaved, onCracked,
 }: {
   card: TrackCardSummary;
   from: CardList | null;
@@ -295,6 +295,8 @@ export function PickedCard({
   onStep: (target: string) => void;
   /** Its pre-grade was entered here ("Enter pregrade") and sent. */
   onPregradeSaved: (result: string, emailed: boolean) => void;
+  /** "Cracked & waiting": into the CRACKED AND WAITING TO BE WORKED ON pile, at that step, no scan. */
+  onCracked: () => void;
 }) {
   const questionRef = useRef<HTMLDivElement | null>(null);
   const [steps, setSteps] = useState(false);
@@ -418,7 +420,7 @@ export function PickedCard({
         </AdminLink>
       </article>
 
-      {(actions.done || actions.takeout) && (
+      {(actions.done || actions.takeout || actions.cracked) && (
         <div
           role="group"
           aria-label={`What to do with ${label}`}
@@ -442,7 +444,21 @@ export function PickedCard({
                 </div>
               </div>
             ) : (
-              <div className={`grid gap-2 ${actions.done && actions.takeout ? "grid-cols-2" : "grid-cols-1"}`}>
+              <>
+              {/* Owner, Dec 6 2026: put a cracked card in the CRACKED AND WAITING pile (and at that step) by hand */}
+              {actions.cracked && (
+                <button
+                  type="button"
+                  data-cracked-button
+                  onClick={onCracked}
+                  disabled={disabled}
+                  className={`inline-flex min-h-12 sm:min-h-14 items-center justify-center gap-2 rounded-2xl bg-amber-400 px-3 text-lg font-black text-amber-950 hover:bg-amber-500 disabled:opacity-50 ${focusRing}`}
+                >
+                  <Layers className="size-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  {CRACKED_BUTTON_LABEL}
+                </button>
+              )}
+              {(actions.done || actions.takeout) && <div className={`grid gap-2 ${actions.done && actions.takeout ? "grid-cols-2" : "grid-cols-1"}`}>
                 {actions.done && (
                   <button type="button" onClick={onAskDone} disabled={disabled} className={`inline-flex min-h-12 sm:min-h-14 items-center justify-center gap-2 rounded-2xl bg-green-700 px-3 text-lg font-black text-white hover:bg-green-800 disabled:opacity-50 ${focusRing}`}>
                     <PackageCheck className="size-5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
@@ -455,7 +471,8 @@ export function PickedCard({
                     {TAKE_OUT_LABEL}
                   </button>
                 )}
-              </div>
+              </div>}
+              </>
             )}
           </div>
         </div>

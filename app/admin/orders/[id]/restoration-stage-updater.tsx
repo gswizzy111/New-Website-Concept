@@ -4,7 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CardCompletionToggle } from "./card-completion-toggle";
 
-import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
+import { CRACKED_STAGE, STAGES, adminStageLabel } from "@/lib/restoration-stages";
+import { CRACKED_PLACE_CODE } from "@/lib/intake/tracking/places";
 import { DONE_NO_STEP_TEXT } from "@/lib/intake/stage-plan";
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 import { REFUND_BADGE_CLASSES, type RefundBadge } from "@/lib/order-refund-badge";
@@ -27,7 +28,7 @@ interface Card {
 }
 
 /**
- * The order page's Restoration Stages: each card's 8 steps as buttons, its
+ * The order page's Restoration Stages: each card's 9 steps as buttons, its
  * Done toggle and "Start Round N". `stageByCard` is currentStepsOf()
  * (lib/intake/stage-plan.ts): a done card is at no step, so it shows as
  * Done with no step highlighted and no step buttons (owner, Nov 28 2026:
@@ -46,15 +47,59 @@ export function RestorationStageUpdater({
   cards: Card[];
   stageByCard: Record<string, string>;
 }) {
-  const [loading, setLoading] = useState<string | null>(null); // "cardId:stage" or "cardId:round"
+  const [loading, setLoading] = useState<string | null>(null); // "cardId:stage", "cardId:round" or "all:cracked"
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const router = useRouter();
+
+  // Cards that can go in the CRACKED AND WAITING pile by hand: worked on, not done, not started or at Slab cracking
+  const crackedIdx = (STAGES as readonly string[]).indexOf(CRACKED_STAGE);
+  const canCrack = (card: Card) =>
+    !card.refunded && !card.dng && !card.completed && (STAGES as readonly string[]).indexOf(stageByCard[card.id] ?? "") < crackedIdx;
+  const crackable = cards.filter(canCrack);
+
+  /**
+   * Owner, Dec 6 2026: put cards "cracked and waiting to be worked on" by
+   * hand, no scan. The same as scanning them into the CRACKED AND WAITING TO
+   * BE WORKED ON pile (POST /api/admin/track/assign): in the pile, at that
+   * step, the customer emailed when it's new for them.
+   */
+  async function toCracked(cardIds: string[], key: string) {
+    setLoading(key);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/admin/track/assign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ locationCode: CRACKED_PLACE_CODE, cardIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? "Couldn't move the card. Try again.");
+        return;
+      }
+      const refused = Array.isArray(data.results) ? data.results.filter((r: { ok?: boolean }) => r && r.ok === false) : [];
+      if (refused.length) setError(refused.map((r: { name?: string | null; code?: string | null; message?: string }) => `${r.code ?? r.name ?? "Card"}: ${r.message ?? "Not moved."}`).join(" "));
+      if (typeof data.message === "string" && data.message) {
+        setNotice(`${data.message}${Array.isArray(data.emailedOrders) && data.emailedOrders.length ? " Customer emailed." : ""}`);
+      }
+      router.refresh();
+    } catch {
+      setError("Network error. Reload to check what was saved.");
+    } finally {
+      setLoading(null);
+    }
+  }
 
   async function setStage(cardId: string, stage: string) {
     if (stageByCard[cardId] === stage) return;
     const key = `${cardId}:${stage}`;
+    // Cracked and Waiting is the pile: the card goes in it too
+    if (stage === CRACKED_STAGE) return toCracked([cardId], key);
     setLoading(key);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch(`/api/admin/orders/${orderId}/stage`, {
         method: "POST",
@@ -95,7 +140,20 @@ export function RestorationStageUpdater({
     <div className="bg-white rounded-xl border border-purple-200 p-6">
       <h2 className="font-heading font-black text-lg text-foreground mb-1">Restoration Stages</h2>
       <p className="text-xs text-muted-foreground mb-5">Track each card through the restoration process. Click a stage to mark it current. The customer is emailed when a card reaches a step it hasn&apos;t reached yet this round; going back sends no email.</p>
+      {/* Owner, Dec 6 2026: cracked cards go in the pile by hand (every other step is scanned in) */}
+      {crackable.length > 1 && (
+        <button
+          type="button"
+          data-cracked-all
+          onClick={() => toCracked(crackable.map((c) => c.id), "all:cracked")}
+          disabled={loading !== null}
+          className="mb-4 w-full rounded-xl bg-amber-400 px-4 py-3 text-sm font-black text-amber-950 hover:bg-amber-500 disabled:opacity-60"
+        >
+          {loading === "all:cracked" ? "Moving…" : `Move all ${crackable.length} cards to Cracked & waiting`}
+        </button>
+      )}
       {error && <p role="alert" className="text-xs text-red-600 mb-3">{error}</p>}
+      {notice && <p role="status" className="text-xs font-semibold text-green-700 mb-3">{notice}</p>}
 
       <div className="flex flex-col divide-y divide-border">
         {cards.map((card) => {
@@ -135,6 +193,17 @@ export function RestorationStageUpdater({
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  {canCrack(card) && (
+                    <button
+                      type="button"
+                      data-cracked-card={card.id}
+                      onClick={() => toCracked([card.id], `${card.id}:${CRACKED_STAGE}`)}
+                      disabled={loading !== null}
+                      className="px-3 py-1.5 rounded-lg bg-amber-400 text-xs font-black text-amber-950 hover:bg-amber-500 disabled:opacity-50"
+                    >
+                      {loading === `${card.id}:${CRACKED_STAGE}` ? "…" : "Cracked & waiting"}
+                    </button>
+                  )}
                   {canStartNextRound && (
                     <button
                       onClick={() => startRound(card.id)}

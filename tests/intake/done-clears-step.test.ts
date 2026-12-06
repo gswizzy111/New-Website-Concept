@@ -64,9 +64,9 @@ test("currentStepsOf (the order page, the support page): done cards are left out
 
 test("cardStageState (Receiving, bag, card, photos pages, Scan page, Desk, Bags board) follows the same rule", () => {
   const done = cardStageState({ id: "a", completed: true, completed_at: "2026-11-27T13:00:00Z", current_round: 1 }, EVENTS);
-  assert.deepEqual([done.current, done.currentLabel, done.currentIndex, done.next, done.remainingStages], [null, "Done", 8, null, []]);
+  assert.deepEqual([done.current, done.currentLabel, done.currentIndex, done.next, done.remainingStages], [null, "Done", 9, null, []]);
   const undone = cardStageState({ id: "a", completed: false, current_round: 1 }, EVENTS);
-  assert.deepEqual([undone.current, undone.currentLabel, undone.currentIndex], ["Clamp Work", "Clamp Work", 5]);
+  assert.deepEqual([undone.current, undone.currentLabel, undone.currentIndex], ["Clamp Work", "Clamp Work", 6]);
 
   // Grouped by step (a bag's "Cards by step"): the done card counts under Done only, never under Clamp Work
   const groups = stageGroups([
@@ -333,7 +333,7 @@ test("the owner's case: a card in CLAMP 01 at Clamp Work marked done on the orde
   assert.equal(steps[C(4)], "Clamp Work", "the others keep theirs");
   // The card page, its bag, the Scan page, CLAMP 01 and the Places list
   const now = await views(C(1), "LOC-CLAMP-01");
-  assert.deepEqual([now.card.current, now.card.currentLabel, now.card.currentIndex], [null, "Done", 8]);
+  assert.deepEqual([now.card.current, now.card.currentLabel, now.card.currentIndex], [null, "Done", 9]);
   assert.deepEqual(now.groups, ["done"], "counted under Done only");
   assert.deepEqual(now.scan, [null, "Done", true, null]);
   assert.deepEqual([now.holderCards, now.holderCount], [[], 0], "CLAMP 01 is empty");

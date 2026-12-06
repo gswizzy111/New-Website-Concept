@@ -289,7 +289,7 @@ test("backwards: into a heat press (an earlier step) the step is Heat Press; a s
   const back = stageEvents(ORDER).at(-1)!;
   assert.deepEqual([back.description, (back.metadata as Row).stage, back.is_customer_visible], [`Stage: Heat Press [card:${C(1)}]`, "Heat Press", false]);
   const loaded = await svc.data.loadCard(admin, C(1));
-  assert.ok(loaded.ok && loaded.card.stage.current === "Heat Press" && loaded.card.stage.furthestIndex === 5);
+  assert.ok(loaded.ok && loaded.card.stage.current === "Heat Press" && loaded.card.stage.furthestIndex === 6);
   assert.equal(cardRow(C(1)).location_id, loc("LOC-HEAT-PRESS-02").id);
   assert.deepEqual(r.freed.map((l) => l.code), ["LOC-CLAMP-02"]);
   // CLAMP 02 is free now: card 2 goes in it

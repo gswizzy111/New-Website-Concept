@@ -2,6 +2,8 @@ import type { TrackCardSummary, TrackLocation } from "@/lib/intake/tracking/type
 import { dayText } from "@/lib/intake/tracking-format";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { isOpenBagsPlace } from "@/lib/intake/tracking/bag-home";
+import { isCrackedPile } from "@/lib/intake/tracking/places";
+import { CRACKED_STAGE, adminStageLabel } from "@/lib/restoration-stages";
 
 /**
  * Short wording for the Scan page. Pure (safe in client components and tests).
@@ -34,6 +36,8 @@ export function whereLine(card: Pick<TrackCardSummary, "location" | "locatedAt" 
 export function placeSubtitle(place: Pick<TrackLocation, "kind" | "stationName" | "stageLabel" | "dueDate"> & { code?: string | null }): string {
   if (place.kind === "other" && isDeskCode(place.code)) return "Desk · cards keep their step";
   if (place.code && isOpenBagsPlace({ code: place.code })) return "Bags with a card out, A-Z by last name";
+  // The CRACKED AND WAITING pile is a step (owner, Dec 6 2026)
+  if (place.code && isCrackedPile({ code: place.code })) return `Any number of cards · step: ${adminStageLabel(CRACKED_STAGE)}`;
   if (place.kind === "station") {
     return [place.stationName, place.stageLabel ? `step: ${place.stageLabel}` : null].filter(Boolean).join(" · ") || "Work station";
   }

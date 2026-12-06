@@ -1,4 +1,4 @@
-import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
+import { CRACKED_STAGE, STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import { isDay, weekday } from "@/lib/intake/business-days";
 import { isLocationCode, qrUrl } from "@/lib/intake/codes";
 import { DONE_LABEL, NOT_STARTED_LABEL } from "@/lib/intake/stage-plan";
@@ -30,6 +30,33 @@ export const OPEN_BAGS_CODE = "LOC-OPEN-BAGS";
  * station, a work-station slot that keeps its step but holds any number).
  */
 export const MULTI_CARD_PLACE_CODES: ReadonlySet<string> = new Set(["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BOOK-DRYING", "LOC-SLAB-CRACK-01", "LOC-BOOKS-FOR-HEAT-PRESS"]);
+
+/**
+ * The CRACKED AND WAITING TO BE WORKED ON pile (kind 'other', any number of
+ * cards). Since Dec 6 2026 it is a step too (owner: "I want this pile to be
+ * added into the steps that the customers can view"): a card put in it is at
+ * CRACKED_STAGE, like a card put in a work-station slot is at the slot's
+ * step (placeStep). Staff can put cards in it by hand, without scanning:
+ * the "Cracked & waiting" buttons on the order page and the Scan page.
+ */
+export const CRACKED_PLACE_CODE = "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON";
+export const CRACKED_PLACE_NAME = "CRACKED AND WAITING TO BE WORKED ON";
+
+/** The CRACKED AND WAITING TO BE WORKED ON pile. */
+export function isCrackedPile(loc: Pick<LocationRef, "code"> | null | undefined): boolean {
+  return loc?.code === CRACKED_PLACE_CODE;
+}
+
+/**
+ * The step a card takes in this place: a work-station slot's step, the
+ * Cracked pile's step (CRACKED_STAGE), else null (desks, shelves, other
+ * places keep the card's step).
+ */
+export function placeStep(loc: Pick<LocationRef, "kind" | "code" | "stage"> | null | undefined): string | null {
+  if (!loc) return null;
+  if (loc.kind === "station") return loc.stage ?? null;
+  return isCrackedPile(loc) ? CRACKED_STAGE : null;
+}
 
 /** What a one-card holder holds (holdsOneCard). */
 export const ONE_CARD = 1;
@@ -170,11 +197,14 @@ export function isSlot(loc: Pick<LocationRow, "kind"> | null | undefined): boole
  * order page's step buttons) takes the card out of a work-station slot that
  * holds another step (owner, Dec 1 2026: "if It is in slab crack #1 and then
  * i manually move it to humidity press, it moves away from slab crack #1").
- * A desk, CRACKED AND WAITING, BOOK DRYING or any other non-station place
- * keeps the card, and so does a slot at that same step, or no place (its bag).
+ * The CRACKED AND WAITING pile is a step since Dec 6 2026, so a card moved to
+ * another step leaves it the same way. A desk, BOOK DRYING or any other
+ * place keeps the card, and so does a slot (or the pile) at that same step,
+ * or no place (its bag).
  */
-export function leavesSlotOnStep(loc: Pick<LocationRef, "kind" | "stage"> | null | undefined, stage: string): boolean {
-  return loc?.kind === "station" && loc.stage !== stage;
+export function leavesSlotOnStep(loc: Pick<LocationRef, "kind" | "code" | "stage"> | null | undefined, stage: string): boolean {
+  if (loc?.kind === "station") return loc.stage !== stage;
+  return isCrackedPile(loc) && stage !== CRACKED_STAGE;
 }
 
 /**
@@ -192,12 +222,14 @@ export function stepLeftSlotText(released: readonly Pick<StepRelease, "code" | "
   const now = `(now ${adminStageLabel(stage)})`;
   const station = STATION_TYPES.find((t) => t.stage === stage);
   const spots = station ? station.name.toUpperCase() : null;
+  // The Cracked pile's step has no slots: the pile itself (any number of cards)
+  const pile = stage === CRACKED_STAGE ? ` Put ${released.length === 1 ? "it" : "them"} in ${CRACKED_PLACE_NAME}.` : "";
   const what = (r: Pick<StepRelease, "code">) => r.code ?? "the card";
   if (released.length === 1) {
     const r = released[0];
-    return `Took ${what(r)} out of ${r.from.name} ${now}.${spots ? ` Scan the ${spots} slot to put it in.` : ""}`;
+    return `Took ${what(r)} out of ${r.from.name} ${now}.${spots ? ` Scan the ${spots} slot to put it in.` : pile}`;
   }
-  const scan = spots ? ` Scan a ${spots} slot for each to put it in.` : "";
+  const scan = spots ? ` Scan a ${spots} slot for each to put it in.` : pile;
   const froms = [...new Set(released.map((r) => r.from.name))];
   if (froms.length === 1) return `Took ${released.map(what).join(", ")} out of ${froms[0]} ${now}.${scan}`;
   return `Took ${released.length} cards out of their slots ${now}: ${released.map((r) => `${what(r)} from ${r.from.name}`).join(", ")}.${scan}`;
