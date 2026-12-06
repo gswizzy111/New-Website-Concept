@@ -1,8 +1,9 @@
 import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
-import { adminStageLabel } from "@/lib/restoration-stages";
+import { CRACKED_STAGE, adminStageLabel } from "@/lib/restoration-stages";
+import { stageIndex } from "@/lib/intake/stage-plan";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, orderStartNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
-import { MULTI_CARD_PLACE_CODES, stepLeftSlotText } from "@/lib/intake/tracking/places";
+import { CRACKED_PLACE_CODE, CRACKED_PLACE_NAME, MULTI_CARD_PLACE_CODES, isCrackedPile, stepLeftSlotText } from "@/lib/intake/tracking/places";
 import { openCodePath, packCodePath } from "@/lib/intake/codes";
 import { pickerNothingToMove, pickerOutcome, type PickerRequest, type PickerResponse } from "@/lib/intake/step-picker";
 import { readScan, type ScannerRef } from "@/lib/intake/scanners";
@@ -93,6 +94,13 @@ export type SpotRef = { code: string; name: string; kind: LocationKind; desk: bo
 function spotRef(place: Pick<LocationRef, "code" | "name" | "kind">): SpotRef {
   return { code: place.code, name: place.name, kind: place.kind, desk: deskLike(place) };
 }
+
+/**
+ * The CRACKED AND WAITING TO BE WORKED ON pile, for the picked card's
+ * "Cracked & waiting" button (owner, Dec 6 2026: put cards in that step by
+ * hand, no scan): the same save as scanning the pile's code twice.
+ */
+export const CRACKED_SPOT: SpotRef = spotRef({ code: CRACKED_PLACE_CODE, name: CRACKED_PLACE_NAME, kind: "other" });
 
 export type ListSource = "bag" | "order" | "desk" | "holder" | "search";
 
@@ -232,12 +240,14 @@ export function toDo(card: Pick<TrackCardSummary, "refunded" | "dng" | "received
  * desk); the step (the 8 steps) for a card to work on (a done card is at no
  * step), wherever it is.
  */
-export function cardActions(card: TrackCardSummary): { done: boolean; takeout: boolean; step: boolean } {
+export function cardActions(card: TrackCardSummary): { done: boolean; takeout: boolean; step: boolean; cracked: boolean } {
   const inBag = inItsBag(card);
   return {
     done: canMove(card) && !(card.done && inBag),
     takeout: !inBag,
     step: toDo(card),
+    // "Cracked & waiting": a card to work on, not started or at Slab cracking (or at the pile's step elsewhere), not in the pile yet
+    cracked: toDo(card) && !isCrackedPile(card.location) && stageIndex(card.done ? null : card.stage) <= stageIndex(CRACKED_STAGE),
   };
 }
 
@@ -634,7 +644,7 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
     const opened = (res.bags ?? []).filter((b) => b.opened);
     // Into a work-station slot the step becomes the slot's: said, with the one before when it changed
     const sub = [
-      to.kind === "station" ? stepLine(mine.stageLabel, card.stage ? card.stageLabel : null) : null,
+      to.kind === "station" || isCrackedPile(to) ? stepLine(mine.stageLabel, card.stage ? card.stageLabel : null) : null,
       opened.length ? openBagsSentence(opened) : null,
       res.emailedOrders?.length ? EMAILED_TEXT : null,
     ].filter(Boolean).join(" ");
@@ -749,7 +759,7 @@ export function tapStep(state: FlowState, target: string, busy: boolean): { ok: 
  * anyway". `busy`: a scan is being looked up or a save runs; nothing starts
  * and the screen stays as it is (the page only flashes SAVE_BUSY_TEXT).
  */
-export function tapSave(state: FlowState, kind: "done" | "takeout" | "retry", busy: boolean): { ok: true; save: Save } | { ok: false; text: string } {
+export function tapSave(state: FlowState, kind: "done" | "takeout" | "cracked" | "retry", busy: boolean): { ok: true; save: Save } | { ok: false; text: string } {
   if (busy || state.saving) return { ok: false, text: SAVE_BUSY_TEXT };
   if (kind === "retry") {
     const retry = state.message?.retry;
@@ -757,6 +767,8 @@ export function tapSave(state: FlowState, kind: "done" | "takeout" | "retry", bu
   }
   const card = pickedCard(state);
   if (!card || !cardActions(card)[kind]) return { ok: false, text: SAVE_BUSY_TEXT };
+  // "Cracked & waiting": the same save as scanning the pile's code twice
+  if (kind === "cracked") return { ok: true, save: { kind: "move", card, to: CRACKED_SPOT } };
   return { ok: true, save: kind === "done" ? { kind: "done", card } : { kind: "takeout", card } };
 }
 

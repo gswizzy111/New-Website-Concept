@@ -126,7 +126,7 @@ test("every text is plain GSM-7 and one segment with real values", () => {
     // Every restoration step's text
     ...STAGES.map((stage) => progressSmsText(stage, { orderNumber: order })!),
   ];
-  assert.equal(texts.filter((t) => t.includes("Update on order")).length, 8);
+  assert.equal(texts.filter((t) => t.includes("Update on order")).length, STAGES.length);
   for (const t of texts) {
     assert.ok(isGsm7(t), t);
     assert.ok(t.length <= 160, `${t.length}: ${t}`);
@@ -991,9 +991,20 @@ test("migration: RLS on every table, search_path on every function, triggers tha
   assert.match(sql, /on sms_messages \(order_id, step, round\)\s+where order_id is not null and kind = 'progress'/);
   assert.match(sql, /where order_id is not null and kind in \('intro', 'confirmed', 'received', 'completed', 'shipped'\)/);
   assert.match(sql, /and q\.kind in \('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open'\)/);
-  // The step list in the trigger is exactly STAGES
+  // The step list in the trigger was the 8 steps then; the newest trigger (20261206: Cracked and Waiting) lists exactly STAGES
   const stepList = /v_stage not in \(([^)]*)\)/.exec(sql)?.[1] ?? "";
-  assert.deepEqual([...stepList.matchAll(/'([^']+)'/g)].map((m) => m[1]), [...STAGES]);
+  assert.deepEqual([...stepList.matchAll(/'([^']+)'/g)].map((m) => m[1]), STAGES.filter((s) => s !== "Cracked and Waiting"));
+  const latest = readFileSync(path.join(process.cwd(), "supabase/migrations/20261206_cracked_and_waiting_step.sql"), "utf8");
+  const latestList = /v_stage not in \(([^)]*)\)/.exec(latest)?.[1] ?? "";
+  assert.deepEqual([...latestList.matchAll(/'([^']+)'/g)].map((m) => m[1]), [...STAGES]);
+  assert.match(latest, /set search_path to 'public'/);
+  assert.match(latest, /security definer/);
+  assert.match(latest, /exception when others then\s+raise warning/);
+  assert.match(latest, /on conflict do nothing/);
+  assert.match(latest, /not in \('received', 'in_progress'\)/);
+  // The rest of the trigger is unchanged: the same function but for the step list
+  const body = (f: string) => /create or replace function public\.queue_progress_sms\(\)[\s\S]*?\$function\$;/.exec(f)?.[0].replace(/v_stage not in \([^)]*\)/, "LIST").replace(/\s+/g, " ");
+  assert.equal(body(latest), body(sql));
   assert.match(sql, /for update skip locked/);
   assert.doesNotMatch(sql, /create table (?!if not exists)/);
   assert.doesNotMatch(sql, /create (unique )?index (?!if not exists)/);

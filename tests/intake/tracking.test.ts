@@ -55,7 +55,8 @@ test("a place QR opens the Scan page at that place", () => {
 });
 
 test("slots: one station type per step, codes LOC-CLAMP-07, names CLAMP 07", () => {
-  assert.deepEqual(STATION_TYPES.map((t) => t.stage), [...STAGES]);
+  // Every step has its slots but Cracked and Waiting, whose place is the CRACKED AND WAITING pile (owner, Dec 6 2026)
+  assert.deepEqual(STATION_TYPES.map((t) => t.stage), STAGES.filter((s) => s !== "Cracked and Waiting"));
   assert.equal(stationType("drying")?.stage, "Book");
   assert.equal(slotCode("clamp", 7), "LOC-CLAMP-07");
   assert.equal(slotCode("heat-press", 3), "LOC-HEAT-PRESS-03");
@@ -170,13 +171,39 @@ test("backwards too: a card past the slot's step takes the slot's step, with no 
   assert.equal(plan.message, "1 card in HEAT PRESS 03. Step: Heat Press. Not moved: 1 done.");
 });
 
+test("the CRACKED AND WAITING pile is a step (owner, Dec 6 2026): a card put in it is at Cracked and Waiting, emailed only when it's news", () => {
+  const PILE: PlanLocation = { id: "loc-cracked", code: "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", name: "CRACKED AND WAITING TO BE WORKED ON", kind: "other", stage: null };
+  const plan = planCards({
+    action: "assign", target: PILE, cardIds: ["c01", "c02", "c03", "c04"],
+    cards: [
+      card("c01", { current: "Ready for Slab Crack", furthest: 0, locationId: "loc-slab" }), // just cracked: news
+      card("c02", { current: null, furthest: -1 }),                                          // not started: news
+      card("c03", { current: "Clamp Work", furthest: 6 }),                                   // going back: staff only
+      card("c04", { current: "Cracked and Waiting", furthest: 1, locationId: "loc-desk" }),   // at the step already: only the place changes
+    ],
+  });
+  assert.deepEqual(plan.moves.map((m) => [m.cardId, m.stageEvent?.stage ?? null, m.email, m.stageAfter, m.toLocationId]), [
+    ["c01", "Cracked and Waiting", true, "Cracked and Waiting", "loc-cracked"],
+    ["c02", "Cracked and Waiting", true, "Cracked and Waiting", "loc-cracked"],
+    ["c03", "Cracked and Waiting", false, "Cracked and Waiting", "loc-cracked"],
+    ["c04", null, false, "Cracked and Waiting", "loc-cracked"],
+  ]);
+  assert.equal(plan.message, "4 cards in CRACKED AND WAITING TO BE WORKED ON. Step: Cracked and Waiting for 3 cards.");
+  const one = planCards({ action: "assign", target: PILE, cardIds: ["c01"], cards: [card("c01", { current: "Ready for Slab Crack" })] });
+  assert.equal(one.message, "In CRACKED AND WAITING TO BE WORKED ON. Step: Cracked and Waiting.");
+  assert.deepEqual([one.results[0].stage, one.results[0].stageLabel], ["Cracked and Waiting", "Cracked and Waiting"]);
+  // Another place that holds any number (BOOK DRYING) still keeps the card's step
+  const drying = planCards({ action: "assign", target: { ...PILE, id: "loc-drying", code: "LOC-BOOK-DRYING", name: "BOOK DRYING" }, cardIds: ["c01"], cards: [card("c01", { current: "Humidor" })] });
+  assert.deepEqual([drying.moves[0].stageEvent, drying.moves[0].stageAfter], [null, "Humidor"]);
+});
+
 test("email rule in a slot: past the furthest step this round emails; going back or coming back doesn't", () => {
   const plan = planCards({
     action: "assign", target: CLAMP, cardIds: ["c01", "c02", "c03", "c04"],
     cards: [
-      card("c01", { current: "Humidor", furthest: 1 }),         // forward: news
-      card("c02", { current: "Humidor", furthest: 5 }),         // was at Clamp Work, went back: coming back
-      card("c03", { current: "Heat Press", furthest: 7 }),      // reached Final Dry: going back
+      card("c01", { current: "Humidor", furthest: 2 }),         // forward: news
+      card("c02", { current: "Humidor", furthest: 6 }),         // was at Clamp Work, went back: coming back
+      card("c03", { current: "Heat Press", furthest: 8 }),      // reached Final Dry: going back
       card("c04", { current: null, furthest: -1, round: 2 }),   // new round: news again
     ],
   });

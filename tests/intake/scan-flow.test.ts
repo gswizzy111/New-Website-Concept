@@ -599,13 +599,17 @@ test("a holder filled meanwhile (409 with what's in it): no 'Add anyway?', the l
 });
 
 test("the picked card's buttons: Done (asks first), Take out (out of its bag only) and the step (a card to work on); taps", () => {
-  assert.deepEqual(cardActions(card(1)), { done: true, takeout: false, step: true }, "in its bag: Done and the step");
-  assert.deepEqual(cardActions(card(1, at(CLAMP7))), { done: true, takeout: true, step: true });
-  assert.deepEqual(cardActions(card(1, atStep("Humidity Press"))), { done: true, takeout: false, step: true }, "at a step with no spot");
-  assert.deepEqual(cardActions(card(1, { ...at(CLAMP7), refunded: true })), { done: false, takeout: true, step: false });
-  assert.deepEqual(cardActions(card(1, { awaiting: true, received: false })), { done: false, takeout: false, step: false });
-  assert.deepEqual(cardActions(card(1, { done: true })), { done: false, takeout: false, step: false }, "done and back in its bag: nothing to do");
-  assert.deepEqual(cardActions(card(1, { ...at(DESK), done: true })), { done: true, takeout: true, step: false }, "done but out: Done puts it back");
+  assert.deepEqual(cardActions(card(1)), { done: true, takeout: false, step: true, cracked: true }, "in its bag: Done, the step and Cracked & waiting");
+  assert.deepEqual(cardActions(card(1, at(CLAMP7))), { done: true, takeout: true, step: true, cracked: true });
+  assert.deepEqual(cardActions(card(1, atStep("Humidity Press"))), { done: true, takeout: false, step: true, cracked: false }, "at a step with no spot (past the pile: no Cracked & waiting)");
+  assert.deepEqual(cardActions(card(1, atStep("Ready for Slab Crack"))).cracked, true, "at Slab cracking: Cracked & waiting");
+  assert.deepEqual(cardActions(card(1, { ...at(CLAMP7), refunded: true })), { done: false, takeout: true, step: false, cracked: false });
+  assert.deepEqual(cardActions(card(1, { awaiting: true, received: false })), { done: false, takeout: false, step: false, cracked: false });
+  assert.deepEqual(cardActions(card(1, { done: true })), { done: false, takeout: false, step: false, cracked: false }, "done and back in its bag: nothing to do");
+  assert.deepEqual(cardActions(card(1, { ...at(DESK), done: true })), { done: true, takeout: true, step: false, cracked: false }, "done but out: Done puts it back");
+  // Already in the CRACKED AND WAITING pile: no Cracked & waiting button (owner, Dec 6 2026)
+  const pile = { id: "loc-cracked", code: "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", name: "CRACKED AND WAITING TO BE WORKED ON", kind: "other" as const, station: null, serial: null, stage: null };
+  assert.deepEqual(cardActions(card(1, { location: pile, stage: "Cracked and Waiting", stageLabel: "Cracked and Waiting" })), { done: true, takeout: true, step: true, cracked: false });
 
   const c = card(3, at(CLAMP7));
   const t = tapSave(picking(c), "takeout", false);
@@ -1479,4 +1483,30 @@ test("BOOK DRYING scans like a desk: a picked card waits to go in (owner, Nov 30
 test("SLAB CRACK 01 scans like a desk: a picked card waits to go in, however many are there (owner, Dec 1 2026)", () => {
   assert.equal(spotRole(place("LOC-SLAB-CRACK-01", "SLAB CRACK 01", "station", "Ready for Slab Crack")), "desk");
   assert.equal(spotRole(place("LOC-CLAMP-07", "CLAMP 07", "station")), "holder");
+});
+
+// ─── The CRACKED AND WAITING pile (owner, Dec 6 2026) ────────────────────
+
+test("Cracked & waiting: the picked card's button saves like scanning the pile twice; the hints point at it", () => {
+  const PILE = place("LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "CRACKED AND WAITING TO BE WORKED ON", "other");
+  const SLAB1 = place("LOC-SLAB-CRACK-01", "SLAB CRACK 01", "station", "Ready for Slab Crack");
+  // In its bag: into the pile from the bag (assign); out in a slot: moved from there
+  const inBag = pickCard(startFlow(), card(1, atStep("Ready for Slab Crack")));
+  const t = tapSave(inBag, "cracked", false);
+  assert.ok(t.ok);
+  if (!t.ok) return;
+  assert.deepEqual(saveCall(t.save), { route: "assign", body: { locationCode: "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", cardIds: [card(1).id], fromBag: true } });
+  const inSlab = pickCard(startFlow(), card(1, at(SLAB1, atStep("Ready for Slab Crack"))));
+  const t2 = tapSave(inSlab, "cracked", false);
+  assert.ok(t2.ok && saveCall(t2.save).route === "move");
+  assert.equal(tapSave(inSlab, "cracked", true).ok, false, "busy: refused");
+  // Already in the pile: no button, and a tap does nothing
+  const inPile = pickCard(startFlow(), card(1, at(PILE, atStep("Cracked and Waiting"))));
+  assert.equal(tapSave(inPile, "cracked", false).ok, false);
+  // The hints: slab crack's next step is the pile; the pile's is a HUMIDOR spot
+  assert.equal(moveHints(card(1, at(SLAB1, atStep("Ready for Slab Crack"))))[0],
+    "Move to CRACKED AND WAITING TO BE WORKED ON (next step): tap Cracked & waiting below. It comes out of SLAB CRACK 01.");
+  assert.equal(moveHints(card(1, atStep("Cracked and Waiting")))[0], "Move to CRACKED AND WAITING TO BE WORKED ON (its step): tap Cracked & waiting below.");
+  assert.equal(moveHints(card(1, at(PILE, atStep("Cracked and Waiting"))))[0],
+    "Move to a HUMIDOR spot (next step): scan an empty one twice. It comes out of CRACKED AND WAITING TO BE WORKED ON.");
 });

@@ -6,6 +6,8 @@ import { doneCardPlaceText, nextStepAfter } from "@/lib/intake/stage-plan";
 import { bagPlaceText, cardOutPhrase, doneCountText, isBackInBag, putBackSentence } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { STATION_TYPES } from "@/lib/intake/tracking/stations";
+import { CRACKED_PLACE_NAME, isCrackedPile } from "@/lib/intake/tracking/places";
+import { CRACKED_STAGE } from "@/lib/restoration-stages";
 import type { CapacityConflict, LocationRef, StationType, TrackActionResponse, TrackBagSummary, TrackCardSummary } from "@/lib/intake/tracking/types";
 
 /**
@@ -438,12 +440,21 @@ export function moveHints(card: Pick<TrackCardSummary, "location" | "stage" | "d
   if (card.done) return [out ? DONE_OUT_HINT : DONE_IN_BAG_HINT];
   const leaves = !out ? "" : loc.kind === "other" && isDeskCode(loc.code) ? ` It comes off ${loc.name}.` : ` It comes out of ${loc.name}.`;
   const own = stationForStep(card.stage);
-  const inOwn = !!own && loc?.kind === "station" && loc.stage === card.stage;
+  // The Cracked pile is its step's place too (no slots: any number of cards)
+  const pileStep = card.stage === CRACKED_STAGE;
+  const inOwn = (!!own && loc?.kind === "station" && loc.stage === card.stage) || (pileStep && isCrackedPile(loc));
   const next = card.stage && inOwn ? nextStepAfter(card.stage) : null;
   const nextStation = next?.kind === "stage" ? stationForStep(next.stage) : null;
-  const where = own && !inOwn ? `a ${spotsOf(own)} spot (its step)` : nextStation ? `a ${spotsOf(nextStation)} spot (next step)` : "a spot or desk";
-  return [`Move to ${where}: scan an empty one twice.${leaves}`, ...(out ? [TAKE_OUT_HINT] : []), DONE_HINT];
+  // Into the pile: its button, or its code (Ready for Slab Crack in its slot, or at the pile's step elsewhere)
+  const toPile = (pileStep && !inOwn) || (next?.kind === "stage" && next.stage === CRACKED_STAGE);
+  const first = toPile
+    ? `Move to ${CRACKED_PLACE_NAME} (${pileStep ? "its step" : "next step"}): tap ${CRACKED_BUTTON_LABEL} below.${leaves}`
+    : `Move to ${own && !inOwn ? `a ${spotsOf(own)} spot (its step)` : nextStation ? `a ${spotsOf(nextStation)} spot (next step)` : "a spot or desk"}: scan an empty one twice.${leaves}`;
+  return [first, ...(out ? [TAKE_OUT_HINT] : []), DONE_HINT];
 }
+
+/** The picked card's button that puts it in the CRACKED AND WAITING TO BE WORKED ON pile, at that step (owner, Dec 6 2026). */
+export const CRACKED_BUTTON_LABEL = "Cracked & waiting";
 
 export const DONE_LABEL = "Done";
 export const TAKE_OUT_LABEL = "Take out";

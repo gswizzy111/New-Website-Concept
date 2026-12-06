@@ -2,6 +2,7 @@
 // these internal names; customers see the friendly name and explanation.
 export const STAGES = [
   "Ready for Slab Crack",
+  "Cracked and Waiting",
   "Humidor",
   "Humidity Press",
   "Book",
@@ -13,6 +14,7 @@ export const STAGES = [
 
 export const STAGE_INFO: Record<string, { name: string; explanation: string }> = {
   "Ready for Slab Crack": { name: "Slab cracking", explanation: "We're carefully removing your card from its graded slab." },
+  "Cracked and Waiting": { name: "Cracked and waiting to be worked on", explanation: "Your card is out of its slab and waiting to be worked on." },
   "Humidor": { name: "Humidity treatment", explanation: "Your card is in a controlled humidity environment to relax the card stock." },
   "Humidity Press": { name: "Humidity press", explanation: "Your card is being gently pressed under humidity to work out bends and creases." },
   "Book": { name: "Drying", explanation: "Your card is drying." },
@@ -21,6 +23,15 @@ export const STAGE_INFO: Record<string, { name: string; explanation: string }> =
   "Book with Weights": { name: "Weighted press", explanation: "Your card is under weights for a final flattening." },
   "Final Dry": { name: "Final drying", explanation: "Your card is drying and settling before final inspection." },
 };
+
+/**
+ * The step of the CRACKED AND WAITING TO BE WORKED ON pile (owner, Dec 6
+ * 2026: customers and staff see a card is "cracked and waiting to be worked
+ * on"). A card put in the pile (its QR code, or the "Cracked & waiting"
+ * button on the order and Scan pages) is at this step:
+ * lib/intake/tracking/places.ts placeStep.
+ */
+export const CRACKED_STAGE = "Cracked and Waiting";
 
 // What the admin stage buttons read when it differs from the internal name.
 // "Book" stays the stored name so stage events already recorded still match.

@@ -164,23 +164,24 @@ test("bulk advance: one email, cards at another step skipped; Final Dry -> done 
 
   // One card moves ahead alone; the bulk move then leaves it alone
   const solo = await svc.stages.advanceCards(admin, { orderId: ORDER, cardIds: ids(plat.slice(0, 1)), fromStage: "Ready for Slab Crack", by: "sam" });
-  assert.ok(solo.ok && solo.moved[0].stage === "Humidor");
+  // One step on from Slab cracking is Cracked and Waiting (owner, Dec 6 2026)
+  assert.ok(solo.ok && solo.moved[0].stage === "Cracked and Waiting");
   const bulk = await svc.stages.advanceCards(admin, { orderId: ORDER, cardIds: ids(plat), fromStage: "Ready for Slab Crack", by: "sam" });
   assert.ok(bulk.ok);
   if (!bulk.ok) return;
   assert.equal(bulk.moved.length, 2);
   // The card that moved ahead is at the bulk move's target already
-  assert.deepEqual(bulk.skipped.map((s) => [s.cardId, s.reason, s.current]), [[plat[0].id, "already_there", "Humidor"]]);
+  assert.deepEqual(bulk.skipped.map((s) => [s.cardId, s.reason, s.current]), [[plat[0].id, "already_there", "Cracked and Waiting"]]);
   // The card that is ahead moves on alone: the bag's cards are now at different steps
-  const ahead = await svc.stages.advanceCards(admin, { orderId: ORDER, cardIds: ids(plat.slice(0, 1)), fromStage: "Humidor", by: "sam" });
-  assert.ok(ahead.ok && ahead.moved[0].stage === "Humidity Press");
+  const ahead = await svc.stages.advanceCards(admin, { orderId: ORDER, cardIds: ids(plat.slice(0, 1)), fromStage: "Cracked and Waiting", by: "sam" });
+  assert.ok(ahead.ok && ahead.moved[0].stage === "Humidor");
 
   const loaded = await svc.data.loadOrderIntake(admin, ORDER);
   assert.ok(loaded.ok);
   if (!loaded.ok) return;
   const pBag = loaded.intake.bags.find((b) => b.code === "CD-3001-P")!;
   assert.equal(pBag.stagesDiffer, true);
-  assert.deepEqual(pBag.stageGroups.map((g) => [g.label, g.cardIds.length]), [["Humidor", 2], ["Humidity Press", 1]]);
+  assert.deepEqual(pBag.stageGroups.map((g) => [g.label, g.cardIds.length]), [["Cracked and Waiting", 2], ["Humidor", 1]]);
 
   // The G2 bag (one card) jumps to Final Dry, then the next step marks it done
   const g2card = gold[3].id as string;
@@ -255,8 +256,8 @@ test("due dates: manual change needs a reason and is logged; loaders, card page,
   if (!lc.ok) return;
   assert.equal(lc.card.code, "CD-3001-07");
   assert.equal(lc.card.tierName, "Platinum");
-  assert.equal(lc.card.stage.currentLabel, "Humidity Press");
-  assert.deepEqual(lc.card.stage.history.map((h) => h.label), ["Received", "Ready for Slab Crack", "Humidor", "Humidity Press"]);
+  assert.equal(lc.card.stage.currentLabel, "Humidor");
+  assert.deepEqual(lc.card.stage.history.map((h) => h.label), ["Received", "Ready for Slab Crack", "Cracked and Waiting", "Humidor"]);
   assert.equal(lc.bag?.code, "CD-3001-P");
   // The status event's day (today), not the bag's back-dated received day
   assert.equal(lc.order.historicalReceivedOn, nyToday());
@@ -376,7 +377,7 @@ test("steps in any order (the step picker): skip ahead, go back, come back; only
   const lc = await svc.data.loadCard(admin, a);
   assert.ok(lc.ok);
   if (!lc.ok) return;
-  assert.deepEqual([lc.card.stage.current, lc.card.stage.furthestIndex, lc.card.stage.doneStages], ["Heat Press", 5, ["Humidor", "Clamp Work"]]);
+  assert.deepEqual([lc.card.stage.current, lc.card.stage.furthestIndex, lc.card.stage.doneStages], ["Heat Press", 6, ["Humidor", "Clamp Work"]]);
 
   // Final Dry: past Clamp Work, so the customer hears about it
   const final = await to([a], { [a]: "Heat Press" }, "Final Dry");

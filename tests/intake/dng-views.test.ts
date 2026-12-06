@@ -58,10 +58,10 @@ test("Scan page: a DNG card offers no step, no Done and no spot; Take out only w
   const out = dngCard(4, { location: CLAMP7, locatedAt: "2026-11-24T15:00:00Z" });
   assert.equal(canMove(inBag), false);
   assert.equal(toDo(inBag), false);
-  assert.deepEqual(cardActions(inBag), { done: false, takeout: false, step: false });
-  assert.deepEqual(cardActions(out), { done: false, takeout: true, step: false });
+  assert.deepEqual(cardActions(inBag), { done: false, takeout: false, step: false, cracked: false });
+  assert.deepEqual(cardActions(out), { done: false, takeout: true, step: false, cracked: false });
   // A card worked on is as before
-  assert.deepEqual(cardActions(card(1)), { done: true, takeout: false, step: true });
+  assert.deepEqual(cardActions(card(1)), { done: true, takeout: false, step: true, cracked: true });
 
   // Its step: none, in the server's own words
   assert.deepEqual(tapStep(picked(inBag), "Humidor", false), { ok: false, text: DNG_NO_STEP_TEXT });

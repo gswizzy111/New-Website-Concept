@@ -8,8 +8,9 @@
  * (advanceCards / setCardStage -> lib/intake/tracking/step-slot.ts): a card
  * in a work-station slot whose stage isn't its new step comes out of it (no
  * place, out in hand, as Take out leaves it), with a card_moves 'release'
- * row; a desk, CRACKED AND WAITING, BOOK DRYING, a slot at that step or its
- * bag keep it. Pure rules and words first, then the services end to end
+ * row; a desk, BOOK DRYING, a slot at that step or its bag keep it. The
+ * CRACKED AND WAITING pile is a step since Dec 6 2026 (Cracked and Waiting),
+ * so a card moved to another step leaves it like a slot. Pure rules and words first, then the services end to end
  * against the in-memory Supabase stand-in (tests/intake/harness/mock-supabase.mjs).
  */
 import { after, before, test } from "node:test";
@@ -37,12 +38,16 @@ const BENCH = ref("LOC-BENCH-2", "BENCH 2", "other");
 const SHELF = ref("LOC-SHELF-20261207", "DUE MON DEC 7", "shelf");
 const BOX = ref("LOC-OPEN-BAGS", "OPEN BAGS", "other");
 
-test("leavesSlotOnStep: only a work-station slot of another step (SLAB CRACK 01 too, though it holds any number)", () => {
+test("leavesSlotOnStep: only a work-station slot (or the CRACKED AND WAITING pile) of another step (SLAB CRACK 01 too, though it holds any number)", () => {
   assert.equal(leavesSlotOnStep(SLAB, "Humidity Press"), true, "the owner's case");
   assert.equal(leavesSlotOnStep(PRESS, "Book"), true);
   assert.equal(leavesSlotOnStep(PRESS, "Humidity Press"), false, "a slot at that step keeps it");
   assert.equal(leavesSlotOnStep(SLAB, "Ready for Slab Crack"), false);
-  for (const place of [DESK, CRACKED, DRYING, BENCH, SHELF, BOX]) assert.equal(leavesSlotOnStep(place, "Humidity Press"), false, place.code);
+  for (const place of [DESK, DRYING, BENCH, SHELF, BOX]) assert.equal(leavesSlotOnStep(place, "Humidity Press"), false, place.code);
+  // The CRACKED AND WAITING pile is the Cracked and Waiting step's place (owner, Dec 6 2026)
+  assert.equal(leavesSlotOnStep(CRACKED, "Humidity Press"), true);
+  assert.equal(leavesSlotOnStep(CRACKED, "Cracked and Waiting"), false);
+  assert.equal(leavesSlotOnStep(SLAB, "Cracked and Waiting"), true, "cracked: out of SLAB CRACK 01");
   assert.equal(leavesSlotOnStep(null, "Humidity Press"), false, "in its bag: nothing changes");
 });
 
@@ -57,6 +62,10 @@ test("stepLeftSlotText: what staff read (one card, several from one slot, severa
     "Took 2 cards out of their slots (now Clamp Work): CD-2549-01 from SLAB CRACK 01, CD-2549-02 from HUMIDITY PRESS 03. Scan a CLAMP slot for each to put it in.");
   assert.equal(stepLeftSlotText([rel(null, SLAB)]), "Took the card out of SLAB CRACK 01 (now Humidity Press). Scan the HUMIDITY PRESS slot to put it in.");
   assert.equal(stepLeftSlotText([]), "");
+  // To the pile's step: the pile, not a slot
+  assert.equal(stepLeftSlotText([rel("CD-2549-03", SLAB, "Cracked and Waiting")]), "Took CD-2549-03 out of SLAB CRACK 01 (now Cracked and Waiting). Put it in CRACKED AND WAITING TO BE WORKED ON.");
+  assert.equal(stepLeftSlotText([rel("CD-2549-01", SLAB, "Cracked and Waiting"), rel("CD-2549-02", SLAB, "Cracked and Waiting")]),
+    "Took CD-2549-01, CD-2549-02 out of SLAB CRACK 01 (now Cracked and Waiting). Put them in CRACKED AND WAITING TO BE WORKED ON.");
 });
 
 test("the step picker's line (card, bag, Completed pages, Bags board) says where the card went", () => {
@@ -280,7 +289,7 @@ test("a slot at the new step keeps the card (and a re-click moves nothing): HUMI
   await tick();
 });
 
-test("a desk, CRACKED AND WAITING and BOOK DRYING keep their cards; only the step changes (the step picker, several at once)", async () => {
+test("a desk and BOOK DRYING keep their cards, only the step changes; the CRACKED AND WAITING pile is a step, so its card leaves it (the step picker, several at once)", async () => {
   const rows = moveRows().length;
   const r = await stages.advanceCards(admin, {
     orderId: ORDER, cardIds: [C(3), C(4), C(5)], fromStages: { [C(3)]: "Humidor", [C(4)]: "Ready for Slab Crack", [C(5)]: "Book" }, toStage: "Heat Press", by: "gavin",
@@ -288,9 +297,10 @@ test("a desk, CRACKED AND WAITING and BOOK DRYING keep their cards; only the ste
   assert.ok(r.ok, r.ok ? "" : r.error);
   if (!r.ok) return;
   assert.deepEqual(r.moved.map((m) => m.cardId), [C(3), C(4), C(5)]);
-  assert.deepEqual([r.released, r.freed], [undefined, undefined]);
-  assert.deepEqual([C(3), C(4), C(5)].map((id) => [cardRow(id).location_id, stepOf(id)?.stage]), [[P.desk, "Heat Press"], [P.cracked, "Heat Press"], [P.drying, "Heat Press"]]);
-  assert.equal(moveRows().length, rows, "no move written");
+  assert.deepEqual(r.released?.map((x) => [x.cardId, x.from.code, x.stage]), [[C(4), "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "Heat Press"]]);
+  assert.deepEqual(r.freed?.map((l) => l.code), ["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON"], "its only card left");
+  assert.deepEqual([C(3), C(4), C(5)].map((id) => [cardRow(id).location_id, stepOf(id)?.stage]), [[P.desk, "Heat Press"], [null, "Heat Press"], [P.drying, "Heat Press"]]);
+  assert.equal(moveRows().length, rows + 1, "one release row, for the pile's card");
   await tick();
 });
 
@@ -385,4 +395,24 @@ test("a card another phone moved meanwhile is left where it is now (the release 
   const left = await leaveOtherStations(admin, { spots, cards: [{ id: C(2), stageBefore: "Humidity Press", stageAfter: "Book" }], by: "gavin" });
   assert.deepEqual(left, { ok: true, released: [], freed: [] });
   assert.deepEqual([cardRow(C(2)).location_id, moveRows().length], [P.desk, rows]);
+});
+
+test("into the CRACKED AND WAITING pile by hand (the order page's and Scan page's Cracked & waiting): in the pile, at Cracked and Waiting; out of it again on the next step", async () => {
+  // Card 9 is out in hand at Humidity Press (it reached Humidity Press: going back to the pile's step is staff only, no email)
+  const mails = sent.length;
+  const rows = moveRows().length;
+  const r = await moves.assignCards(admin, { locationCode: "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", cardIds: [C(9)], by: "gavin" });
+  assert.ok(r.ok, r.ok ? "" : r.error);
+  if (!r.ok) return;
+  assert.match(r.message, /^In CRACKED AND WAITING TO BE WORKED ON\. Step: Cracked and Waiting\./);
+  assert.deepEqual([cardRow(C(9)).location_id, stepOf(C(9))?.stage, sent.length - mails, moveRows().length], [P.cracked, "Cracked and Waiting", 0, rows + 1]);
+  const m = moveRows().at(-1)!;
+  assert.deepEqual([m.to_location_id, m.stage_before, m.stage_after], [P.cracked, "Humidity Press", "Cracked and Waiting"]);
+  const ev = mock.store.table("order_events").filter((e) => e.event_type === "stage_update").at(-1)!;
+  assert.equal(ev.is_customer_visible, false, "going back is staff only");
+  // Its next step by hand takes it out of the pile, like a slot
+  const next = await stages.setCardStage(admin, { orderId: ORDER, cardId: C(9), stage: "Humidor", by: "gavin" });
+  assert.ok(next.ok && next.released?.[0]?.from.code === "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", JSON.stringify(next));
+  assert.equal(cardRow(C(9)).location_id, null);
+  await tick();
 });

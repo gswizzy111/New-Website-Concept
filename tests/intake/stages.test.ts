@@ -41,9 +41,10 @@ test("mid-way: current, done, remaining, admin labels, history with time and emp
   ];
   const st = cardStageState({ id: "a", completed: false, current_round: 1, received_at: "2026-11-16T13:00:00Z", received_by: "gavin" }, newestFirst(events));
   assert.equal(st.current, "Humidity Press");
-  assert.equal(st.currentIndex, 2);
+  assert.equal(st.currentIndex, 3);
   assert.deepEqual(st.doneStages, ["Ready for Slab Crack", "Humidor"]);
-  assert.equal(st.remainingStages.length, 5);
+  // Cracked and Waiting (skipped), Drying, Heat Press, Clamp Work, Book with Weights, Final Dry
+  assert.equal(st.remainingStages.length, 6);
   assert.deepEqual(st.next, { kind: "stage", stage: "Book", label: "Drying" });
   assert.deepEqual(st.history.map((h) => [h.kind, h.label, h.by]), [
     ["received", "Received", "gavin"],
@@ -58,10 +59,10 @@ test("mid-way: current, done, remaining, admin labels, history with time and emp
 test("Final Dry: the next step is Done; a done card has nothing left", () => {
   const atFinal = cardStageState({ id: "a", completed: false }, newestFirst([stage("a", "Final Dry")]));
   assert.deepEqual(atFinal.next, { kind: "complete", label: "Done" });
-  // Jumped straight to Final Dry: the 7 steps it skipped are not "done"
+  // Jumped straight to Final Dry: the 8 steps it skipped are not "done"
   assert.deepEqual(atFinal.doneStages, []);
-  assert.deepEqual(atFinal.remainingStages, STAGES.slice(0, 7));
-  assert.equal(atFinal.furthestIndex, 7);
+  assert.deepEqual(atFinal.remainingStages, STAGES.slice(0, 8));
+  assert.equal(atFinal.furthestIndex, 8);
   const done = cardStageState({ id: "a", completed: true, completed_at: "2026-11-20T10:00:00Z" }, newestFirst([stage("a", "Final Dry")]));
   assert.equal(done.currentLabel, "Done");
   assert.equal(done.currentIndex, STAGES.length);
@@ -134,43 +135,46 @@ test("any order: a card's step is its newest event; done = steps reached this ro
   const events = [stage("a", "Humidity Press"), stage("a", "Clamp Work"), stage("a", "Humidor")];
   const st = cardStageState({ id: "a", completed: false }, newestFirst(events));
   assert.equal(st.current, "Humidor");
-  assert.equal(st.currentIndex, 1);
+  assert.equal(st.currentIndex, 2);
   assert.deepEqual(st.doneStages, ["Humidity Press", "Clamp Work"]);
-  assert.deepEqual(st.remainingStages, ["Ready for Slab Crack", "Book", "Heat Press", "Book with Weights", "Final Dry"]);
-  assert.equal(st.furthestIndex, 5, "Clamp Work is the furthest it reached");
+  assert.deepEqual(st.remainingStages, ["Ready for Slab Crack", "Cracked and Waiting", "Book", "Heat Press", "Book with Weights", "Final Dry"]);
+  assert.equal(st.furthestIndex, 6, "Clamp Work is the furthest it reached");
   assert.deepEqual(st.history.filter((h) => h.kind === "stage").map((h) => h.label), ["Humidity Press", "Clamp Work", "Humidor"]);
 });
 
 test("furthest step this round: other cards and earlier rounds don't count", () => {
   const events = [stage("a", "Final Dry", 1), stage("b", "Clamp Work", 2), stage("a", "Humidor", 2), stage("a", "Heat Press", 2), stage("a", "Book", 2)];
-  assert.equal(furthestStageIndex("a", 2, events), 4);
-  assert.equal(furthestStageIndex("a", 1, events), 7);
+  assert.equal(furthestStageIndex("a", 2, events), 5);
+  assert.equal(furthestStageIndex("a", 1, events), 8);
   assert.equal(furthestStageIndex("a", 3, events), -1);
   assert.equal(furthestStageIndex("c", 1, events), -1);
   // Old events without metadata ("Stage: <stage> [card:<id>]") are round 1
   const legacy = { event_type: "stage_update", description: "Stage: Heat Press [card:a]", metadata: null, created_at: "2026-11-01T10:00:00Z" };
-  assert.equal(furthestStageIndex("a", 1, [legacy]), 4);
+  assert.equal(furthestStageIndex("a", 1, [legacy]), 5);
 });
 
 test("email rule: only a step past the furthest one reached this round emails the customer", () => {
   // Not started yet: any step is news
   assert.equal(stepEmailsCustomer("Ready for Slab Crack", -1), true);
   assert.equal(stepEmailsCustomer("Clamp Work", -1), true, "skipping ahead still emails");
-  // Furthest is Clamp Work (5)
-  assert.equal(stepEmailsCustomer("Book with Weights", 5), true);
-  assert.equal(stepEmailsCustomer("Final Dry", 5), true);
-  assert.equal(stepEmailsCustomer("Clamp Work", 5), false, "re-entering the furthest step");
-  assert.equal(stepEmailsCustomer("Humidor", 5), false, "going back");
-  assert.equal(stepEmailsCustomer("Heat Press", 5), false, "a skipped step behind the furthest is going back too");
+  // Furthest is Clamp Work (6)
+  assert.equal(stepEmailsCustomer("Book with Weights", 6), true);
+  assert.equal(stepEmailsCustomer("Final Dry", 6), true);
+  assert.equal(stepEmailsCustomer("Clamp Work", 6), false, "re-entering the furthest step");
+  assert.equal(stepEmailsCustomer("Humidor", 6), false, "going back");
+  assert.equal(stepEmailsCustomer("Heat Press", 6), false, "a skipped step behind the furthest is going back too");
+  // The Cracked pile's step (owner, Dec 6 2026) comes right after Slab cracking: news after it, going back after Humidor
+  assert.equal(stepEmailsCustomer("Cracked and Waiting", 0), true);
+  assert.equal(stepEmailsCustomer("Cracked and Waiting", 2), false);
   assert.equal(stepEmailsCustomer("Nope", -1), false);
 });
 
 test("planAdvance to any step: skip ahead, go back, done from any step; email only past the furthest", () => {
   const cards = [
     card("ahead", null, { furthest: -1 }),
-    card("back", "Clamp Work", { furthest: 5 }),
-    card("again", "Humidor", { furthest: 5 }), // went back to Humidor, now to Heat Press (still behind Clamp Work)
-    card("past", "Humidor", { furthest: 5 }),
+    card("back", "Clamp Work", { furthest: 6 }),
+    card("again", "Humidor", { furthest: 6 }), // went back to Humidor, now to Heat Press (still behind Clamp Work)
+    card("past", "Humidor", { furthest: 6 }),
   ];
   const plan = (id: string, to: string | "complete", from: string | null) => {
     const r = planAdvance({ cards, cardIds: [id], fromStages: { [id]: from }, toStage: to });
