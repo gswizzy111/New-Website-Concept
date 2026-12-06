@@ -1,5 +1,6 @@
 import { outcomeOf } from "@/app/admin/receiving/desk/_lib/outcome";
-import { adminStageLabel } from "@/lib/restoration-stages";
+import { CRACKED_STAGE, adminStageLabel } from "@/lib/restoration-stages";
+import { stageIndex } from "@/lib/intake/stage-plan";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, orderStartNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { CRACKED_PLACE_CODE, CRACKED_PLACE_NAME, MULTI_CARD_PLACE_CODES, isCrackedPile, stepLeftSlotText } from "@/lib/intake/tracking/places";
@@ -245,8 +246,8 @@ export function cardActions(card: TrackCardSummary): { done: boolean; takeout: b
     done: canMove(card) && !(card.done && inBag),
     takeout: !inBag,
     step: toDo(card),
-    // "Cracked & waiting": a card to work on that isn't in the pile yet
-    cracked: toDo(card) && !isCrackedPile(card.location),
+    // "Cracked & waiting": a card to work on, not started or at Slab cracking (or at the pile's step elsewhere), not in the pile yet
+    cracked: toDo(card) && !isCrackedPile(card.location) && stageIndex(card.done ? null : card.stage) <= stageIndex(CRACKED_STAGE),
   };
 }
 

@@ -32,6 +32,7 @@ import { loadRefundPanel } from "@/lib/refund-facts";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
 import { currentStepsOf } from "@/lib/intake/stage-plan";
+import { isReceived } from "@/lib/intake/tracking/summaries";
 import { PREGRADE_SERVICE_IDS, pregradeCount } from "@/lib/pregrade";
 import { trackingCarrier } from "@/lib/tracking-carrier";
 import { ResendConfirmationButton } from "./resend-confirmation-button";
@@ -456,6 +457,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   refunded: isCardRefunded(c), refundBadge: cardRefundBadge(c),
                   // DO NOT WORK / DNG (its own tier 'dng'): never worked on either, same treatment, its own words
                   dng: !isCardRefunded(c) && isDngCard(c),
+                  // Arrived (Receiving): only then can it go in the CRACKED AND WAITING pile
+                  received: isReceived(c),
                 }))}
                 stageByCard={stageByCard}
               />

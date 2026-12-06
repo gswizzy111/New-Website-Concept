@@ -25,6 +25,8 @@ interface Card {
   refundBadge?: RefundBadge | null;
   /** DO NOT WORK / DNG (cards.tier 'dng', lib/intake/no-work.ts): not worked on, so no steps, Done or new round. */
   dng?: boolean;
+  /** Arrived through Receiving (lib/intake/tracking/summaries.ts isReceived); left out: as arrived. */
+  received?: boolean;
 }
 
 /**
@@ -55,7 +57,7 @@ export function RestorationStageUpdater({
   // Cards that can go in the CRACKED AND WAITING pile by hand: worked on, not done, not started or at Slab cracking
   const crackedIdx = (STAGES as readonly string[]).indexOf(CRACKED_STAGE);
   const canCrack = (card: Card) =>
-    !card.refunded && !card.dng && !card.completed && (STAGES as readonly string[]).indexOf(stageByCard[card.id] ?? "") < crackedIdx;
+    !card.refunded && !card.dng && !card.completed && card.received !== false && (STAGES as readonly string[]).indexOf(stageByCard[card.id] ?? "") < crackedIdx;
   const crackable = cards.filter(canCrack);
 
   /**
@@ -81,7 +83,8 @@ export function RestorationStageUpdater({
       }
       const refused = Array.isArray(data.results) ? data.results.filter((r: { ok?: boolean }) => r && r.ok === false) : [];
       if (refused.length) setError(refused.map((r: { name?: string | null; code?: string | null; message?: string }) => `${r.code ?? r.name ?? "Card"}: ${r.message ?? "Not moved."}`).join(" "));
-      if (typeof data.message === "string" && data.message) {
+      // What happened, when a card moved (a refusal alone is the error above)
+      if (typeof data.message === "string" && data.message && Number(data.changed) > 0) {
         setNotice(`${data.message}${Array.isArray(data.emailedOrders) && data.emailedOrders.length ? " Customer emailed." : ""}`);
       }
       router.refresh();

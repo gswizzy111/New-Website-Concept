@@ -601,7 +601,8 @@ test("a holder filled meanwhile (409 with what's in it): no 'Add anyway?', the l
 test("the picked card's buttons: Done (asks first), Take out (out of its bag only) and the step (a card to work on); taps", () => {
   assert.deepEqual(cardActions(card(1)), { done: true, takeout: false, step: true, cracked: true }, "in its bag: Done, the step and Cracked & waiting");
   assert.deepEqual(cardActions(card(1, at(CLAMP7))), { done: true, takeout: true, step: true, cracked: true });
-  assert.deepEqual(cardActions(card(1, atStep("Humidity Press"))), { done: true, takeout: false, step: true, cracked: true }, "at a step with no spot");
+  assert.deepEqual(cardActions(card(1, atStep("Humidity Press"))), { done: true, takeout: false, step: true, cracked: false }, "at a step with no spot (past the pile: no Cracked & waiting)");
+  assert.deepEqual(cardActions(card(1, atStep("Ready for Slab Crack"))).cracked, true, "at Slab cracking: Cracked & waiting");
   assert.deepEqual(cardActions(card(1, { ...at(CLAMP7), refunded: true })), { done: false, takeout: true, step: false, cracked: false });
   assert.deepEqual(cardActions(card(1, { awaiting: true, received: false })), { done: false, takeout: false, step: false, cracked: false });
   assert.deepEqual(cardActions(card(1, { done: true })), { done: false, takeout: false, step: false, cracked: false }, "done and back in its bag: nothing to do");
