@@ -21,7 +21,7 @@ import {
   returnShipMode, SENT_SHIPMENT_STATUSES, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView, TOGETHER_MIGRATION_ERROR,
   type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderLabelOnBag, type OrderReturnShipping, type PackingNext,
   type PackingResponse, type ReplaceReason, type ReturnShipMode, type ShipTogether, type TogetherBag,
-  isMissingShipmentsTable, type ManualShipmentResponse,
+  isListedCarrier, isMissingShipmentsTable, type ManualShipmentResponse,
 } from "@/lib/intake/shipping/types";
 import { trackingLink } from "@/lib/tracking-carrier";
 import { packagesPaidFor } from "@/lib/intake/packing-view";
@@ -2099,7 +2099,8 @@ export async function recordManualShipment(
   const at = now().toISOString();
   const packageId = mates.length ? crypto.randomUUID() : null;
   const carrierName = input.carrier;
-  const trackingUrl = trackingLink(input.trackingNumber, carrierName, null);
+  // (another carrier's name: a general tracking page, never a guess at USPS)
+  const trackingUrl = trackingLink(input.trackingNumber, isListedCarrier(carrierName) ? carrierName : "other", null);
   const rows = pkgBags.map((b, i) => {
     const prior = pendingReplacement(ctx.shipments, b.id);
     return {

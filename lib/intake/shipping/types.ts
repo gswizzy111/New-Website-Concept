@@ -904,6 +904,10 @@ export type ManualShipmentRequest = {
 /** The carriers offered on the form (any other name may be typed). */
 export const MANUAL_CARRIERS: readonly string[] = ["USPS", "UPS", "FedEx", "DHL"];
 
+/** A carrier on the form (USPS, UPS, FedEx, DHL): its tracking can be followed through Shippo; another name can't. */
+export const isListedCarrier = (name: string | null | undefined): boolean =>
+  !!name && MANUAL_CARRIERS.some((x) => x.toLowerCase() === name.trim().toLowerCase());
+
 /** The 200 answer of POST ship-manual: Mark shipped's answer, marked as entered by hand. */
 export type ManualShipmentResponse = MarkShippedResponse & { manual: true };
 
@@ -920,7 +924,9 @@ export function parseManualShipment(raw: unknown):
   | { ok: false; error: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "Send the carrier and the tracking number." };
   const b = raw as Record<string, unknown>;
-  const carrier = typeof b.carrier === "string" ? b.carrier.trim().replace(/\s+/g, " ") : "";
+  const typed = typeof b.carrier === "string" ? b.carrier.trim().replace(/\s+/g, " ") : "";
+  // (a listed carrier in its own spelling: "usps" is USPS)
+  const carrier = MANUAL_CARRIERS.find((x) => x.toLowerCase() === typed.toLowerCase()) ?? typed;
   if (!carrier) return { ok: false, error: "Choose the carrier." };
   if (carrier.length > 30) return { ok: false, error: "The carrier's name is too long (30 characters at most)." };
   const trackingNumber = cleanTrackingNumber(b.trackingNumber);
