@@ -710,6 +710,8 @@ test("a bag label and a whole-order label are never both bought: each route chec
   assert.ok(page.ok && page.body.shipment === null && page.body.packages.every((p) => p.status === "none"));
 
   // A bag label being bought: the order page claims, sees it, lets go
+  // (every bag finished: the order page refuses a first whole-order label while a tier bag isn't)
+  setCard("Eevee", { completed: true, completed_at: "2026-11-24T15:00:00+00:00" });
   await admin.from("bag_shipments").insert({ bag_id: B_GOLD, order_id: MIXED, status: "claimed", claimed_at: new Date().toISOString() });
   const o = await orderSvc.buyOrderReturnLabel(admin, { orderId: MIXED, body: { rateObjectId: "rate_priority_9" } }, { shippo: port, preview: false });
   assert.equal(o.status, 409);
