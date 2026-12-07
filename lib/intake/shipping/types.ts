@@ -899,6 +899,8 @@ export type ManualShipmentRequest = {
   service?: string;
   /** Other bags of the same order that went in the same package. */
   together?: string[];
+  /** Staff chose to ship this package on its own (a 'together' order: 409 `splitNeeded` without it). */
+  split?: boolean;
 };
 
 /** The carriers offered on the form (any other name may be typed). */

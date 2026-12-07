@@ -261,6 +261,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
     : null;
   // One label for the whole order only once every bag is finished (else each bag ships with its own as it is done)
   const everyBagFinished = bagRows.every((b) => b.doneCount >= b.cardCount);
+  // A bag has a label row of its own (bought, being bought, shipped, delivered; typed in by hand too): the
+  // whole-order label is only the other bags' package now, so it isn't replaced from here (the API refuses: 409)
+  const bagHasOwnLabel = bagRows.some((b) => !!b.shipment);
 
   // Every label to send cards in: the order's first, then each extra (lib/inbound-labels/rules.ts)
   const extraTrack = await extraTrackPromise;
@@ -978,7 +981,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   existingLabelUrl={wholeOrderLabelUrl}
                   insuranceType={order.insurance_type}
                   insuranceDeclaredValueCents={order.insurance_declared_value_cents}
-                  allowAnother={!!wholeOrderLabelUrl && !!returnShipping?.ready}
+                  allowAnother={!!wholeOrderLabelUrl && !!returnShipping?.ready && !bagHasOwnLabel}
                 />
               )}
               {orderLabelCover && <p className="mt-1.5 mb-2 text-xs font-semibold text-muted-foreground" data-order-label-covers>{orderLabelCover}</p>}

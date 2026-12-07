@@ -2,15 +2,16 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLink, LoaderCircle, PackageCheck, Printer, RotateCw, TriangleAlert, Truck } from "lucide-react";
+import { ExternalLink, Keyboard, LoaderCircle, PackageCheck, Printer, RotateCw, TriangleAlert, Truck } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { packCodePath } from "@/lib/intake/codes";
+import { ManualTrackingForm, postManualTracking, type ManualEntry } from "@/components/intake/manual-tracking-form";
 import {
-  bagRowPackages, buyOutcome, dayText, isLastPackage, lastPackageNote, markShippedQuestion, money, oneTapText, orderLabelPackageText, packagesPaidText,
-  packageStatus, packageWithText, partialQuestion, serviceName, shipModeLine, shipOutcome, splitQuestion, tierShipSummary, togetherMoneyLine, togetherQuestion,
-  trackingHref, whenText,
-  type PackageTone,
+  bagRowPackages, bagRowSent, buyOutcome, dayText, isLastPackage, isManualShipment, lastPackageNote, manualSplitNote, manualStaysText, markShippedQuestion, money,
+  oneTapText, orderLabelPackageText, packagesPaidText, packageStatus, packageWithText, partialQuestion, serviceName, shipModeLine, shipOutcome, splitQuestion,
+  tierShipSummary, togetherMoneyLine, togetherQuestion, trackingHref, whenText,
+  type ManualOutcome, type PackageTone,
 } from "@/lib/intake/packing-view";
 import {
   paidPackagesText, REPLACE_NOTE_MAX, REPLACE_REASONS, TOGETHER_MONEY_NOTE, type OrderBagLabel, type ReplaceReason, type ReturnShipMode,
@@ -49,6 +50,17 @@ import {
  * (data-tier-summary), in red when the order reads Shipped Back or Delivered
  * but a bag is still here. Ship together for the order's last bags says
  * buying it marks the order Shipped Back with that label's tracking.
+ *
+ * Tracking entered by hand (owner, Dec 7 2026: "allow me to input shipping
+ * info for certain parts of an order and have that tier shipped back with
+ * the other still not"): each row that can still buy its label (amber
+ * "outside order label" rows too) also offers "Enter tracking by hand" for
+ * a label made somewhere else, and Ship together offers "Enter tracking for
+ * ticked bags" (ManualTrackingForm: POST .../ship-manual, from the first
+ * ticked bag with `together`: the rest). It marks that package shipped and
+ * emails the customer the tracking; the other bags stay not shipped. A
+ * typed-in shipment has no label file: its row reads "Entered by hand" with
+ * the carrier, service and tracking, and has no Print label.
  */
 
 const TONE: Record<PackageTone, string> = {
@@ -61,6 +73,8 @@ const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-
 const primary = `inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-sm font-bold text-primary-foreground hover:opacity-90 disabled:opacity-50 ${focusRing}`;
 const outline = `inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-border bg-white px-3 text-sm font-bold text-foreground hover:border-primary/40 disabled:opacity-50 ${focusRing}`;
 const link = `inline-flex min-h-10 items-center gap-1 text-xs font-bold text-primary hover:underline ${focusRing}`;
+/** A secondary, quieter action ("Enter tracking by hand"). */
+const quiet = `inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50 ${focusRing}`;
 
 const api = (bagId: string) => `/api/admin/intake/bags/${encodeURIComponent(bagId)}`;
 
@@ -127,10 +141,14 @@ export function ReplaceReasonForm({ busy, onSubmit, onCancel, submitLabel = "Buy
   );
 }
 
-function BagRow({ row, customerEmail, paidService, splitting = false, alone = false, orderLabelMates = [] }: {
+function BagRow({ row, customerEmail, paidService, splitting = false, alone = false, orderLabelMates = [], leftOut = [], othersLeft = [] }: {
   row: OrderBagLabel;
   customerEmail: string | null;
   paidService: string | null;
+  /** A 'together' order: the other bags with no label yet (Bag IDs), which a package of this bag alone leaves out. */
+  leftOut?: readonly string[];
+  /** The order's other bags not shipped yet (Bag IDs): they stay not shipped when this one is. */
+  othersLeft?: readonly string[];
   /** The other bags that went in the whole-order label's package with this one (row.orderLabel): their Bag IDs. */
   orderLabelMates?: readonly string[];
   /**
@@ -144,14 +162,18 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
 }) {
   const packageCodes = row.packageBags.length ? [row.bagCode, ...row.packageBags.map((b) => b.bagCode)] : null;
   const router = useRouter();
-  const [busy, setBusy] = useState<null | "buy" | "ship">(null);
+  const [busy, setBusy] = useState<null | "buy" | "ship" | "manual">(null);
   const busyRef = useRef(false);
-  const [ask, setAsk] = useState<null | "buy" | "ship" | "another">(null);
+  const [ask, setAsk] = useState<null | "buy" | "ship" | "another" | "manual">(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string; labelUrl?: string | null } | null>(null);
   const s = row.shipment;
+  // Tracking typed in by hand (a label made somewhere else): no label file, so nothing to print
+  const manual = isManualShipment(s);
   // Went in the package of the order's whole-order label: shipped (or delivered) with that label, no label of its own
   const ol = row.orderLabel;
-  const status = packageStatus({ status: ol?.status ?? s?.status ?? "none", cardCount: row.cardCount, doneCount: row.doneCount });
+  const baseStatus = packageStatus({ status: ol?.status ?? s?.status ?? "none", cardCount: row.cardCount, doneCount: row.doneCount });
+  // (typed in, but Mark shipped didn't finish: there is no label, so not "Label bought")
+  const status = manual && !ol && s?.status === "purchased" ? { text: "Tracking saved, not shipped", tone: baseStatus.tone } : baseStatus;
   const href = s ? trackingHref(s) : null;
   const facts = s ? [serviceName(s), money(s.costCents)].filter(Boolean).join(" · ") : "";
   const olHref = ol ? trackingHref(ol) : null;
@@ -161,7 +183,7 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
   // Every label of its own prints from its row, before and after it ships (reprints too)
   const ownLabel = s?.labelUrl && (row.next === "print_and_ship" || row.next === "shipped" || row.next === "delivered") ? s.labelUrl : null;
 
-  async function run(kind: "buy" | "ship", fn: () => Promise<void>) {
+  async function run(kind: "buy" | "ship" | "manual", fn: () => Promise<void>) {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(kind);
@@ -193,6 +215,23 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
     router.refresh();
   });
 
+  // "Enter tracking by hand": split as the buy button does (a 'together' order's bag going on its own), or once staff said so
+  const canEnter = row.next === "buy";
+  const splitNote = (row.waiting || splitting) && leftOut.length ? manualSplitNote(leftOut) : null;
+  async function enter(entry: ManualEntry, split: boolean): Promise<ManualOutcome | null> {
+    let out = null as ManualOutcome | null;
+    await run("manual", async () => {
+      setNotice(null);
+      const answer = await postManualTracking(row.bagId, { ...entry, ...(split || row.waiting || splitting || alone ? { split: true } : {}) });
+      out = answer;
+      setNotice({ ok: answer.ok, text: answer.message });
+      // An error keeps the form (and what was typed) open to fix it; the page reloads either way
+      if (answer.ok) setAsk(null);
+      router.refresh();
+    });
+    return out;
+  }
+
   return (
     <li className="flex flex-col gap-1.5 px-3 py-3" data-bag-code={row.bagCode} aria-labelledby={`bag-${row.bagId}-title`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -206,7 +245,8 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
         {row.refundedOrder && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-800">Refunded order</span>}
       </div>
       {s && (s.trackingNumber || facts) && (
-        <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          {manual && <span className="rounded-full border border-border bg-secondary px-2 py-0.5 font-bold text-foreground" data-entered-by-hand>Entered by hand</span>}
           {facts && <span>{facts}</span>}
           {s.trackingNumber && (href ? (
             <a href={href} target="_blank" rel="noopener noreferrer" className="font-mono text-primary hover:underline break-all">{s.trackingNumber}</a>
@@ -242,6 +282,12 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
           <button type="button" onClick={() => setAsk("buy")} disabled={busy !== null} className={row.waiting || splitting ? outline : primary}>
             <PackageCheck className="size-4" strokeWidth={1.75} aria-hidden="true" />
             {row.waiting ? "Ship this bag now" : splitting ? "Ship this bag on its own" : "Buy return label for this bag"}
+          </button>
+        )}
+        {canEnter && ask !== "manual" && (
+          <button type="button" onClick={() => setAsk("manual")} disabled={busy !== null} className={quiet}>
+            <Keyboard className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            Enter tracking by hand
           </button>
         )}
         {ownLabel && <PrintLabel labelUrl={ownLabel} quiet={row.next !== "print_and_ship"} />}
@@ -297,6 +343,18 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
           onSubmit={(reason, note) => buy({ replace: { shipmentId: s.id, reason, ...(note ? { note } : {}) } })}
         />
       )}
+      {ask === "manual" && canEnter && (
+        <ManualTrackingForm
+          idPrefix={`manual-${row.bagId}`}
+          codes={[row.bagCode]}
+          customerEmail={customerEmail}
+          splitNote={splitNote}
+          staysNote={manualStaysText(othersLeft)}
+          busy={busy === "manual"}
+          onSubmit={enter}
+          onCancel={() => setAsk(null)}
+        />
+      )}
       {notice && (
         <div role={notice.ok ? "status" : "alert"} className={`rounded-lg border px-3 py-2 text-xs font-semibold break-words ${notice.ok ? "border-green-300 bg-green-50 text-green-900" : "border-red-300 bg-red-50 text-red-800"}`}>
           {notice.text}
@@ -318,7 +376,9 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
  * `together`: the others). Asks first, saying what the customer paid for;
  * when the ticked bags are every bag still to ship, also that buying it
  * marks them shipped and the order Shipped Back with that label's tracking
- * (the server does: BuyBagLabelResponse shippedNow).
+ * (the server does: BuyBagLabelResponse shippedNow). "Enter tracking for
+ * ticked bags": the ticked bags went in one package with a label made
+ * somewhere else (POST ship-manual on the first, `together`: the others).
  */
 function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, customerEmail }: {
   rows: OrderBagLabel[];
@@ -331,7 +391,7 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, cus
   const router = useRouter();
   const buyable = rows.filter((r) => r.next === "buy");
   const [ticked, setTicked] = useState<string[]>(() => suggested.filter((id) => buyable.some((r) => r.bagId === id)));
-  const [ask, setAsk] = useState(false);
+  const [ask, setAsk] = useState<null | "buy" | "manual">(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string; labelUrl?: string | null } | null>(null);
@@ -358,7 +418,7 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, cus
       });
       const out = buyOutcome(res.status, await res.json().catch(() => null));
       setNotice(out.ok ? { ok: true, text: out.message } : { ok: false, text: out.message, labelUrl: out.labelUrl });
-      setAsk(false);
+      setAsk(null);
       router.refresh();
     } catch {
       setNotice({ ok: false, text: "Couldn't reach the server. Check the connection, then try again." });
@@ -367,6 +427,30 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, cus
       setBusy(false);
     }
   }
+
+  // The ticked bags went in one package with a label made somewhere else: the tracking, from the first ticked bag
+  async function enterTogether(entry: ManualEntry, split: boolean): Promise<ManualOutcome | null> {
+    if (busyRef.current || chosen.length < 2) return null;
+    busyRef.current = true;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const [first, ...rest] = chosen;
+      const out = await postManualTracking(first.bagId, { ...entry, together: rest.map((r) => r.bagId), ...(split || leftOut.length ? { split: true } : {}) });
+      setNotice({ ok: out.ok, text: out.message });
+      if (out.ok) setAsk(null);
+      router.refresh();
+      return out;
+    } catch {
+      setNotice({ ok: false, text: "Couldn't reach the server. Check the connection, then try again." });
+      return null;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
+  // The order's other bags not shipped yet stay so
+  const staying = rows.filter((r) => !bagRowSent(r) && !ticked.includes(r.bagId)).map((r) => r.bagCode);
 
   return (
     <fieldset data-ship-together className="mb-3 flex flex-col gap-2 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
@@ -389,7 +473,7 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, cus
           );
         })}
       </div>
-      {ask ? (
+      {ask === "buy" ? (
         <div role="group" aria-label="Buy one label for the ticked bags" className="flex flex-col gap-2 rounded-lg border border-blue-200 bg-white p-3">
           <p className="text-sm text-blue-900">{leftOut.length ? partialQuestion(codes, leftOut) : togetherQuestion(codes, packagesPaid)} {oneTapText(paidService)}</p>
           {last && <p className="text-sm font-bold text-blue-900" data-last-package>{lastPackageNote(customerEmail)}</p>}
@@ -398,15 +482,32 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, cus
               {busy && <Spinner />}
               {busy ? "Buying the label…" : "Yes, buy one label"}
             </button>
-            <button type="button" onClick={() => setAsk(false)} disabled={busy} className={outline}>Cancel</button>
+            <button type="button" onClick={() => setAsk(null)} disabled={busy} className={outline}>Cancel</button>
           </div>
         </div>
+      ) : ask === "manual" && chosen.length >= 2 ? (
+        <ManualTrackingForm
+          idPrefix="manual-together"
+          codes={codes}
+          customerEmail={customerEmail}
+          splitNote={leftOut.length ? manualSplitNote(leftOut) : null}
+          staysNote={manualStaysText(staying)}
+          busy={busy}
+          onSubmit={enterTogether}
+          onCancel={() => setAsk(null)}
+        />
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setAsk(true)} disabled={busy || chosen.length < 2} className={primary}>
+          <button type="button" onClick={() => setAsk("buy")} disabled={busy || chosen.length < 2} className={primary}>
             <PackageCheck className="size-4" strokeWidth={1.75} aria-hidden="true" />
             {chosen.length >= 2 ? `Buy one label for ${chosen.length} bags` : "Tick 2 or more bags"}
           </button>
+          {chosen.length >= 2 && (
+            <button type="button" onClick={() => setAsk("manual")} disabled={busy} className={quiet}>
+              <Keyboard className="size-4" strokeWidth={1.75} aria-hidden="true" />
+              Enter tracking for ticked bags
+            </button>
+          )}
           <p className="text-xs text-blue-900">{togetherMoneyLine(packagesPaid)}</p>
         </div>
       )}
@@ -496,6 +597,8 @@ export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid,
             splitting={ready && together?.mode === "together" && rows.some((o) => o.bagId !== r.bagId && !o.shipment && !o.orderLabel)}
             alone={ready && (together?.suggested.length ?? 0) > 1 && !!together?.suggested.includes(r.bagId)}
             orderLabelMates={r.orderLabel ? inOrderLabel.filter((c) => c !== r.bagCode) : undefined}
+            leftOut={ready && together?.mode === "together" ? rows.filter((o) => o.bagId !== r.bagId && !o.shipment && !o.orderLabel).map((o) => o.bagCode) : []}
+            othersLeft={rows.filter((o) => o.bagId !== r.bagId && !bagRowSent(o)).map((o) => o.bagCode)}
           />
         ))}
       </ul>

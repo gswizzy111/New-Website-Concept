@@ -2,17 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  Ban, Check, CircleAlert, ExternalLink, ImageOff, LoaderCircle, PackageCheck, Printer, RotateCw, TriangleAlert, Truck, X,
+  Ban, Check, CircleAlert, ExternalLink, ImageOff, Keyboard, LoaderCircle, PackageCheck, Printer, RotateCw, TriangleAlert, Truck, X,
 } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { TierBadge } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { ReplaceReasonForm } from "@/components/intake/order-bag-labels";
+import { ManualTrackingForm, postManualTracking, type ManualEntry } from "@/components/intake/manual-tracking-form";
 import {
-  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, leftOutOf, markShippedQuestion, money, oneTapText, packageRows,
-  packagesHeadline, packState, partialQuestion, rateText, readError, refundedCheckSummary, serviceName, shipModeLine, shipOutcome, splitCheck, splitQuestion, STALE_RETRY_QUESTION,
-  togetherBuyText, togetherMoneyLine, trackingHref, whenText,
-  type CheckTone, type PackExtras, type PackFix, type PackState, type PackageTone,
+  buyOutcome, cardsText, checkMark, checkPasses, checkSummary, defaultRate, dngAddSummary, isManualShipment, leftOutOf, manualSplitNote, markShippedQuestion, money,
+  oneTapText, packageRows, packagesHeadline, packState, partialQuestion, rateText, readError, refundedCheckSummary, serviceName, shipModeLine, shipOutcome, splitCheck,
+  splitQuestion, STALE_RETRY_QUESTION, togetherBuyText, togetherMoneyLine, trackingHref, whenText,
+  type CheckTone, type ManualOutcome, type PackExtras, type PackFix, type PackState, type PackageTone,
 } from "@/lib/intake/packing-view";
 import { bagCodesText, type BagShipment, type PackingResponse, type ShipRate, type ShipTogether } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard } from "@/lib/intake/tracking/types";
@@ -26,9 +27,13 @@ import { DNG_BADGE_CLASSES, DNG_NOTE } from "@/lib/intake/no-work";
  * and Mark shipped, or the tracking once it has gone. Every tap is one
  * request (the button waits while it runs); the API's answer is shown as it
  * words it, then the page asks the API again (GET ship-label) for the state.
+ * When the label can be bought, "Enter tracking by hand" (smaller, below the
+ * buy) records a label made somewhere else (POST ship-manual, with the
+ * ticked bags) and marks the package shipped; a typed-in shipment has no
+ * label file, so it reads "Entered by hand" and offers no Print.
  */
 
-type Busy = null | "buy" | "rates" | "ship" | "reload";
+type Busy = null | "buy" | "rates" | "ship" | "reload" | "manual";
 type BuyBody = {
   rateObjectId?: string;
   retryStaleClaim?: boolean;
@@ -346,6 +351,14 @@ function LabelFacts({ shipment }: { shipment: BagShipment }) {
   const href = trackingHref(shipment);
   return (
     <dl className="mt-2 flex flex-col gap-1.5 text-[15px] text-foreground">
+      {isManualShipment(shipment) && (
+        <div className="flex flex-wrap gap-x-2">
+          <dt className="sr-only">Label</dt>
+          <dd>
+            <span data-entered-by-hand className="rounded-full border border-border bg-secondary px-2.5 py-0.5 text-xs font-bold text-foreground">Entered by hand</span>
+          </dd>
+        </div>
+      )}
       {(service || price) && (
         <div className="flex flex-wrap gap-x-2">
           <dt className="sr-only">Service and price</dt>
@@ -468,7 +481,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
   const [rates, setRates] = useState<ShipRate[] | null>(null);
   const [ratesError, setRatesError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another" | "split" | "partial">(null);
+  const [confirm, setConfirm] = useState<null | "ship" | "stale" | "another" | "split" | "partial" | "manual">(null);
   // A label that splits a 'together' order, waiting for "Yes" (what to post then)
   const [pendingBuy, setPendingBuy] = useState<BuyBody | null>(null);
   const [printed, setPrinted] = useState(false);
@@ -568,6 +581,30 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
       }
       await reload(true);
     });
+  }
+
+  /**
+   * "Enter tracking by hand": the package (this bag and the ticked ones)
+   * went with a label made somewhere else. Split as the buy does (it leaves
+   * out bags of a 'together' order, or a suggested bag was unticked), or
+   * once staff said it went on its own.
+   */
+  async function enterTracking(entry: ManualEntry, split: boolean): Promise<ManualOutcome | null> {
+    const dropped = (together?.suggested ?? []).some((id) => !joining.includes(id));
+    let out = null as ManualOutcome | null;
+    await run("manual", async () => {
+      setNotice(null);
+      const answer = await postManualTracking(bagId, { ...entry, ...withTicks, ...(split || leftOut.length || dropped ? { split: true } : {}) });
+      out = answer;
+      setNotice({ tone: answer.ok ? "ok" : "error", text: answer.message });
+      if (answer.ok) {
+        setConfirm(null);
+        setRates(null);
+        setTicked([]);
+      }
+      await reload(true);
+    });
+    return out;
   }
 
   function chooseRate() {
@@ -715,6 +752,30 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
         )}
       </>
     );
+  } else if (state.kind === "print_and_ship" && isManualShipment(state.shipment)) {
+    // Typed in by hand, but Mark shipped didn't finish: nothing to print, only Mark shipped
+    const s = state.shipment;
+    step = (
+      <>
+        <StateTitle tone="info" icon={<Keyboard className="size-5" strokeWidth={2} />}>Tracking entered by hand</StateTitle>
+        <LabelFacts shipment={s} />
+        <p className="mt-2 text-sm text-muted-foreground">The label was made somewhere else, so there&apos;s nothing to print here. It isn&apos;t marked shipped yet.</p>
+        {confirm === "ship" ? (
+          <Confirm
+            question={markShippedQuestion(extras.customerEmail, packageCodes)}
+            yes="Yes, mark shipped"
+            busy={busy === "ship"}
+            onYes={markShipped}
+            onNo={() => setConfirm(null)}
+          />
+        ) : (
+          <button type="button" onClick={() => setConfirm("ship")} disabled={busy !== null} className={`${bigPrimary} mt-4`}>
+            <Truck className="size-5 shrink-0" strokeWidth={2} aria-hidden="true" />
+            Mark shipped
+          </button>
+        )}
+      </>
+    );
   } else if (state.kind === "print_and_ship") {
     const s = state.shipment;
     step = (
@@ -834,6 +895,33 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
     );
   }
 
+  // A label made somewhere else (the post office, another site): smaller, below the buy
+  const manualCodes = [packing.bag.code, ...joining.map(codeOf)];
+  const manualOption = state.kind === "buy" ? (
+    <div data-manual-option className="mt-4 border-t border-border pt-4">
+      {confirm === "manual" ? (
+        <ManualTrackingForm
+          large
+          idPrefix="pack-manual"
+          codes={manualCodes}
+          customerEmail={extras.customerEmail}
+          splitNote={leftOut.length ? manualSplitNote(leftOut.map((o) => o.bagCode)) : null}
+          busy={busy === "manual"}
+          onSubmit={enterTracking}
+          onCancel={() => setConfirm(null)}
+        />
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">Shipped it with a label made somewhere else?</p>
+          <button type="button" onClick={() => setConfirm("manual")} disabled={busy !== null} className={`${smallButton} mt-2`}>
+            <Keyboard className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            {joining.length ? `Enter tracking by hand for ${joining.length + 1} bags` : "Enter tracking by hand"}
+          </button>
+        </>
+      )}
+    </div>
+  ) : null;
+
   // Another label for this bag (the package came back, was lost, the label can't be used): why first
   const current = packing.shipment;
   const anotherLabel = packing.canReplace && current && (state.kind === "print_and_ship" || state.kind === "shipped") ? (
@@ -868,6 +956,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
         )}
         {packing.outsideOrderLabel && <OutsideOrderLabel text={packing.outsideOrderLabel} orderStatus={packing.order.status} />}
         {step}
+        {manualOption}
         {anotherLabel}
       </section>
       <TheCheck packing={packing} extras={extras} />

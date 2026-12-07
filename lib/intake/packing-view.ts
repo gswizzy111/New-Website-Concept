@@ -608,3 +608,75 @@ export function lastPackageNote(email: string | null): string {
     ? `${head}, and emails the customer the tracking (${email}).`
     : `${head}. This order has no email address, so the customer won't be emailed.`;
 }
+
+// ─── Tracking entered by hand (owner, Dec 7 2026) ───────────────────────
+// ("allow me to input shipping info for certain parts of an order and have
+// that tier shipped back with the other still not": a bag shipped with a
+// label made somewhere else, POST /api/admin/intake/bags/<id>/ship-manual)
+
+/**
+ * The shipment was typed in by hand (a label made somewhere else): it has a
+ * tracking number but no label file here, so there is nothing to print.
+ */
+export function isManualShipment(s: Pick<BagShipment, "status" | "labelUrl" | "trackingNumber"> | null | undefined): boolean {
+  return !!s && !s.labelUrl && !!s.trackingNumber && s.status !== "claimed" && s.status !== "failed";
+}
+
+/**
+ * "Enter tracking by hand"'s confirm step: which bags it marks shipped, with
+ * what, and that the customer is emailed that tracking number.
+ */
+export function manualQuestion(
+  entry: { carrier: string; trackingNumber: string; service?: string | null },
+  codes: readonly string[],
+  email: string | null,
+): string {
+  const what = codes.length > 1 ? `bags ${bagCodesText(codes)} (one package)` : codes.length ? `bag ${codes[0]}` : "this bag";
+  const via = [entry.carrier, entry.service].map((x) => (x ?? "").trim()).filter(Boolean).join(" ");
+  const head = `Mark ${what} shipped with ${via ? `${via} ` : ""}tracking ${entry.trackingNumber}?`;
+  return email
+    ? `${head} This emails the customer that tracking number (${email}). No label is bought.`
+    : `${head} This order has no email address, so the customer won't be emailed the tracking. No label is bought.`;
+}
+
+/**
+ * A 'together' order (the customer asked for one package) whose typed-in
+ * package leaves bags out (`leftOut`: their Bag IDs): said before it is saved.
+ */
+export function manualSplitNote(leftOut: readonly string[]): string {
+  const head = "The customer asked for everything in one package.";
+  if (!leftOut.length) return `${head} ${TOGETHER_MONEY_NOTE}`;
+  const them = leftOut.length === 1 ? `Bag ${leftOut[0]} isn't` : `Bags ${bagCodesText(leftOut)} aren't`;
+  return `${head} ${them} in this one and ${leftOut.length === 1 ? "ships" : "ship"} later. ${TOGETHER_MONEY_NOTE}`;
+}
+
+/** The order's other bags still here (Bag IDs): only this package is marked shipped. Null when none. */
+export function manualStaysText(codes: readonly string[]): string | null {
+  if (!codes.length) return null;
+  return `Only this package is marked shipped: ${codes.length === 1 ? `bag ${codes[0]} stays` : `bags ${bagCodesText(codes)} stay`} not shipped.`;
+}
+
+export type ManualOutcome =
+  | { ok: true; message: string }
+  | {
+      ok: false;
+      message: string;
+      /** 409 for a 'together' order: posting again with split: true ships this package on its own. */
+      splitNeeded: boolean;
+      /** With splitNeeded: the Bag IDs this package leaves out. */
+      leftOut: string[];
+    };
+
+/** POST /api/admin/intake/bags/<id>/ship-manual's answer: the ready-to-show sentence, or the error as the API words it. */
+export function manualOutcome(status: number, body: unknown): ManualOutcome {
+  const b = obj(body);
+  if (status === 200 && b.shipment) {
+    return { ok: true, message: typeof b.message === "string" && b.message ? b.message : "Tracking saved and marked shipped." };
+  }
+  return {
+    ok: false,
+    message: typeof b.error === "string" && b.error ? b.error : `Couldn't save the tracking (HTTP ${status}). Reload to check.`,
+    splitNeeded: status === 409 && b.splitNeeded === true,
+    leftOut: Array.isArray(b.leftOut) ? b.leftOut.filter((x): x is string => typeof x === "string") : [],
+  };
+}

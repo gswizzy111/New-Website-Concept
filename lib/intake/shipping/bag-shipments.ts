@@ -2039,7 +2039,9 @@ export async function recordManualShipment(
   // Already a label (or a purchase) for this bag: the same number again is Mark shipped's repeat
   const live = liveShipmentOf(ctx.shipments, bag.id);
   if (live) {
-    if (live.tracking_number === input.trackingNumber && !together.length) return manual(await markBagShipped(admin, { bagId: bag.id, by: input.by }, deps), null);
+    // (its package's other bags ticked again with it, a double tap: the same repeat)
+    const inPackage = new Set(packageRowsOf(ctx.shipments, live).map((r) => r.bag_id));
+    if (live.tracking_number === input.trackingNumber && together.every((x) => inPackage.has(x))) return manual(await markBagShipped(admin, { bagId: bag.id, by: input.by }, deps), null);
     if (live.status === "claimed") return refuse(409, "A label for this bag is being bought right now. Wait a few seconds, then reload. Nothing was saved.", { inProgress: true });
     return refuse(409, `Bag ${bag.bag_code} already has a return label${live.tracking_number ? ` (tracking ${live.tracking_number})` : ""}. To ship it with another, use "Buy another return label" first. Nothing was saved.`);
   }
@@ -2083,14 +2085,11 @@ export async function recordManualShipment(
     }
   }
 
-  // The order back in the shop first (as buying the label does): the order's return label took other
-  // bags and set it Shipped Back or Delivered, or this bag's earlier label was set aside
-  let reopenedFrom: string | null = null;
-  if (cover && SENT_BACK.includes(order.status)) {
-    const reopened = await reopenAfterReplace(admin, order.id, { label_url: null, tracking_number: null }, null);
-    if (!reopened.ok) return refuse(500, `The order couldn't be set back to Completed for this package (${reopened.error}). Nothing was saved.`);
-    if (reopened.changed && reopened.from !== reopened.to) reopenedFrom = reopened.from;
-  } else if (pending && (SENT_BACK.includes(order.status) || (!!order.return_label_url && order.return_label_url === pending.label_url))) {
+  // The order back in the shop (as buying the label does): the order's return label took other bags and
+  // set it Shipped Back or Delivered (below, once this package's rows are saved), or this bag's earlier
+  // label was set aside (here, as buyBagLabel does before its claim)
+  const reopenForCover = !!cover && SENT_BACK.includes(order.status);
+  if (!reopenForCover && pending && (SENT_BACK.includes(order.status) || (!!order.return_label_url && order.return_label_url === pending.label_url))) {
     const reopened = await reopenOrder(admin, ctx, pending);
     if (!reopened.ok) return refuse(500, `The order couldn't be set back to Completed for this package (${reopened.error}). Nothing was saved.`);
   }
@@ -2116,6 +2115,21 @@ export async function recordManualShipment(
     if (insErr?.code === "23505") return refuse(409, "A label for this bag (or a bag ticked with it) was bought or entered meanwhile. Reload the page. Nothing was saved.", { inProgress: true });
     if (isMissingPackageColumn(insErr)) return refuse(409, TOGETHER_MIGRATION_ERROR.replace("Nothing was bought.", "Nothing was saved."), { packagesReady: false });
     return refuse(500, `Couldn't save the tracking (${insErr?.message ?? "no row"}). Nothing was saved.`);
+  }
+
+  // Only now, with this package's rows saved (as buyBagLabel reopens only after its claim): a save that
+  // fails leaves the order as it was, so the tracking check (ship-scan) never ships it again from the
+  // old label's tracking. If the order can't be reopened, the rows (nothing sent yet) are taken back.
+  let reopenedFrom: string | null = null;
+  if (reopenForCover) {
+    const reopened = await reopenAfterReplace(admin, order.id, { label_url: null, tracking_number: null }, null);
+    if (!reopened.ok) {
+      const ids = ((inserted ?? []) as { id: string }[]).map((r) => r.id);
+      const { error: undoErr } = await admin.from("bag_shipments").delete().in("id", ids).eq("status", "purchased");
+      if (undoErr) console.error("[bag tracking] typed-in rows not taken back:", undoErr.message);
+      return refuse(500, `The order couldn't be set back to Completed for this package (${reopened.error}). ${undoErr ? "Reload the page before trying again." : "Nothing was saved."}`);
+    }
+    if (reopened.changed && reopened.from !== reopened.to) reopenedFrom = reopened.from;
   }
 
   const codes = pkgBags.map((b) => b.bag_code);
