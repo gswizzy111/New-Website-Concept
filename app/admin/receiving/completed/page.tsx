@@ -132,7 +132,7 @@ export default async function CompletedBagsPage({ searchParams }: { searchParams
           <div>
             <h1 className="font-heading font-black text-3xl text-foreground">Completed</h1>
             <p className="text-muted-foreground text-sm mt-0.5 max-w-2xl">
-              Tier bags whose cards are all done, newest first. A finished bag never completes its order: mark the order completed once every card is done.
+              Tier bags whose cards are all done, newest first. A finished bag never completes its order: mark the order completed once every card is done. A bag leaves this list once its order is Completed, Shipped Back or Delivered.
             </p>
           </div>
           {unseen > 0 && (
@@ -156,7 +156,7 @@ export default async function CompletedBagsPage({ searchParams }: { searchParams
 
         {!missingTables && !error && bags.length === 0 && (
           <div className="rounded-xl border border-border bg-white p-8 text-center text-sm text-muted-foreground">
-            No completed bags yet. A bag shows up here once every card in it is done.
+            No completed bags yet. A bag shows up here once every card in it is done, and leaves once its order is completed.
           </div>
         )}
 
