@@ -389,8 +389,13 @@ test("one package for the whole order: the email lists every card, the order shi
   assert.ok(r.ok, JSON.stringify(r.body));
   if (!r.ok) return;
   assert.deepEqual(r.body.packageBags, ["CD-6003-S", "CD-6003-G"], "the bag tapped bought it (the lead), the others after it");
+  // The order's last package (owner, Dec 7 2026): marked shipped as it is bought, the order Shipped Back with its tracking
+  assert.deepEqual([r.body.shippedNow, r.body.orderStatus, r.body.shipment.status, r.body.shipment.trackingNumber], [true, "shipped_back", "shipped", "9400TOG1"]);
+  assert.equal(r.body.message, "One label bought for bags CD-6003-S + CD-6003-G, the order's last package. The order is marked Shipped Back with tracking 9400TOG1. The customer was emailed the tracking. Print the label and pack the bags together.");
+  assert.deepEqual([liveOf(P_G)!.status, liveOf(P_S)!.status], ["shipped", "shipped"]);
+  // Mark shipped after it: nothing new (no second email)
   const ship = await svc.markBagShipped(admin, { bagId: P_G, by: "gavin" }, { preview: false });
-  assert.ok(ship.ok && ship.body.orderShipped && ship.body.emailed);
+  assert.ok(ship.ok && ship.body.alreadyShipped && ship.body.orderShipped && !ship.body.emailed);
   assert.equal(sent.length, 1, "the shipped email only, not the status email too");
   assert.match(sent[0].html, /Everything comes back together in this one package: all 2 of your cards \(Lugia, Togepi\)\./);
   assert.deepEqual(eventsOf(PAIR, "bag_shipped").map((e) => [e.description, e.is_customer_visible]),
@@ -481,12 +486,16 @@ test("a 'together' order: a finished bag waits for the others, then one package;
 
   const r = await svc.buyBagLabel(admin, { bagId: T_G, by: "gavin", together: [T_S] }, opts(port));
   assert.ok(r.ok, JSON.stringify(r.body));
+  // One label for every bag (owner, Dec 7 2026): the order's last package, shipped as it is bought
+  if (r.ok) assert.deepEqual([r.body.shippedNow, r.body.orderStatus], [true, "shipped_back"]);
+  assert.deepEqual([orderRow(TOG).status, orderRow(TOG).tracking_number], ["shipped_back", "9400TOG1"]);
+  assert.equal(sent.length, 1, "one shipped email for the package");
   q = await queue.loadShipQueueBags(admin);
   const bought = q.bags.filter((b) => b.orderId === TOG);
-  assert.deepEqual(bought.map((b) => [b.bagCode, b.packageBags.map((x) => x.bagCode), b.shipment?.status]), [["CD-6002-G", ["CD-6002-S"], "purchased"]]);
+  assert.deepEqual(bought, [], "shipped: nothing left to print and Mark shipped in the queue");
   rs = await svc.loadOrderReturnShipping(admin, TOG);
   assert.deepEqual(rs.bags.map((b) => [b.bagCode, b.next, b.packageBags.map((x) => x.bagCode)]), [
-    ["CD-6002-G", "print_and_ship", ["CD-6002-S"]], ["CD-6002-S", "print_and_ship", ["CD-6002-G"]],
+    ["CD-6002-G", "shipped", ["CD-6002-S"]], ["CD-6002-S", "shipped", ["CD-6002-G"]],
   ]);
   assert.deepEqual(rs.history.map((h) => [h.packageBags?.map((b) => `${b.tierName} ${b.code}`), h.costCents]), [[["Gold CD-6002-G", "Silver CD-6002-S"], 985]]);
   assert.equal(calls.transactions.length, 1);
@@ -520,14 +529,20 @@ test("another label for a package: every bag is set aside, one new label for the
   const old = mock.store.table("bag_shipments").filter((s) => s.status === "replaced");
   assert.equal(old.length, 2, "both bags' rows set aside");
   const g = liveOf(P_G)!, s = liveOf(P_S)!;
-  assert.deepEqual([g.status, s.status, s.package_id === g.id, g.tracking_number], ["purchased", "purchased", true, "9400TOG2"]);
   assert.ok(g.replaces_id && s.replaces_id, "each bag's new row points back to its earlier one");
-  assert.equal(orderRow(PAIR).status, "completed", "back in the shop until the package ships again");
+  // The order went back to Completed when the package was set aside ...
   assert.deepEqual(eventsOf(PAIR, "return_label_replaced").map((e) => e.description),
     ["Return label for bags CD-6003-G + CD-6003-S (one package) set aside for another one (Came back to us: bad address) by gavin. Earlier label: USPS Priority Mail, tracking 9400TOG1. The order is back to Completed until the package ships again."]);
-  const ship = await svc.markBagShipped(admin, { bagId: P_S, by: "gavin" }, { preview: false });
-  assert.ok(ship.ok && ship.body.orderShipped);
+  // ... and the new label for both bags is the order's last package (owner, Dec 7 2026): shipped as it is bought,
+  // the order Shipped Back again with the new tracking, the customer emailed it once
+  assert.deepEqual([g.status, s.status, s.package_id === g.id, g.tracking_number], ["shipped", "shipped", true, "9400TOG2"]);
+  assert.deepEqual([r.body.shippedNow, r.body.orderStatus], [true, "shipped_back"]);
   assert.deepEqual([orderRow(PAIR).status, orderRow(PAIR).tracking_number], ["shipped_back", "9400TOG2"]);
+  assert.equal(sent.length, 2, "the first package's email, then the new label's");
+  assert.match(sent[1].html, /9400TOG2/);
+  const ship = await svc.markBagShipped(admin, { bagId: P_S, by: "gavin" }, { preview: false });
+  assert.ok(ship.ok && ship.body.alreadyShipped && ship.body.orderShipped && !ship.body.emailed);
+  assert.equal(sent.length, 2);
 });
 
 // ─── A package's bag a step behind, a stale package claim ───────────────
@@ -547,7 +562,10 @@ test("a bag whose save didn't reach it takes the lead's label; one whose lead wa
   const r = await svc.buyBagLabel(admin, { bagId: P_S, by: "gavin" }, opts(port));
   assert.ok(r.ok, JSON.stringify(r.body));
   assert.equal(calls.transactions.length, 1);
-  assert.deepEqual(shipmentsOf(P_S).map((s) => s.status).sort(), ["failed", "purchased"]);
+  // One label for the same two bags again: the order's last package, so shipped as it is bought (owner, Dec 7 2026)
+  if (r.ok) assert.deepEqual([r.body.packageBags, r.body.shippedNow], [["CD-6003-S", "CD-6003-G"], true]);
+  assert.deepEqual(shipmentsOf(P_S).map((s) => s.status).sort(), ["failed", "shipped"]);
+  assert.equal(liveOf(P_G)!.package_id, liveOf(P_S)!.package_id);
   assert.match(String(shipmentsOf(P_S).find((s) => s.status === "failed")!.error), /its package's purchase was given up/);
 });
 
@@ -634,13 +652,16 @@ test("a stale package purchase retried (from either bag, or two taps) buys ONE l
   assert.equal(good.calls.transactions.length, 1);
   assert.equal((good.calls.transactions[0] as Row).metadata, "Bags CD-6003-G CD-6003-S");
   const g = liveOf(P_G)!, s = liveOf(P_S)!;
-  assert.deepEqual([g.status, s.status, s.package_id === g.id, s.label_url === g.label_url], ["purchased", "purchased", true, true]);
+  // (the order's last package: shipped as it is bought, owner, Dec 7 2026)
+  assert.deepEqual([g.status, s.status, s.package_id === g.id, s.label_url === g.label_url], ["shipped", "shipped", true, true]);
+  assert.deepEqual([r.body.shippedNow, orderRow(PAIR).status, orderRow(PAIR).tracking_number], [true, "shipped_back", "9400TOG1"]);
   assert.deepEqual(mock.store.table("bag_shipments").filter((x) => x.status === "failed").map((x) => x.bag_id).sort(), [P_G, P_S].sort(), "both released claims kept as failed");
-  // The email lists both bags' cards
-  const ship = await svc.markBagShipped(admin, { bagId: P_G, by: "gavin" }, { preview: false });
-  assert.ok(ship.ok && ship.body.orderShipped);
+  // The email lists both bags' cards; Mark shipped after it sends nothing more
   assert.equal(sent.length, 1);
   assert.match(sent[0].html, /all 2 of your cards \(Lugia, Togepi\)/);
+  const ship = await svc.markBagShipped(admin, { bagId: P_G, by: "gavin" }, { preview: false });
+  assert.ok(ship.ok && ship.body.alreadyShipped && ship.body.orderShipped);
+  assert.equal(sent.length, 1);
 
   // Two retries at once (the lead's page and the member's): one label, the other waits on the claim
   seed();

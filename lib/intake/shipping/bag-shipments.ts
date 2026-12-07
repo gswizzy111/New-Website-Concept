@@ -779,7 +779,7 @@ function otherBags(c: BagContext, now: Date) {
  */
 function togetherWait(c: BagContext, others: ReturnType<typeof otherBags>): string | null {
   if (c.shipMode !== "together" || !c.packagesReady) return null;
-  const notReady = others.filter((o) => !o.st.live && o.st.checkBlock);
+  const notReady = others.filter((o) => !o.st.live && !o.st.orderLabel && o.st.checkBlock);
   if (!notReady.length) return null;
   const list = cardList(notReady.map((o) => `${o.bag.bag_code} (${o.doneCount < o.cardCount ? `${o.doneCount} of ${o.cardCount} done` : "a card is out of its bag"})`), 4);
   return `The customer asked for everything in one package, so this bag waits for ${list}. Keep it in the Ready to ship bin, or ship it now on its own.`;
@@ -1547,7 +1547,8 @@ export async function buyBagLabel(
     const inPackage = new Set(pkgBags.map((b) => b.id));
     const cc = ctx;
     const leftOut = cc.bags
-      .filter((b) => returning.has(b.id) && !inPackage.has(b.id) && !liveShipmentOf(cc.shipments, b.id))
+      // (a bag that went in the whole-order label's package has gone already)
+      .filter((b) => returning.has(b.id) && !inPackage.has(b.id) && !liveShipmentOf(cc.shipments, b.id) && !coversBag(cover, b.id))
       .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.bag_code.localeCompare(b.bag_code));
     if (leftOut.length) {
       const ready = leftOut.filter((b) => !shipCheckBlock(bagCheck({ ...cc, bag: b }), { refundedOrder: cc.refundedOrder }));

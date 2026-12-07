@@ -177,6 +177,13 @@ Rules for this repo:
 - **Completion notes email** (`lib/completion-notes-email.ts`) goes once per
   order: notes saved before the order is done are held and sent when it becomes
   completed, shipped_back or delivered; notes saved after go at once.
+- **Return labels by tier** (`lib/intake/shipping/bag-shipments.ts`): each tier
+  bag ships with its own label (`bag_shipments`) or several share one package
+  (Ship together). A whole-order label from the order page covers only the bags
+  whose cards were all done when it was bought (`orderLabelBagIds`); a bag
+  finished later gets its own label, which sets a Shipped Back or Delivered
+  order back to Completed until it ships. One label for the order's last bags
+  ships them at once: the order goes Shipped Back with that tracking.
 - **Kit orders**: a trigger stamps `shop_orders.shipped_at`. Cancel & Refund
   (`/api/admin/shop-orders/[id]/cancel`) claims the order as cancelled, refunds
   what Stripe still holds and restores the status if that fails (never voids a

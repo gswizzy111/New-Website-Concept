@@ -2,13 +2,14 @@
 
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ExternalLink, LoaderCircle, PackageCheck, Printer, RotateCw, Truck } from "lucide-react";
+import { ExternalLink, LoaderCircle, PackageCheck, Printer, RotateCw, TriangleAlert, Truck } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { packCodePath } from "@/lib/intake/codes";
 import {
-  buyOutcome, markShippedQuestion, money, oneTapText, packagesPaidText, packageStatus, packageWithText, partialQuestion, serviceName, shipModeLine, shipOutcome, splitQuestion,
-  togetherMoneyLine, togetherQuestion, trackingHref, whenText,
+  bagRowPackages, bagRowSent, buyOutcome, dayText, isLastPackage, lastPackageNote, markShippedQuestion, money, oneTapText, orderLabelPackageText, packagesPaidText,
+  packageStatus, packageWithText, partialQuestion, serviceName, shipModeLine, shipOutcome, splitQuestion, tierShipSummary, togetherMoneyLine, togetherQuestion,
+  trackingHref, whenText,
   type PackageTone,
 } from "@/lib/intake/packing-view";
 import {
@@ -36,6 +37,18 @@ import {
  * "Combining or splitting bags doesn't refund or charge the customer
  * anything". A 'together' order's finished bag that waits for the others
  * says so, and its button reads "Ship this bag now" (asks first).
+ *
+ * Several tiers, shipped at different times (owner, Dec 7 2026: "separate
+ * print buttons for each orders shipping label", "combine shipments into
+ * one", "it also has to be able to be seen that one order was already
+ * shipped"): every row with a label of its own has its own Print label
+ * (shipped and delivered too); a bag that went in the package of the order's
+ * whole-order label reads Shipped / Delivered with that label's tracking and
+ * its own Print label; a bag that label didn't take says so in amber and
+ * keeps its Buy. Above the rows, which tiers went and which didn't
+ * (data-tier-summary), in red when the order reads Shipped Back or Delivered
+ * but a bag is still here. Ship together for the order's last bags says
+ * buying it marks the order Shipped Back with that label's tracking.
  */
 
 const TONE: Record<PackageTone, string> = {
@@ -55,10 +68,11 @@ function Spinner() {
   return <LoaderCircle className="size-4 shrink-0 animate-spin motion-reduce:animate-none" strokeWidth={1.75} aria-hidden="true" />;
 }
 
-function PrintLabel({ labelUrl }: { labelUrl: string }) {
+/** One bag's label. `quiet`: the package already went (a reprint), so it isn't the row's main button. */
+function PrintLabel({ labelUrl, quiet = false }: { labelUrl: string; quiet?: boolean }) {
   const { status, print } = useLabelPrint(labelUrl, { fileName: "return-label.pdf" });
   return (
-    <button type="button" onClick={() => print()} disabled={status === "sharing"} className={primary}>
+    <button type="button" onClick={() => print()} disabled={status === "sharing"} className={quiet ? outline : primary}>
       {status === "sharing" ? <Spinner /> : <Printer className="size-4" strokeWidth={1.75} aria-hidden="true" />}
       Print label
     </button>
