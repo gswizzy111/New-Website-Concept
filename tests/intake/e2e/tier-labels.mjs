@@ -247,6 +247,59 @@ try {
     }
   }
 
+  // ── tier-labels-manual: one tier shipped with tracking typed in, the other still here ──
+  if (wanted("tier-labels-manual")) {
+    await seed();
+    const ctx = await newAdminContext(browser, { phone: false, appUrl: h.appUrl });
+    const page = await ctx.newPage();
+    try {
+      const before = goodTx(await dump()).length;
+      await open(page, `/admin/orders/${COMBO}`, rowOf(page, "CD-2951-S"));
+      const row = rowOf(page, "CD-2951-S");
+      await row.getByRole("button", { name: /^Enter tracking by hand$/ }).click();
+      await row.getByLabel("Carrier", { exact: true }).selectOption("USPS");
+      await row.getByLabel("Tracking number").fill("9400 1112 0260-0000 0000 77");
+      await row.getByRole("button", { name: /^Continue$/ }).click();
+      const ask = flat(await row.locator("[data-manual-tracking='confirm']").innerText().catch(() => ""));
+      check("manual: it asks first and says the customer is emailed", /email/i.test(ask) && /CD-2951-S/.test(ask), ask.slice(0, 300));
+      await page.locator("#shipping").screenshot({ path: path.join(OUT, "tier-labels-manual-ask-desktop.png") });
+      const r = await tapPost(page, row.getByRole("button", { name: /^Yes, mark shipped$/ }), `/api/admin/intake/bags/${CO_S}/ship-manual`);
+      let d = await dump();
+      let o = d.tables.orders.find((x) => x.id === COMBO);
+      const sRow = d.tables.bag_shipments.find((x) => x.bag_id === CO_S);
+      check("manual: Silver saved and shipped with the typed tracking, nothing bought", r.status === 200 && r.body?.manual === true && sRow?.status === "shipped"
+        && sRow?.tracking_number === "9400111202600000000077" && sRow?.label_url === null && sRow?.carrier === "USPS" && goodTx(d).length === before,
+        JSON.stringify({ status: r.status, msg: r.body?.message ?? r.body?.error, row: sRow && [sRow.status, sRow.tracking_number, sRow.label_url] }).slice(0, 300));
+      check("manual: the order is NOT Shipped Back (Gold still here)", o.status !== "shipped_back" && o.status !== "delivered", o.status);
+      check("manual: one shipped email with that tracking", shippedEmails(d, EMAIL_COMBO).length === 1 && /9400111202600000000077/.test(shippedEmails(d, EMAIL_COMBO)[0]?.html ?? ""), String(shippedEmails(d, EMAIL_COMBO).length));
+      check("manual: a staff-only line says it was typed in", d.tables.order_events.some((e) => e.order_id === COMBO && /Tracking entered by hand/.test(e.description ?? "") && e.is_customer_visible === false));
+      await open(page, `/admin/orders/${COMBO}`, rowOf(page, "CD-2951-G"));
+      const sText = await rowText(page, "CD-2951-S");
+      const gText = await rowText(page, "CD-2951-G");
+      check("manual: Silver reads Entered by hand, no Print label", /Entered by hand/.test(sText) && /9400111202600000000077/.test(sText) && (await rowOf(page, "CD-2951-S").getByRole("button", { name: /^Print label$/ }).count()) === 0, sText.slice(0, 300));
+      check("manual: Gold still offers Buy and Enter tracking", (await rowOf(page, "CD-2951-G").getByRole("button", { name: /^Buy return label for this bag$/ }).count()) === 1
+        && (await rowOf(page, "CD-2951-G").getByRole("button", { name: /^Enter tracking by hand$/ }).count()) === 1, gText.slice(0, 300));
+      await page.locator("#shipping").screenshot({ path: path.join(OUT, "tier-labels-manual-after-desktop.png") });
+
+      // The second tier typed in too: the order goes Shipped Back with ITS tracking
+      const g = rowOf(page, "CD-2951-G");
+      await g.getByRole("button", { name: /^Enter tracking by hand$/ }).click();
+      await g.getByLabel("Carrier", { exact: true }).selectOption("UPS");
+      await g.getByLabel("Tracking number").fill("1Z999AA10123456784");
+      await g.getByRole("button", { name: /^Continue$/ }).click();
+      const r2 = await tapPost(page, g.getByRole("button", { name: /^Yes, mark shipped$/ }), `/api/admin/intake/bags/${CO_G}/ship-manual`);
+      d = await dump();
+      o = d.tables.orders.find((x) => x.id === COMBO);
+      check("manual: last tier typed in -> order Shipped Back with its tracking", r2.status === 200 && o.status === "shipped_back" && o.tracking_number === "1Z999AA10123456784",
+        JSON.stringify({ status: r2.status, order: [o.status, o.tracking_number], msg: r2.body?.message ?? r2.body?.error }).slice(0, 300));
+      check("manual: two shipped emails in all (one per package)", shippedEmails(d, EMAIL_COMBO).length === 2, String(shippedEmails(d, EMAIL_COMBO).length));
+    } catch (e) {
+      check("tier-labels-manual ran to the end", false, e instanceof Error ? e.stack?.split("\n").slice(0, 3).join(" ") : String(e));
+    } finally {
+      await ctx.close();
+    }
+  }
+
   // ── tier-labels-phone ──
   if (wanted("tier-labels-phone")) {
     await seed();
