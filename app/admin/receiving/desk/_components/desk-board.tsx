@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { ArrowRight, CircleAlert, CircleCheck, LoaderCircle, PackageCheck, RotateCcw, TriangleAlert, X } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import * as api from "@/components/intake/scan/api";
+import { PlaceCardSearch } from "@/components/intake/place-card-search";
+import { PLACE_SEARCH_MIN_CARDS, filterPlaceCards } from "@/lib/intake/tracking/card-search";
 import type { TrackActionResponse } from "@/lib/intake/tracking/types";
 import { failedOutcome, outcomeOf, settledIds, type Outcome } from "../_lib/outcome";
 import type { DeskPanelCard } from "../_lib/view";
@@ -49,6 +51,7 @@ export function DeskBoard({ desk, cards, serverNow, empty }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [tick, setTick] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
   const dock = useRef<HTMLDivElement>(null);
   const running = useRef(false);
   const now = tick ?? serverNow;
@@ -75,7 +78,14 @@ export function DeskBoard({ desk, cards, serverNow, empty }: Props) {
   const selected = useMemo(() => cards.filter((c) => picked.has(c.id)), [cards, picked]);
   // Refunded and DO NOT WORK / DNG cards aren't worked on: the bulk Put and Done leave them out (Take out is on each card)
   const workable = useMemo(() => selected.filter((c) => !c.refunded && !c.dng), [selected]);
-  const allPicked = cards.length > 0 && selected.length === cards.length;
+  // The search box narrows the panels; "Select all" then picks the ones shown
+  const searchable = cards.length >= PLACE_SEARCH_MIN_CARDS;
+  const searching = searchable && query.trim() !== "";
+  const shown = useMemo(
+    () => (searching ? filterPlaceCards(cards, query, (c) => [c.code, c.name, c.details, c.tierName, c.customer, c.orderNumber]) : cards),
+    [cards, query, searching],
+  );
+  const allPicked = shown.length > 0 && shown.every((c) => picked.has(c.id));
 
   function toggle(id: string) {
     setPicked((s) => {
@@ -165,22 +175,43 @@ export function DeskBoard({ desk, cards, serverNow, empty }: Props) {
             {plural(cards.length, "card")} · newest on the desk first
             {refreshing && <span className="ml-2 inline-flex items-center gap-1"><LoaderCircle className="size-3.5 animate-spin motion-reduce:animate-none" strokeWidth={1.75} aria-hidden="true" />Updating</span>}
           </p>
-          <button
-            type="button"
-            onClick={() => setPicked(allPicked ? new Set() : new Set(cards.map((c) => c.id)))}
-            className={deskButtons.secondary}
-            aria-pressed={allPicked}
-          >
-            {allPicked ? "Clear selection" : `Select all ${cards.length}`}
-          </button>
+          {shown.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPicked((prev) => {
+                const next = new Set(prev);
+                for (const c of shown) {
+                  if (allPicked) next.delete(c.id);
+                  else next.add(c.id);
+                }
+                return next;
+              })}
+              className={deskButtons.secondary}
+              aria-pressed={allPicked}
+            >
+              {allPicked ? "Clear selection" : searching ? `Select all ${shown.length} shown` : `Select all ${cards.length}`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {searchable && (
+        <div className="mb-4 max-w-xl">
+          <PlaceCardSearch
+            value={query}
+            onChange={setQuery}
+            label={`Search the cards on ${desk.name}`}
+            shown={shown.length}
+            total={cards.length}
+          />
         </div>
       )}
 
       {cards.length === 0 ? (
         empty
-      ) : (
+      ) : shown.length === 0 ? null : (
         <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label={`Cards on ${desk.name}`}>
-          {cards.map((card, i) => (
+          {shown.map((card, i) => (
             <DeskCardPanel
               key={card.id}
               card={card}

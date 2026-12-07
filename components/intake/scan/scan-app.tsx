@@ -665,7 +665,7 @@ export function ScanApp({ initialLoc, initialShip, scanners = [], me = null }: S
           onCracked={() => tap("cracked")}
         />
       )}
-      {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} onReceived={(n) => void onReceived(n)} />}
+      {!hideContent && screen.kind === "list" && <CardListView list={screen.list} now={now} onPick={onPick} onReceived={(n) => void onReceived(n)} onScan={(text) => onInput(text, "wedge")} />}
       {!hideContent && screen.kind === "place" && <PlaceView place={screen.place} onOpenBag={(code) => onInput(code, "link")} />}
       {screen.kind === "ready" && <div data-screen="ready" hidden />}
 
