@@ -11,6 +11,8 @@ import { ReceiveAndPrint } from "@/components/intake/receive-and-print";
 import { DONE_TARGET, pickerChips } from "@/lib/intake/step-picker";
 import { DNG_BADGE_CLASSES } from "@/lib/intake/no-work";
 import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
+import { PLACE_SEARCH_MIN_CARDS, filterPlaceCards, looksLikeScannedLink } from "@/lib/intake/tracking/card-search";
+import { PlaceCardSearch } from "@/components/intake/place-card-search";
 import { cardsPregradeView, pregradeBannerTitle, unmarkedPregrades } from "@/lib/intake/tracking/pregrade";
 import type { TrackCardSummary, TrackSlotSummary } from "@/lib/intake/tracking/types";
 import { CardPhotos, cardPhotoLabel } from "./card-photos";
@@ -587,17 +589,38 @@ function CardPickItem({ card, kind, now, onPick }: { card: TrackCardSummary; kin
  * An order still Awaiting Cards: "Cards arrived: receive and print bag label"
  * (one tap receives the order and prints its bag labels; `onReceived` then
  * reads the order again) and a small "Open the order" (its scan landing).
+ * A place with 2+ cards (the Cracked pile, a desk) has a search box over
+ * its cards: the list narrows as staff type, Enter picks the only match,
+ * and a label scanned into the box that isn't one of them goes to `onScan`
+ * as any scan would.
  */
-export function CardListView({ list, now, onPick, onReceived }: {
+export function CardListView({ list, now, onPick, onReceived, onScan }: {
   list: CardList;
   now: number;
   onPick: (card: TrackCardSummary) => void;
   /** The order was received (or its labels printed) through the receive button. */
   onReceived?: (orderNumber: string) => void;
+  /** A label scanned into the search box that matches none of the cards (a holder's sign, a card elsewhere). */
+  onScan?: (text: string) => void;
 }) {
   const role = list.source;
   const bagList = role === "bag" || role === "order";
   const kind = bagList ? "bag" : role === "search" ? "search" : "place";
+  // The box's text belongs to the place it was typed for: another place's list starts empty
+  const [search, setSearch] = useState({ code: list.code, text: "" });
+  const searchable = kind === "place" && list.cards.length >= PLACE_SEARCH_MIN_CARDS;
+  const query = searchable && search.code === list.code ? search.text : "";
+  const cards = query ? filterPlaceCards(list.cards, query, cardSearchFields) : list.cards;
+  const groups = list.groups && query
+    ? list.groups.map((g) => ({ ...g, cards: filterPlaceCards(g.cards, query, cardSearchFields) })).filter((g) => g.cards.length > 0)
+    : list.groups;
+  function onSearchEnter() {
+    if (query.trim() && cards.length === 1) onPick(cards[0]);
+    else if (onScan && looksLikeScannedLink(query)) {
+      setSearch({ code: list.code, text: "" });
+      onScan(query.trim());
+    }
+  }
   const close = role === "search" ? list.close ?? [] : [];
   const bigTitle = role !== "search" ? list.title : list.cards.length ? searchHeading(list.title, list.cards.length, !!list.truncated) : `“${list.title}”`;
   const bagDue = role === "bag" && list.dueDate ? dueLine(list.dueDate) : null;
@@ -649,11 +672,21 @@ export function CardListView({ list, now, onPick, onReceived }: {
           </AdminLink>
         )}
       </div>
+      {searchable && (
+        <PlaceCardSearch
+          value={query}
+          onChange={(text) => setSearch({ code: list.code, text })}
+          onEnter={onSearchEnter}
+          label={`Search the cards in ${list.title}`}
+          shown={cards.length}
+          total={list.cards.length}
+        />
+      )}
       {list.cards.length > 0 ? (
-        <>
+        cards.length > 0 && <>
           <p className="px-1 text-base font-bold text-foreground">{TAP_TO_PICK}</p>
-          {list.groups ? (
-            list.groups.map((g) => {
+          {groups ? (
+            groups.map((g) => {
               const due = g.dueDate ? dueLine(g.dueDate) : null;
               const live = g.cards.filter((c) => !c.refunded && !c.dng);
               return (
@@ -673,7 +706,7 @@ export function CardListView({ list, now, onPick, onReceived }: {
             })
           ) : (
             <ul className="flex flex-col gap-3">
-              {list.cards.map((card) => <CardPickItem key={card.id} card={card} kind={kind} now={now} onPick={onPick} />)}
+              {cards.map((card) => <CardPickItem key={card.id} card={card} kind={kind} now={now} onPick={onPick} />)}
             </ul>
           )}
         </>
@@ -696,6 +729,11 @@ export function CardListView({ list, now, onPick, onReceived }: {
       )}
     </section>
   );
+}
+
+/** What a place's search box looks through (lib/intake/tracking/card-search.ts). */
+function cardSearchFields(card: TrackCardSummary) {
+  return [card.code, card.name, card.set, card.year, card.number, card.tierName, card.customer, card.orderNumber, card.bagCode];
 }
 
 // ─── A place with no card to show ───────────────────────────────────────
