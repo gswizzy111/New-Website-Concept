@@ -353,7 +353,7 @@ export async function readOrderLabelTimes(admin: SupabaseClient, order: Pick<Ord
  * was bought wasn't in that package (CD-2383, owner, Dec 7 2026: one tier
  * shipped, the other still here): it gets its own label.
  */
-function orderLabelBagIds(
+export function orderLabelBagIds(
   bags: readonly TrackBagRow[],
   cards: readonly OrdersContext["cards"][number][],
   refundedOrder: boolean,
@@ -1738,7 +1738,7 @@ export async function buyBagLabel(
     recovered: false,
     replaces,
   });
-  return shipIfLastPackage(admin, ctx, pkgBags, done, input.by, deps);
+  return shipIfLastPackage(admin, ctx, pkgBags, done, input.by, deps, replaces);
 }
 
 /**
@@ -1759,6 +1759,8 @@ async function shipIfLastPackage(
   done: ServiceAnswer<BuyBagLabelResponse>,
   by: string | null,
   deps: Deps,
+  /** The label this one replaces ("Buy another return label"), if any: its Shippo refund note stays in the message. */
+  replaces: BagShipmentRow | null = null,
 ): Promise<ServiceAnswer<BuyBagLabelResponse>> {
   if (!done.ok || pkgBags.length < 2 || done.body.existing) return done;
   const pkgIds = pkgBags.map((b) => b.id);
@@ -1774,6 +1776,7 @@ async function shipIfLastPackage(
     return { ...done, body: { ...done.body, message: `${done.body.message} It couldn't be marked shipped yet (${shipped.body.error}): tap Mark shipped.` } };
   }
   const tracking = shipped.body.shipment.trackingNumber;
+  const shippedBackAndEmailed = shipped.body.emailed && shipped.body.orderShipped && SENT_BACK.includes(shipped.body.orderStatus);
   return {
     ok: true,
     status: 200,
@@ -1784,10 +1787,11 @@ async function shipIfLastPackage(
       orderStatus: shipped.body.orderStatus,
       message: [
         `One label bought for bags ${bagCodesText(pkgBags.map((b) => b.bag_code))}, the order's last package.`,
-        shipped.body.orderShipped && SENT_BACK.includes(shipped.body.orderStatus)
-          ? `The order is marked Shipped Back${tracking ? ` with tracking ${tracking}` : ""}.`
-          : "",
-        shipped.body.emailed ? "The customer was emailed the tracking." : shipped.body.emailFailed ? "The customer's email didn't send." : "",
+        // Anything short of that (the order not set to Shipped Back, an email that didn't send): Mark shipped's own words, which say what
+        shippedBackAndEmailed
+          ? `The order is marked Shipped Back${tracking ? ` with tracking ${tracking}` : ""}. The customer was emailed the tracking.`
+          : shipped.body.message,
+        replaces && !replaces.shipped_at ? "The earlier label was never marked shipped: if it wasn't used, ask Shippo to refund it." : "",
         "Print the label and pack the bags together.",
       ].filter(Boolean).join(" "),
     },

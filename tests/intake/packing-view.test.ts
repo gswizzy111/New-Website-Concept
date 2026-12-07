@@ -280,3 +280,77 @@ test("packages paid for (orders.return_shipments_charged, NULL = one) and a refu
   assert.deepEqual(pv.refundedCheckSummary({ cards: [c(null, "refunded"), c("station", "not_done")] }), { ok: false, text: "1 of 2 in the bag" });
   assert.deepEqual(pv.refundedCheckSummary({ cards: [] }), { ok: false, text: "No card in this bag" });
 });
+
+// ─── Several tiers, shipped at different times (owner, Dec 7 2026) ─────
+
+test("the order page's bag rows: which tiers went, the packages, the whole-order label's cover", async () => {
+  const pv = await import("@/lib/intake/packing-view");
+  type Row = Parameters<typeof pv.tierShipSummary>[0][number] & Pick<import("@/lib/intake/shipping/types").OrderBagLabel, "packageBags">;
+  const ship = (status: BagShipment["status"], over: Partial<BagShipment> = {}) =>
+    ({ status, shippedAt: null, deliveredAt: null, packageId: null, ...over }) as BagShipment;
+  const orderLabel = (over: Partial<NonNullable<Row["orderLabel"]>> = {}): NonNullable<Row["orderLabel"]> => ({
+    labelUrl: "https://shippo.example/label.pdf", trackingNumber: "9400111", trackingUrl: null, carrier: "USPS", service: "Priority Mail",
+    boughtAt: "2026-11-28T17:00:00Z", deliveredAt: null, status: "shipped", ...over,
+  });
+  const row = (bagCode: string, tierName: string, over: Partial<Row> = {}): Row =>
+    ({ bagId: `id-${bagCode}`, bagCode, tierName, shipment: null, orderLabel: null, packageBags: [], ...over });
+
+  assert.equal(pv.dayText("2026-11-28T17:00:00Z"), "Sat, Nov 28");
+  assert.equal(pv.dayText("2026-12-06T03:00:00Z"), "Sat, Dec 5", "a New York day");
+  assert.equal(pv.dayText(null), null);
+  assert.equal(pv.dayText("not a date"), null);
+
+  // CD-2383: the whole-order label took Silver (delivered); Bronze, finished later, is still here; the order reads Delivered
+  const silver = row("CD-2383-S", "Silver", { orderLabel: orderLabel({ deliveredAt: "2026-12-06T18:00:00Z", status: "delivered" }) });
+  const bronze = row("CD-2383-B", "Bronze");
+  assert.equal(pv.bagRowSent(silver), true, "in the whole-order label's package: gone");
+  assert.equal(pv.bagRowSent(bronze), false);
+  assert.equal(pv.bagRowSent(row("X", "Gold", { shipment: ship("purchased") })), false, "a label bought, not shipped");
+  assert.equal(pv.bagRowSent(row("X", "Gold", { shipment: ship("delivered") })), true);
+
+  const split = pv.tierShipSummary([silver, bronze], "delivered");
+  assert.deepEqual(split, {
+    shipped: ["Silver CD-2383-S (Sat, Nov 28, delivered Sun, Dec 6)"],
+    notShipped: ["Bronze CD-2383-B"],
+    warning: "This order shows Delivered, but bag CD-2383-B hasn't shipped yet.",
+    text: "This order shows Delivered, but bag CD-2383-B hasn't shipped yet. Shipped: Silver CD-2383-S (Sat, Nov 28, delivered Sun, Dec 6). Not shipped yet: Bronze CD-2383-B.",
+  });
+  // Completed (Bronze's label bought, not shipped): no warning; a bag of its own label shipped
+  const own = pv.tierShipSummary([row("A-S", "Silver", { shipment: ship("shipped", { shippedAt: "2026-12-01T15:00:00Z" }) }), row("A-B", "Bronze", { shipment: ship("purchased") })], "completed");
+  assert.equal(own?.warning, null);
+  assert.equal(own?.text, "Shipped: Silver A-S (Tue, Dec 1). Not shipped yet: Bronze A-B (label bought, not shipped).");
+  // Shipped Back, two bags still here, none gone: the warning names both
+  assert.equal(
+    pv.tierShipSummary([row("B-S", "Silver"), row("B-B", "Bronze")], "shipped_back")?.warning,
+    "This order shows Shipped Back, but bags B-S + B-B haven't shipped yet.",
+  );
+  assert.equal(pv.tierShipSummary([row("C-S", "Silver"), row("C-B", "Bronze")], "completed"), null, "nothing gone, nothing claimed: no summary");
+  assert.equal(pv.tierShipSummary([silver, row("C-B", "Bronze", { shipment: ship("shipped") })], "shipped_back"), null, "every bag gone");
+  assert.equal(pv.tierShipSummary([bronze], "delivered"), null, "one bag: its row says it all");
+
+  // Packages: bags shipped together count once; so do the bags in the whole-order label's package
+  assert.deepEqual(pv.bagRowPackages([silver, bronze]), { sent: 1, total: 2, combined: false });
+  const both = [row("D-S", "Silver", { orderLabel: orderLabel() }), row("D-G", "Gold", { orderLabel: orderLabel() }), row("D-B", "Bronze")];
+  assert.deepEqual(pv.bagRowPackages(both), { sent: 1, total: 2, combined: true });
+  const together = [
+    row("E-S", "Silver", { shipment: ship("shipped", { packageId: "p1" }), packageBags: [{ bagId: "id-E-B", bagCode: "E-B", tierName: "Bronze" }] }),
+    row("E-B", "Bronze", { shipment: ship("shipped", { packageId: "p1" }), packageBags: [{ bagId: "id-E-S", bagCode: "E-S", tierName: "Silver" }] }),
+  ];
+  assert.deepEqual(pv.bagRowPackages(together), { sent: 1, total: 1, combined: true });
+
+  assert.equal(pv.orderLabelPackageText([]), "In the package of the order's return label");
+  assert.equal(pv.orderLabelPackageText(["D-G"]), "In the package of the order's return label, with bag D-G");
+  assert.equal(pv.orderLabelPackageText(["D-G", "D-P"]), "In the package of the order's return label, with bags D-G + D-P");
+  assert.equal(pv.orderLabelCoverText(["CD-2383-S"], ["CD-2383-B"]), "Covers bag CD-2383-S only. Bag CD-2383-B ships with its own label below.");
+  assert.equal(pv.orderLabelCoverText(["A", "B"], ["C", "D"]), "Covers bags A + B only. Bags C + D ship with their own labels below.");
+  assert.equal(pv.orderLabelCoverText([], ["A", "B"]), "None of the bags below went in this label's package. Bags A + B ship with their own labels below.");
+
+  // Ship together: the ticked bags are every bag still to ship (the rest gone): the order's last package
+  assert.equal(pv.isLastPackage([row("F-G", "Gold"), row("F-S", "Silver")], ["id-F-G", "id-F-S"]), true);
+  assert.equal(pv.isLastPackage([row("F-G", "Gold"), row("F-S", "Silver"), silver], ["id-F-G", "id-F-S"]), true, "the other bag went with the whole-order label");
+  assert.equal(pv.isLastPackage([row("F-G", "Gold"), row("F-S", "Silver"), bronze], ["id-F-G", "id-F-S"]), false, "Bronze still to ship");
+  assert.equal(pv.isLastPackage([row("F-G", "Gold"), row("F-S", "Silver"), row("F-B", "Bronze", { shipment: ship("purchased") })], ["id-F-G", "id-F-S"]), false, "a label bought, not shipped yet");
+  assert.equal(pv.isLastPackage([row("F-G", "Gold")], ["id-F-G"]), false, "one bag is not one label for several");
+  assert.match(pv.lastPackageNote("pat@example.com"), /Shipped Back with this label's tracking number, and emails the customer the tracking \(pat@example\.com\)\.$/);
+  assert.match(pv.lastPackageNote(null), /no email address/);
+});

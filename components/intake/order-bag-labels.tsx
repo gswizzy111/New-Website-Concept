@@ -7,7 +7,7 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { useLabelPrint } from "@/components/admin/labelife-print-button";
 import { packCodePath } from "@/lib/intake/codes";
 import {
-  bagRowPackages, bagRowSent, buyOutcome, dayText, isLastPackage, lastPackageNote, markShippedQuestion, money, oneTapText, orderLabelPackageText, packagesPaidText,
+  bagRowPackages, buyOutcome, dayText, isLastPackage, lastPackageNote, markShippedQuestion, money, oneTapText, orderLabelPackageText, packagesPaidText,
   packageStatus, packageWithText, partialQuestion, serviceName, shipModeLine, shipOutcome, splitQuestion, tierShipSummary, togetherMoneyLine, togetherQuestion,
   trackingHref, whenText,
   type PackageTone,
@@ -127,10 +127,12 @@ export function ReplaceReasonForm({ busy, onSubmit, onCancel, submitLabel = "Buy
   );
 }
 
-function BagRow({ row, customerEmail, paidService, splitting = false, alone = false }: {
+function BagRow({ row, customerEmail, paidService, splitting = false, alone = false, orderLabelMates = [] }: {
   row: OrderBagLabel;
   customerEmail: string | null;
   paidService: string | null;
+  /** The other bags that went in the whole-order label's package with this one (row.orderLabel): their Bag IDs. */
+  orderLabelMates?: readonly string[];
   /**
    * A 'together' order with other bags still to ship: this bag's own label
    * splits the customer's one package, so its button is "Ship this bag on its
@@ -147,9 +149,17 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
   const [ask, setAsk] = useState<null | "buy" | "ship" | "another">(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string; labelUrl?: string | null } | null>(null);
   const s = row.shipment;
-  const status = packageStatus({ status: s?.status ?? "none", cardCount: row.cardCount, doneCount: row.doneCount });
+  // Went in the package of the order's whole-order label: shipped (or delivered) with that label, no label of its own
+  const ol = row.orderLabel;
+  const status = packageStatus({ status: ol?.status ?? s?.status ?? "none", cardCount: row.cardCount, doneCount: row.doneCount });
   const href = s ? trackingHref(s) : null;
   const facts = s ? [serviceName(s), money(s.costCents)].filter(Boolean).join(" · ") : "";
+  const olHref = ol ? trackingHref(ol) : null;
+  const olService = ol ? serviceName(ol) : null;
+  const olShipped = ol ? dayText(ol.boughtAt) : null;
+  const olDelivered = ol ? dayText(ol.deliveredAt) : null;
+  // Every label of its own prints from its row, before and after it ships (reprints too)
+  const ownLabel = s?.labelUrl && (row.next === "print_and_ship" || row.next === "shipped" || row.next === "delivered") ? s.labelUrl : null;
 
   async function run(kind: "buy" | "ship", fn: () => Promise<void>) {
     if (busyRef.current) return;
@@ -192,7 +202,7 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
         </h3>
         <span className="text-xs text-muted-foreground">{row.cardCount === 1 ? "1 card" : `${row.cardCount} cards`}</span>
         {/* A refunded order's cards still go back to the customer, done or not: no "N of M done" before its label */}
-        {(!row.refundedOrder || s) && <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${TONE[status.tone]}`}>{status.text}</span>}
+        {(!row.refundedOrder || s || ol) && <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${TONE[status.tone]}`}>{status.text}</span>}
         {row.refundedOrder && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-bold text-red-800">Refunded order</span>}
       </div>
       {s && (s.trackingNumber || facts) && (
@@ -202,10 +212,28 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
             <a href={href} target="_blank" rel="noopener noreferrer" className="font-mono text-primary hover:underline break-all">{s.trackingNumber}</a>
           ) : <span className="font-mono break-all">{s.trackingNumber}</span>)}
           {s.shippedAt && <span>Shipped {whenText(s.shippedAt)}</span>}
+          {s.deliveredAt && <span>Delivered {whenText(s.deliveredAt)}</span>}
         </p>
       )}
+      {ol && (olService || ol.trackingNumber || olShipped || olDelivered) && (
+        <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+          {olService && <span>{olService}</span>}
+          {ol.trackingNumber && (olHref ? (
+            <a href={olHref} target="_blank" rel="noopener noreferrer" className="font-mono text-primary hover:underline break-all">{ol.trackingNumber}</a>
+          ) : <span className="font-mono break-all">{ol.trackingNumber}</span>)}
+          {olShipped && <span>Shipped {olShipped}</span>}
+          {olDelivered && <span>Delivered {olDelivered}</span>}
+        </p>
+      )}
+      {ol && <p className="text-xs font-bold text-blue-800" data-order-label-package>{orderLabelPackageText(orderLabelMates)}</p>}
       {packageCodes && <p className="text-xs font-bold text-blue-800" data-package-with>{packageWithText(row.packageBags.map((b) => b.bagCode))}</p>}
-      {row.next === "blocked" && row.blocked && <p className="text-xs text-muted-foreground break-words">{row.blocked}</p>}
+      {row.outsideOrderLabel && (
+        <p className="flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs font-bold text-amber-900 break-words" data-outside-order-label>
+          <TriangleAlert className="mt-px size-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+          <span>{row.outsideOrderLabel}</span>
+        </p>
+      )}
+      {row.next === "blocked" && row.blocked && !ol && <p className="text-xs text-muted-foreground break-words">{row.blocked}</p>}
       {row.next === "wait" && row.blocked && <p className="text-xs font-semibold text-amber-800 break-words">{row.blocked}</p>}
       {row.next === "buy" && row.waiting && <p className="text-xs font-semibold text-amber-800 break-words" data-together-waiting>{row.waiting}</p>}
 
@@ -216,7 +244,8 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
             {row.waiting ? "Ship this bag now" : splitting ? "Ship this bag on its own" : "Buy return label for this bag"}
           </button>
         )}
-        {row.next === "print_and_ship" && s?.labelUrl && <PrintLabel labelUrl={s.labelUrl} />}
+        {ownLabel && <PrintLabel labelUrl={ownLabel} quiet={row.next !== "print_and_ship"} />}
+        {ol && <PrintLabel labelUrl={ol.labelUrl} quiet />}
         {row.next === "print_and_ship" && ask !== "ship" && (
           <button type="button" onClick={() => setAsk("ship")} disabled={busy !== null} className={outline}>
             <Truck className="size-4" strokeWidth={1.75} aria-hidden="true" />
@@ -286,14 +315,18 @@ function BagRow({ row, customerEmail, paidService, splitting = false, alone = fa
 /**
  * "Ship together": the bags whose label can be bought now, ticked to go in
  * ONE package with one label (POST ship-label on the first ticked bag with
- * `together`: the others). Asks first, saying what the customer paid for.
+ * `together`: the others). Asks first, saying what the customer paid for;
+ * when the ticked bags are every bag still to ship, also that buying it
+ * marks them shipped and the order Shipped Back with that label's tracking
+ * (the server does: BuyBagLabelResponse shippedNow).
  */
-function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode }: {
+function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode, customerEmail }: {
   rows: OrderBagLabel[];
   suggested: readonly string[];
   packagesPaid: number | null;
   paidService: string | null;
   mode: ReturnShipMode;
+  customerEmail: string | null;
 }) {
   const router = useRouter();
   const buyable = rows.filter((r) => r.next === "buy");
@@ -305,8 +338,11 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode }: {
   if (buyable.length < 2) return null;
   const chosen = buyable.filter((r) => ticked.includes(r.bagId));
   const codes = chosen.map((r) => r.bagCode);
-  // A 'together' order: the bags still to ship that this label leaves out (then it's a split: asked, and posted with split: true)
-  const leftOut = mode === "together" ? rows.filter((r) => !r.shipment && !ticked.includes(r.bagId)).map((r) => r.bagCode) : [];
+  // A 'together' order: the bags still to ship that this label leaves out (then it's a split: asked, and posted with split: true).
+  // A bag that went in the whole-order label's package has gone already
+  const leftOut = mode === "together" ? rows.filter((r) => !r.shipment && !r.orderLabel && !ticked.includes(r.bagId)).map((r) => r.bagCode) : [];
+  // Every bag still to ship is ticked: the order's last package, shipped (and the order Shipped Back) as it is bought
+  const last = isLastPackage(rows, chosen.map((r) => r.bagId));
 
   async function buyTogether() {
     if (busyRef.current || chosen.length < 2) return;
@@ -356,6 +392,7 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode }: {
       {ask ? (
         <div role="group" aria-label="Buy one label for the ticked bags" className="flex flex-col gap-2 rounded-lg border border-blue-200 bg-white p-3">
           <p className="text-sm text-blue-900">{leftOut.length ? partialQuestion(codes, leftOut) : togetherQuestion(codes, packagesPaid)} {oneTapText(paidService)}</p>
+          {last && <p className="text-sm font-bold text-blue-900" data-last-package>{lastPackageNote(customerEmail)}</p>}
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={buyTogether} disabled={busy} className={primary}>
               {busy && <Spinner />}
@@ -388,10 +425,12 @@ function ShipTogetherBox({ rows, suggested, packagesPaid, paidService, mode }: {
   );
 }
 
-export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid, together }: {
+export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid, together, orderStatus = null }: {
   rows: OrderBagLabel[];
   customerEmail: string | null;
   paidService: string | null;
+  /** The order's status (orders.status): Shipped Back or Delivered with a bag still here is called out above the rows. */
+  orderStatus?: string | null;
   /** Packages back the customer paid for (packagesPaidFor: one per tier bag), null when no return shipping was paid. */
   packagesPaid: number | null;
   /**
@@ -402,14 +441,14 @@ export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid,
   together?: { mode: ReturnShipMode; ready: boolean; suggested: readonly string[] };
 }) {
   if (rows.length === 0) return null;
-  // Bags shipped together count as one package
-  const packages = new Map<string, OrderBagLabel>();
-  for (const r of rows) packages.set(r.shipment?.packageId ?? r.bagId, r);
-  const sentPackages = [...packages.values()].filter((r) => r.shipment?.status === "shipped" || r.shipment?.status === "delivered").length;
-  const combined = rows.some((r) => r.packageBags.length > 0);
+  // Bags shipped together count as one package; so do the bags that went in the whole-order label's package
+  const { sent: sentPackages, total: packageCount, combined } = bagRowPackages(rows);
   // More bags than packages paid for (an order from before per-tier shipping, a tier change): staff see it before buying
-  const short = packagesPaid !== null && packages.size > packagesPaid;
+  const short = packagesPaid !== null && packageCount > packagesPaid;
   const ready = !!together?.ready && rows.length > 1;
+  // Which tiers went and which didn't (one shipped, the other still here)
+  const summary = tierShipSummary(rows, orderStatus);
+  const inOrderLabel = rows.filter((r) => r.orderLabel).map((r) => r.bagCode);
   return (
     <section aria-labelledby="bag-labels-title" className="mt-1">
       <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-2">
@@ -419,17 +458,34 @@ export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid,
         <p className="text-xs font-semibold text-muted-foreground">
           <span className={short ? "text-amber-800" : undefined}>{packagesPaidText(packagesPaid)}</span>
           {rows.length > 1 && (combined
-            ? <> · {sentPackages} of {packages.size} {packages.size === 1 ? "package" : "packages"} shipped</>
+            ? <> · {sentPackages} of {packageCount} {packageCount === 1 ? "package" : "packages"} shipped</>
             : <> · {sentPackages} of {rows.length} shipped</>)}
         </p>
       </div>
+      {summary && (
+        <div
+          data-tier-summary
+          className={`mb-2 flex flex-col gap-1 rounded-lg border px-3 py-2 text-xs break-words ${summary.warning ? "border-red-300 bg-red-50 text-red-900" : "border-border bg-secondary/40 text-foreground"}`}
+        >
+          {summary.warning && (
+            <p className="flex items-start gap-1.5 text-sm font-bold" data-tier-summary-warning>
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span>{summary.warning}</span>
+            </p>
+          )}
+          {summary.shipped.length > 0 && (
+            <p><span className={`font-bold ${summary.warning ? "" : "text-green-800"}`}>Shipped:</span> {summary.shipped.join("; ")}.</p>
+          )}
+          <p><span className={`font-bold ${summary.warning ? "" : "text-amber-800"}`}>Not shipped yet:</span> {summary.notShipped.join("; ")}.</p>
+        </div>
+      )}
       {ready && together && (
         <div className="mb-2 flex flex-col gap-0.5 text-xs" data-ship-mode>
           <p className="font-bold text-foreground">{shipModeLine(together.mode)}</p>
           <p className="text-muted-foreground"><span data-packages-paid>{paidPackagesText(packagesPaid)}</span>. {TOGETHER_MONEY_NOTE}</p>
         </div>
       )}
-      {ready && together && <ShipTogetherBox rows={rows} suggested={together.suggested} packagesPaid={packagesPaid} paidService={paidService} mode={together.mode} />}
+      {ready && together && <ShipTogetherBox rows={rows} suggested={together.suggested} packagesPaid={packagesPaid} paidService={paidService} mode={together.mode} customerEmail={customerEmail} />}
       <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
         {rows.map((r) => (
           <BagRow
@@ -437,8 +493,9 @@ export function OrderBagLabels({ rows, customerEmail, paidService, packagesPaid,
             row={r}
             customerEmail={customerEmail}
             paidService={paidService}
-            splitting={ready && together?.mode === "together" && rows.some((o) => o.bagId !== r.bagId && !o.shipment)}
+            splitting={ready && together?.mode === "together" && rows.some((o) => o.bagId !== r.bagId && !o.shipment && !o.orderLabel)}
             alone={ready && (together?.suggested.length ?? 0) > 1 && !!together?.suggested.includes(r.bagId)}
+            orderLabelMates={r.orderLabel ? inOrderLabel.filter((c) => c !== r.bagCode) : undefined}
           />
         ))}
       </ul>

@@ -414,7 +414,9 @@ export async function buyOrderReturnLabel(
   } else {
     // A first label while a bag of a multi-bag order isn't finished would mark the order
     // Shipped Back with that tier still here (CD-2383): refused before the claim, nothing bought
-    const unfinished = await unfinishedBagsBlock(admin, order);
+    // (not when an earlier tap bought a label it couldn't save: that one is saved below, nothing new bought)
+    const pending = await readOrderClaim(admin, id);
+    const unfinished = pending.row && boughtOnClaim(pending.row) ? null : await unfinishedBagsBlock(admin, order);
     if (unfinished) return unfinished;
   }
 
