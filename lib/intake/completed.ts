@@ -63,6 +63,15 @@ export type CompletedBag = {
 /** The order statuses from which "Mark order completed" is offered. */
 const OPEN_STATUSES = ["received", "in_progress"];
 
+/**
+ * A bag leaves the Completed section (and its "New" count) once its order is
+ * done with: marked Completed, Shipped Back, Delivered, or cancelled (the
+ * owner, Dec 7 2026: "Take completed bags out of the completed bags section
+ * once they have been completed").
+ */
+export const FINISHED_ORDER_STATUSES = ["completed", "shipped_back", "delivered", "cancelled"] as const;
+const NOT_FINISHED = `(${FINISHED_ORDER_STATUSES.join(",")})`;
+
 /** True when the error means the intake migration hasn't been applied yet. */
 export function isMissingIntakeSchema(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
@@ -142,8 +151,9 @@ async function healOpenBags(admin: SupabaseClient): Promise<void> {
 }
 
 /**
- * Completed bags, newest completion first (`limit` of them), with each one's
- * cards and its order's progress. `missingTables` is true when the intake
+ * Completed bags of orders not finished yet (FINISHED_ORDER_STATUSES), newest
+ * completion first (`limit` of them), with each one's cards and its order's
+ * progress. `missingTables` is true when the intake
  * migration isn't applied yet (the page shows a notice instead).
  */
 export async function loadCompletedBags(limit = 50): Promise<{
@@ -158,15 +168,16 @@ export async function loadCompletedBags(limit = 50): Promise<{
   await healOpenBags(admin);
   const { data: bagRows, error } = await admin
     .from("tier_bags")
-    .select("id, order_id, bag_code, tier, received_on, due_date, completed_at, completion_seen_at")
+    .select("id, order_id, bag_code, tier, received_on, due_date, completed_at, completion_seen_at, orders!inner(status)")
     .not("completed_at", "is", null)
+    .not("orders.status", "in", NOT_FINISHED)
     .order("completed_at", { ascending: false })
     .order("id")
     .limit(limit + 1);
   if (error) {
     return { ...empty, missingTables: isMissingIntakeSchema(error), error: isMissingIntakeSchema(error) ? null : error.message };
   }
-  const page = ((bagRows ?? []) as BagRow[]).slice(0, limit);
+  const page = ((bagRows ?? []) as unknown as BagRow[]).slice(0, limit);
   const hasMore = (bagRows ?? []).length > limit;
   const unseen = await countUnseenCompletedBags();
   if (page.length === 0) return { bags: [], hasMore: false, unseen, missingTables: false, error: null };
@@ -233,14 +244,16 @@ export async function loadCompletedBags(limit = 50): Promise<{
 
 /**
  * Completed bags nobody has dismissed yet (the "New" badge and the admin nav
- * badge). 0 when the intake tables don't exist yet or the count fails.
+ * badge), of orders not finished yet (FINISHED_ORDER_STATUSES). 0 when the
+ * intake tables don't exist yet or the count fails.
  */
 export async function countUnseenCompletedBags(): Promise<number> {
   const { count, error } = await createAdminClient()
     .from("tier_bags")
-    .select("id", { count: "exact", head: true })
+    .select("id, orders!inner(status)", { count: "exact", head: true })
     .not("completed_at", "is", null)
-    .is("completion_seen_at", null);
+    .is("completion_seen_at", null)
+    .not("orders.status", "in", NOT_FINISHED);
   if (error) {
     if (!isMissingIntakeSchema(error)) console.error("[intake] unseen completed bags count failed:", error.message);
     return 0;
