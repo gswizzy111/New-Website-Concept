@@ -182,7 +182,7 @@ export const SCHEMA = {
     notNull: ["order_id", "status", "order_label", "claimed_at"],
     checks: {
       bag_shipments_status_check: (r) => ["claimed", "purchased", "shipped", "delivered", "failed", "voided", "replaced"].includes(r.status),
-      bag_shipments_label_shape: (r) => ["claimed", "failed", "voided"].includes(r.status) || r.label_url != null,
+      bag_shipments_label_shape: (r) => ["claimed", "failed", "voided"].includes(r.status) || r.label_url != null || r.tracking_number != null,
       bag_shipments_replaced_shape: (r) => r.status !== "replaced" || (r.replaced_at != null && ["came_back", "lost", "other"].includes(r.replaced_reason)),
       bag_shipments_order_row_shape: (r) => r.bag_id != null || (["claimed", "failed", "shipped", "delivered", "replaced"].includes(r.status) && !r.order_label),
       bag_shipments_cost_cents_check: (r) => r.cost_cents == null || r.cost_cents >= 0,

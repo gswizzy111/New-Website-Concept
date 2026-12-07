@@ -440,6 +440,15 @@ export async function buyOrderReturnLabel(
       return { status: 200, body: { labelUrl: now2.return_label_url, existing: true } };
     }
     if (now2.return_label_url) {
+      // A bag the order's label didn't take has its own label now: that label is only the other
+      // bags' package, and setting it aside would leave them unshipped. Checked before anything changes
+      const first = await bagLabelsLive(admin, id);
+      if (first.error || first.live) {
+        await dropClaim(admin, claim, first.error ? "Released: the bag labels couldn't be checked." : "Released: a bag has its own label.");
+        return first.error
+          ? { status: 500, body: { error: `Couldn't check this order's bag labels (${first.error}). Nothing was bought.` } }
+          : { status: 409, body: { error: "A bag of this order has its own return label, so the order's label isn't replaced from here. Nothing was bought or changed." } };
+      }
       const aside = await setAsideOrderLabel(admin, now2, replace!, { by, now });
       if (!aside.ok) {
         await dropClaim(admin, claim, `Released: the earlier label couldn't be set aside (${aside.error}).`);

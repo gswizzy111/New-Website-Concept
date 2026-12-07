@@ -133,7 +133,7 @@ export type ShipScanResult = {
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const LIVE = LIVE_SHIPMENT_STATUSES as readonly string[];
 /** The order's timeline line both sites write when the order page buys its label (bag-shipments.ts readOrderLabelTimes reads it too). */
-const LABEL_BOUGHT_LINE = "Return label purchased%";
+const LABEL_BOUGHT_LINE = "Return label purchased — %";
 /** A whole-order label's record in these statuses was set aside or never finished: its label is never used. */
 const NOT_A_LABEL = ["replaced", "voided", "failed", "claimed"];
 /** When the labels to check are more than one run's limit, each half hour starts further along the list. */

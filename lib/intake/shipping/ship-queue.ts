@@ -156,7 +156,7 @@ async function inChunks<T>(ids: readonly string[], read: (part: string[]) => Pro
 /** Statuses a whole-order label sets: the order went back, but a bag finished after the label may still be here. */
 const SENT_BACK = ["shipped_back", "delivered"];
 /** The order's timeline line both sites write when the order page buys its label (readOrderLabelTimes reads it too). */
-const LABEL_BOUGHT_EVENT = "Return label purchased%";
+const LABEL_BOUGHT_EVENT = "Return label purchased — %";
 /** Orders per page of the Shipped Back / Delivered read (each brings its bags, cards and bag labels). */
 const SENT_BACK_PAGE = 200;
 
