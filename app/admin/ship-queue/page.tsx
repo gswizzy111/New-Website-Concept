@@ -387,6 +387,19 @@ const BAG_STATE: Record<"purchased" | "claimed" | "stale" | "ready" | "work", { 
 };
 
 /**
+ * Why a bag of an order with a whole-order label is listed: that label
+ * (order page, old site) was bought before the bag was finished, so it
+ * didn't take it, though it may have set the order to Shipped Back or
+ * Delivered (CD-2383).
+ */
+function outsideOrderLabelText(orderStatus: string): string {
+  const says = orderStatus === "delivered" ? "Delivered" : orderStatus === "shipped_back" ? "Shipped Back" : null;
+  return says
+    ? `The order says ${says}, but this bag hasn't shipped: it wasn't finished when the order's return label was bought, so it needs its own label.`
+    : "This bag wasn't finished when the order's return label was bought, so it ships with its own label.";
+}
+
+/**
  * One bag of a restoration order (each bag ships on its own when it's done):
  * the same card as a whole order, with its Bag ID, its cards and a link to
  * its packing page (buy the label, print it, Mark shipped) instead of the
@@ -428,6 +441,9 @@ function BagEntry({ bag, now }: { bag: ShipQueueBag; now: Date }) {
             </div>
             {notScanned && (
               <p className="text-xs font-semibold text-amber-800 mb-1">{notScannedText(boughtAt)}</p>
+            )}
+            {bag.outsideOrderLabel && (
+              <p className="text-xs font-semibold text-amber-800 mb-1" data-outside-order-label>{outsideOrderLabelText(bag.orderStatus)}</p>
             )}
             {several && (
               <p className="text-xs font-bold text-blue-800 mb-1" data-ship-together>

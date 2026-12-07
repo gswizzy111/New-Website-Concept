@@ -132,6 +132,8 @@ export type ShipScanResult = {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const LIVE = LIVE_SHIPMENT_STATUSES as readonly string[];
+/** The order's timeline line both sites write when the order page buys its label (bag-shipments.ts readOrderLabelTimes reads it too). */
+const LABEL_BOUGHT_LINE = "Return label purchased%";
 /** A whole-order label's record in these statuses was set aside or never finished: its label is never used. */
 const NOT_A_LABEL = ["replaced", "voided", "failed", "claimed"];
 /** When the labels to check are more than one run's limit, each half hour starts further along the list. */
@@ -186,7 +188,7 @@ type OrderLabelRow = {
   id: string; order_number: string; status: string; return_label_url: string | null; tracking_number: string | null;
   outbound_tracking_number?: string | null; outbound_carrier?: string | null; updated_at?: string | null;
 };
-type RecordRow = { id: string; bag_id: string | null; order_id: string; status: string; label_url: string | null; purchased_at: string | null };
+type RecordRow = { id: string; bag_id: string | null; order_id: string; status: string; label_url: string | null; purchased_at: string | null; claimed_at: string | null };
 
 const SCAN_SHIPMENT_COLUMNS = "id, bag_id, order_id, status, tracking_number, carrier, label_url, claimed_at, purchased_at";
 const ORDER_LABEL_COLUMNS = "id, order_number, status, return_label_url, tracking_number, outbound_tracking_number, outbound_carrier, updated_at";
@@ -247,7 +249,12 @@ async function bagCandidates(admin: SupabaseClient): Promise<ScanCandidate[]> {
  * Left out: an order with a live bag label (the bag labels above: its
  * return_label_url is only their mirror), a label that is a bag's, a record
  * set aside (replaced / voided) or never finished, a purchase in progress,
- * and a label with no tracking number.
+ * a label with no tracking number, and a label a bag label was started
+ * after (CD-2383): a bag finished after the order's label was bought gets
+ * its own, and buying it sets the order back to Completed with the order's
+ * label still on it, so that label (long scanned) never marks the order
+ * Shipped Back again (with the customer's email) when the bag's purchase
+ * failed or its label was voided. The bag's own label ships the order.
  */
 async function orderCandidates(admin: SupabaseClient): Promise<ScanCandidate[]> {
   const read = (columns: string) => fetchAll<OrderLabelRow>((from, to) => admin.from("orders").select(columns)
@@ -264,9 +271,24 @@ async function orderCandidates(admin: SupabaseClient): Promise<ScanCandidate[]> 
   let records: RecordRow[] = [];
   try {
     records = await inChunks(orders.map((o) => o.id), (part) => fetchAll<RecordRow>((from, to) => admin.from("bag_shipments")
-      .select("id, bag_id, order_id, status, label_url, purchased_at").in("order_id", part).order("id").range(from, to)));
+      .select("id, bag_id, order_id, status, label_url, purchased_at, claimed_at").in("order_id", part).order("id").range(from, to)));
   } catch (e) {
     if (!isMissingShipmentsTable({ message: errText(e) })) throw e;
+  }
+  // When the label was bought, for an order with a bag label and no record of its whole-order label
+  // (the old site, or bought before the records): its newest "Return label purchased" line
+  const recordOf = (o: OrderLabelRow) => records.find((r) => r.order_id === o.id && !r.bag_id && !!r.label_url && r.label_url === o.return_label_url) ?? null;
+  const unrecorded = orders.filter((o) => !recordOf(o) && records.some((r) => r.order_id === o.id && r.bag_id)).map((o) => o.id);
+  let lines: { id: string; order_id: string; created_at: string }[] | null = [];
+  if (unrecorded.length) {
+    try {
+      lines = await inChunks(unrecorded, (part) => fetchAll<{ id: string; order_id: string; created_at: string }>((from, to) => admin.from("order_events")
+        .select("id, order_id, created_at").in("order_id", part).ilike("description", LABEL_BOUGHT_LINE).order("id").range(from, to)));
+    } catch (e) {
+      // Unknown: those orders wait for the next run (never shipped back from a label that may have gone)
+      console.error("[sync-shipped] when whole-order labels were bought wasn't read:", errText(e));
+      lines = null;
+    }
   }
   const out: ScanCandidate[] = [];
   for (const o of orders) {
@@ -279,6 +301,15 @@ async function orderCandidates(admin: SupabaseClient): Promise<ScanCandidate[]> 
     const tracking = outbound ?? (o.tracking_number?.trim() || null);
     if (!tracking) continue;
     const record = same.find((r) => !r.bag_id) ?? null;
+    // A bag label started after this label was bought: that bag wasn't in its package (bag labels are
+    // refused for the bags it took), so this label went already and the bag's own label ships the order
+    if (own.some((r) => r.bag_id)) {
+      if (!record && lines === null) continue;
+      const bought = record
+        ? Date.parse(record.purchased_at ?? record.claimed_at ?? "")
+        : Math.max(...(lines ?? []).filter((e) => e.order_id === o.id).map((e) => Date.parse(e.created_at)).filter((t) => !Number.isNaN(t)));
+      if (Number.isFinite(bought) && own.some((r) => r.bag_id && r.claimed_at && Date.parse(r.claimed_at) > bought)) continue;
+    }
     out.push({
       kind: "order", id: o.id, orderId: o.id, orderNumber: String(o.order_number), code: String(o.order_number), bagCodes: [], bagId: null,
       orderStatus: o.status, trackingNumber: tracking, carrier: outbound ? o.outbound_carrier ?? null : null,

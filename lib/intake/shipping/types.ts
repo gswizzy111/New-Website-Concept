@@ -873,3 +873,60 @@ export function cardList(names: readonly string[], max = 5): string {
   if (clean.length <= max) return clean.join(", ");
   return `${clean.slice(0, max).join(", ")} and ${clean.length - max} more`;
 }
+
+// ─── Tracking entered by hand (owner, Dec 7 2026) ────────────────────────────
+
+/**
+ * "Allow me to input shipping info for certain parts of an order and have
+ * that tier shipped back with the other still not" (the owner, Dec 7 2026):
+ * a bag (or several, one package) shipped with a label made somewhere else
+ * (the post office, another site). POST
+ * /api/admin/intake/bags/<bagId>/ship-manual with this body records it as
+ * that bag's shipment (no label file, `labelUrl` null) and marks it shipped
+ * at once, exactly as Mark shipped: the customer's email with the tracking,
+ * and the order goes Shipped Back only once every bag has gone. Needs
+ * supabase/migrations/20261207_manual_tracking.sql.
+ */
+export type ManualShipmentRequest = {
+  /** "USPS", "UPS", "FedEx", "DHL", or another carrier's name. */
+  carrier: string;
+  trackingNumber: string;
+  /** "Priority Mail" (optional). */
+  service?: string;
+  /** Other bags of the same order that went in the same package. */
+  together?: string[];
+};
+
+/** The carriers offered on the form (any other name may be typed). */
+export const MANUAL_CARRIERS: readonly string[] = ["USPS", "UPS", "FedEx", "DHL"];
+
+/** The 200 answer of POST ship-manual: Mark shipped's answer, marked as entered by hand. */
+export type ManualShipmentResponse = MarkShippedResponse & { manual: true };
+
+/** A tracking number as typed: spaces and dashes dropped, upper case; null when it can't be one. */
+export function cleanTrackingNumber(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const n = raw.replace(/[\s-]+/g, "").toUpperCase();
+  return /^[A-Z0-9]{8,40}$/.test(n) ? n : null;
+}
+
+/** The ship-manual body, checked: carrier, tracking number, service, other bags; an error in plain words otherwise. */
+export function parseManualShipment(raw: unknown):
+  | { ok: true; carrier: string; trackingNumber: string; service: string | null; together: string[] }
+  | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "Send the carrier and the tracking number." };
+  const b = raw as Record<string, unknown>;
+  const carrier = typeof b.carrier === "string" ? b.carrier.trim().replace(/\s+/g, " ") : "";
+  if (!carrier) return { ok: false, error: "Choose the carrier." };
+  if (carrier.length > 30) return { ok: false, error: "The carrier's name is too long (30 characters at most)." };
+  const trackingNumber = cleanTrackingNumber(b.trackingNumber);
+  if (!trackingNumber) return { ok: false, error: "Type the tracking number (8 to 40 letters and digits)." };
+  let service: string | null = null;
+  if (b.service !== undefined && b.service !== null && b.service !== "") {
+    if (typeof b.service !== "string" || b.service.trim().length > 60) return { ok: false, error: "The service is too long (60 characters at most)." };
+    service = b.service.trim().replace(/\s+/g, " ") || null;
+  }
+  const together = parseTogether(b.together);
+  if (!together.ok) return { ok: false, error: together.error };
+  return { ok: true, carrier, trackingNumber, service, together: together.bagIds };
+}

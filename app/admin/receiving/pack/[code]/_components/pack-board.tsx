@@ -269,6 +269,28 @@ function NoticeBox({ notice }: { notice: Notice | null }) {
   );
 }
 
+/**
+ * The order has a return label bought for the whole order (order page, old
+ * site), but this bag wasn't finished when it was bought, so it isn't in
+ * that package (CD-2383): the order may say Shipped Back or Delivered while
+ * this bag is still here. The API's sentence (`outsideOrderLabel`) says
+ * which bags that label took; this bag gets its own label as usual.
+ */
+function OutsideOrderLabel({ text, orderStatus }: { text: string; orderStatus: string }) {
+  const says = orderStatus === "delivered" ? "Delivered" : orderStatus === "shipped_back" ? "Shipped Back" : null;
+  return (
+    <div data-outside-order-label className="mb-4 flex items-start gap-3 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
+      <TriangleAlert className="mt-0.5 size-5 shrink-0 text-amber-700" strokeWidth={1.75} aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="font-heading text-lg font-black leading-tight">
+          {says ? `The order says ${says}, but this bag hasn't shipped` : "This bag isn't in the order's return label"}
+        </p>
+        <p className="mt-1 text-sm leading-snug break-words">{text}</p>
+      </div>
+    </div>
+  );
+}
+
 function Confirm({ question, yes, tone = "primary", busy, onYes, onNo }: {
   question: string;
   yes: string;
@@ -844,6 +866,7 @@ export function PackBoard({ initial, extras }: { initial: PackingResponse; extra
             {packing.notice}
           </p>
         )}
+        {packing.outsideOrderLabel && <OutsideOrderLabel text={packing.outsideOrderLabel} orderStatus={packing.order.status} />}
         {step}
         {anotherLabel}
       </section>
