@@ -19,7 +19,7 @@ import {
   isMissingPackageColumn, isPackageLead, LABEL_SHIPMENT_STATUSES, labelHistory,
   latestSentShipment, LIVE_SHIPMENT_STATUSES, liveBags, PACKAGE_COLUMNS, packageRowsOf, packageSummaries, REPLACEABLE_SHIPMENT_STATUSES, replaceReasonText, returningBags,
   returnShipMode, SENT_SHIPMENT_STATUSES, SHIP_BACK_FROM, SHIPMENT_COLUMNS, shipmentView, TOGETHER_MIGRATION_ERROR,
-  type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderReturnShipping, type PackingNext,
+  type BagShipmentRow, type BuyBagLabelResponse, type MarkShippedResponse, type OrderBagLabel, type OrderLabelOnBag, type OrderReturnShipping, type PackingNext,
   type PackingResponse, type ReplaceReason, type ReturnShipMode, type ShipTogether, type TogetherBag,
   isMissingShipmentsTable,
 } from "@/lib/intake/shipping/types";
@@ -71,6 +71,9 @@ export const SHIPMENTS_MIGRATION_ERROR =
 
 const ORDER_LABEL_ERROR =
   "This order's return label was already bought on the order page. It covers the whole order, so this bag doesn't need its own.";
+/** A whole-order label that took only the bags finished when it was bought: this bag was one of them. */
+const IN_ORDER_LABEL_ERROR =
+  "This bag already went in the package of the order's return label (bought on the order page), so it doesn't need its own.";
 
 /** After "Mark shipped", the tap that did it may still be emailing and shipping the order back: leave it that long. */
 const SHIP_BACK_SETTLE_MS = 60_000;
@@ -87,6 +90,10 @@ type OrderRow = ReturnLabelOrder & {
   status: string;
   return_label_url: string | null;
   tracking_number: string | null;
+  outbound_tracking_number?: string | null;
+  outbound_tracking_url?: string | null;
+  outbound_carrier?: string | null;
+  outbound_service_level?: string | null;
 };
 type ValueCard = { id: string; bag_id: string | null; status: string | null; card_name: string | null; estimated_value_cents: number | null };
 
@@ -107,6 +114,8 @@ type BagContext = {
    * is cancelled (bagLabelStatusBlock, shipCheckBlock's refundedOrder).
    */
   refundedOrder: boolean;
+  /** When the order's whole-order label was bought and delivered (readOrderLabelTimes), for which bags went in it. */
+  orderLabelTimes: OrderLabelTimes;
 };
 
 /** Whether the order is refunded, from its row (payment_status) and every card of it. */
@@ -256,7 +265,9 @@ async function loadBagContext(admin: SupabaseClient, bagId: string): Promise<Bag
   ]);
   if (orderRes.error) throw new Error(orderRes.error.message);
   if (!orderRes.data) return null;
+  const orderLabelTimes = await readOrderLabelTimes(admin, orderRes.data as OrderRow);
   return {
+    orderLabelTimes,
     bag: bag as TrackBagRow,
     order: orderRes.data as OrderRow,
     ctx,
@@ -291,12 +302,105 @@ function packageBagIds(shipments: readonly BagShipmentRow[], bagId: string): str
 const packageMetadata = (bags: readonly { bag_code: string }[]) =>
   bags.length === 1 ? bagMetadata(bags[0]) : `Bags ${bags.map((b) => b.bag_code).join(" ")}`;
 
-/** A label bought for the whole order (order page or old site), not by a bag: it covers every bag. */
-function wholeOrderLabel(order: Pick<OrderRow, "return_label_url" | "tracking_number">, shipments: readonly BagShipmentRow[]) {
+/** A label bought for the whole order (order page or old site), not by a bag: it covers the bags finished when it was bought (orderLabelCover). */
+function wholeOrderLabel(order: Pick<OrderRow, "return_label_url" | "tracking_number" | "outbound_tracking_number">, shipments: readonly BagShipmentRow[]) {
   if (!order.return_label_url) return null;
   if (shipments.some((s) => s.order_label && LIVE_SHIPMENT_STATUSES.includes(s.status))) return null;
   if (shipments.some((s) => s.label_url === order.return_label_url)) return null;
-  return { labelUrl: order.return_label_url, trackingNumber: order.tracking_number ?? null };
+  return { labelUrl: order.return_label_url, trackingNumber: order.tracking_number ?? order.outbound_tracking_number ?? null };
+}
+
+/** When the order's whole-order label was bought, and delivered (null when not known), and its tracking number. */
+export type OrderLabelTimes = { boughtAt: string | null; deliveredAt: string | null; trackingNumber: string | null };
+const NO_LABEL_TIMES: OrderLabelTimes = { boughtAt: null, deliveredAt: null, trackingNumber: null };
+
+/**
+ * When the order's whole-order label (orders.return_label_url, when it is
+ * not a bag's) was bought: its record (the order page's row with no bag),
+ * else the order's timeline ("Return label purchased", both sites write
+ * it); and when the timeline says it was delivered ("Marked Delivered"
+ * since). A read that fails leaves the time unknown (the label then covers
+ * every bag, as before). Reads only when the order has such a label.
+ */
+export async function readOrderLabelTimes(admin: SupabaseClient, order: Pick<OrderRow, "id" | "return_label_url">): Promise<OrderLabelTimes> {
+  if (!order.return_label_url) return NO_LABEL_TIMES;
+  const [rec, bought, delivered] = await Promise.all([
+    admin.from("bag_shipments").select("purchased_at, claimed_at, tracking_number")
+      .eq("order_id", order.id).is("bag_id", null).eq("label_url", order.return_label_url).order("claimed_at", { ascending: false }).limit(1),
+    admin.from("order_events").select("created_at, description")
+      .eq("order_id", order.id).ilike("description", "Return label purchased%").order("created_at", { ascending: false }).limit(1),
+    admin.from("order_events").select("created_at")
+      .eq("order_id", order.id).ilike("description", "Marked Delivered%").order("created_at"),
+  ]);
+  if (rec.error && !isMissingShipmentsTable(rec.error)) console.error("[order label] its record wasn't read:", rec.error.message);
+  if (bought.error) console.error("[order label] when it was bought wasn't read:", bought.error.message);
+  if (delivered.error) console.error("[order label] when it was delivered wasn't read:", delivered.error.message);
+  const row = (rec.error ? null : (rec.data ?? [])[0]) as { purchased_at: string | null; claimed_at: string; tracking_number: string | null } | undefined;
+  const event = (bought.error ? null : (bought.data ?? [])[0]) as { created_at: string; description: string | null } | undefined;
+  const boughtAt = row?.purchased_at ?? row?.claimed_at ?? event?.created_at ?? null;
+  const deliveredAt = ((delivered.error ? [] : delivered.data ?? []) as { created_at: string }[])
+    .map((e) => e.created_at)
+    .find((at) => !boughtAt || Date.parse(at) >= Date.parse(boughtAt)) ?? null;
+  const tracking = row?.tracking_number ?? event?.description?.match(/Tracking:\s*([A-Za-z0-9]+)/)?.[1] ?? null;
+  return { boughtAt, deliveredAt, trackingNumber: tracking };
+}
+
+/**
+ * The bags the order's whole-order label went with: each returning bag
+ * whose every card was done by the time it was bought. Null: every bag (the
+ * order ships one bag, it is refunded and its cards go back as they are, or
+ * when the label was bought isn't known). A bag finished after the label
+ * was bought wasn't in that package (CD-2383, owner, Dec 7 2026: one tier
+ * shipped, the other still here): it gets its own label.
+ */
+function orderLabelBagIds(
+  bags: readonly TrackBagRow[],
+  cards: readonly OrdersContext["cards"][number][],
+  refundedOrder: boolean,
+  boughtAt: string | null,
+): string[] | null {
+  const returning = returningBags(bags, cards, refundedOrder);
+  if (!boughtAt || refundedOrder || returning.length < 2) return null;
+  const at = Date.parse(boughtAt);
+  const ids = returning.filter((b) => cards
+    .filter((x) => x.bag_id === b.id && x.status !== "refunded")
+    .every((x) => !!x.completed && (!x.completed_at || Date.parse(x.completed_at) <= at)))
+    .map((b) => b.id);
+  return ids.length === returning.length ? null : ids;
+}
+
+type OrderLabelCover = { label: { labelUrl: string; trackingNumber: string | null }; bagIds: string[] | null };
+type CoverContext = Pick<BagContext, "order" | "shipments" | "bags" | "ctx" | "refundedOrder" | "orderLabelTimes">;
+
+/** The order's whole-order label (wholeOrderLabel) and the bags in its package (orderLabelBagIds), or null. */
+function orderLabelCover(c: CoverContext): OrderLabelCover | null {
+  const label = wholeOrderLabel(c.order, c.shipments);
+  if (!label) return null;
+  const cards = c.ctx.cards.filter((x) => x.order_id === c.order.id);
+  return { label, bagIds: orderLabelBagIds(c.bags, cards, c.refundedOrder, c.orderLabelTimes.boughtAt) };
+}
+
+const coversBag = (cover: OrderLabelCover | null, bagId: string) => !!cover && (!cover.bagIds || cover.bagIds.includes(bagId));
+
+/** The bags that went in the whole-order label's package, for "every bag has shipped". */
+function sentWithOrderLabel(c: CoverContext): string[] {
+  const cover = orderLabelCover(c);
+  if (!cover) return [];
+  return cover.bagIds ?? c.bags.map((b) => b.id);
+}
+
+/** Why a bag of the whole-order label's package needs no label of its own. */
+const inOrderLabelText = (cover: OrderLabelCover) => (cover.bagIds ? IN_ORDER_LABEL_ERROR : ORDER_LABEL_ERROR);
+
+/** "Sat, Nov 28" (New York), for the bag rows' plain sentences. */
+const dayText = (iso: string) => new Date(iso).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" });
+
+/** The sentence on a bag the whole-order label didn't take (it wasn't finished when that label was bought). */
+function outsideOrderLabelText(c: BagContext, cover: OrderLabelCover): string {
+  const went = (cover.bagIds ?? []).map((id) => c.bags.find((b) => b.id === id)?.bag_code).filter(Boolean) as string[];
+  const when = c.orderLabelTimes.boughtAt ? ` on ${dayText(c.orderLabelTimes.boughtAt)}` : "";
+  const took = went.length ? ` (it took ${went.length === 1 ? "bag" : "bags"} ${bagCodesText(went)})` : "";
+  return `Not shipped yet. The order's return label was bought${when}${took}, before this bag was finished, so this bag needs its own label. If its cards did go in that package, don't buy another.`;
 }
 
 const orderCards = (c: BagContext) => c.ctx.cards.filter((x) => x.order_id === c.order.id);
@@ -562,7 +666,7 @@ async function shipBackIfDone(
 ): Promise<ShipBack> {
   let status = c.order.status;
   const none = (problem: string | null = null): ShipBack => ({ orderShipped: isSentBack(status), orderStatus: status, changed: false, statusEmailed: false, problem });
-  if (!SHIP_BACK_FROM.includes(status) || !everyBagShipped(c.bags, c.ctx.cards, shipments)) return none();
+  if (!SHIP_BACK_FROM.includes(status) || !everyBagShipped(c.bags, c.ctx.cards, shipments, sentWithOrderLabel({ ...c, shipments: [...shipments] }))) return none();
   const tracking = (last.shipment ?? latestSentShipment(shipments))?.tracking_number ?? null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await setOrderStatus({
@@ -602,7 +706,7 @@ async function shipBackIfDone(
  */
 async function retryShipBack(admin: SupabaseClient, c: BagContext, shipments: readonly BagShipmentRow[], now: Date, by: string | null): Promise<ShipBack> {
   const unchanged: ShipBack = { orderShipped: isSentBack(c.order.status), orderStatus: c.order.status, changed: false, statusEmailed: false, problem: null };
-  if (!SHIP_BACK_FROM.includes(c.order.status) || !everyBagShipped(c.bags, c.ctx.cards, shipments)) return unchanged;
+  if (!SHIP_BACK_FROM.includes(c.order.status) || !everyBagShipped(c.bags, c.ctx.cards, shipments, sentWithOrderLabel({ ...c, shipments: [...shipments] }))) return unchanged;
   const last = latestSentShipment(shipments);
   if (!last) return unchanged;
   if (last.shipped_at && now.getTime() - Date.parse(last.shipped_at) < SHIP_BACK_SETTLE_MS) return unchanged;
@@ -622,9 +726,13 @@ function baseBagState(c: BagContext, now: Date) {
   const check = bagCheck(c);
   const live = liveShipmentOf(c.shipments, c.bag.id);
   const failed = !live ? [...c.shipments].reverse().find((s) => s.bag_id === c.bag.id && s.status === "failed") ?? null : null;
-  const orderLabel = live ? null : wholeOrderLabel(c.order, c.shipments);
+  const cover = live ? null : orderLabelCover(c);
+  // In the whole-order label's package: nothing to buy. Not in it (finished later): its own label, even
+  // when that label set the order to Shipped Back or Delivered (the purchase sets it back to Completed)
+  const orderLabel = cover && coversBag(cover, c.bag.id) ? cover.label : null;
+  const outside = cover && !orderLabel ? outsideOrderLabelText(c, cover) : null;
   const addr = returnAddress(c.order);
-  const statusBlock = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: !!pendingReplacement(c.shipments, c.bag.id) });
+  const statusBlock = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: !!pendingReplacement(c.shipments, c.bag.id) || !!outside });
   const checkBlock = shipCheckBlock(check, { refundedOrder: c.refundedOrder, dngShipsAlone: dngShipsAlone(orderCards(c)) })
     // The DO NOT WORK cards this package takes wait in their bag, never in a holder
     ?? (live ? null : dngOutText(dngCardsFor(c)));
@@ -639,14 +747,14 @@ function baseBagState(c: BagContext, now: Date) {
       next = live.status === "purchased" ? "print_and_ship" : live.status === "shipped" ? "shipped" : "delivered";
     }
   } else if (!c.shipmentsReady) blocked = SHIPMENTS_MIGRATION_ERROR.replace(" Nothing was bought.", "");
-  else if (orderLabel) blocked = ORDER_LABEL_ERROR;
+  else if (orderLabel && cover) blocked = inOrderLabelText(cover);
   else if (statusBlock) blocked = statusBlock;
   else if (checkBlock) blocked = checkBlock;
   else if (!addr?.street1) blocked = noAddress(c.order);
   else next = "buy";
   const canReplace = !!live && REPLACEABLE_SHIPMENT_STATUSES.includes(live.status)
     && !bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true });
-  return { check, checkBlock, live, failed, orderLabel, addr, next, blocked, canBuy: next === "buy", canReplace };
+  return { check, checkBlock, live, failed, orderLabel, outside, addr, next, blocked, canBuy: next === "buy", canReplace };
 }
 
 // ─── Ship together or separately (owner, Dec 1 2026) ─────────────────────────
@@ -787,13 +895,25 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
   if (labels.error) throw new Error(labels.error);
   const order = orderRes.data as (OrderRow & { outbound_carrier?: string | null; outbound_service_level?: string | null; outbound_tracking_url?: string | null; outbound_tracking_number?: string | null }) | null;
   if (!order) throw new Error("Order not found");
+  const orderLabelTimes = await readOrderLabelTimes(admin, order);
   const bags = [...ctx.bags.values()].filter((b) => b.order_id === orderId);
   const names = (tier: string) => tierDisplayName(tier, ctx.tierNames);
   // A refunded order's bags go back too, refunded cards and all ("Refunded order" on the row)
   const refundedOrder = refundedOrderOf(order as OrderRow & { payment_status?: string | null }, ctx);
   const live = returningBags(bags, ctx.cards, refundedOrder);
   const shipMode = returnShipMode(order as { return_ship_mode?: string | null });
-  const base = { order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready, packagesReady: shipments.packagesReady, shipMode, refundedOrder };
+  const base = { order, ctx, bags, shipments: shipments.rows, shipmentsReady: shipments.ready, packagesReady: shipments.packagesReady, shipMode, refundedOrder, orderLabelTimes };
+  // The whole-order label as the bags of its package show it (they have no label of their own)
+  const onBag = (labelUrl: string): OrderLabelOnBag => ({
+    labelUrl,
+    trackingNumber: order.outbound_tracking_number ?? orderLabelTimes.trackingNumber ?? order.tracking_number ?? null,
+    trackingUrl: order.outbound_tracking_url ?? null,
+    carrier: order.outbound_carrier ?? null,
+    service: order.outbound_service_level ?? null,
+    boughtAt: orderLabelTimes.boughtAt,
+    deliveredAt: orderLabelTimes.deliveredAt,
+    status: orderLabelTimes.deliveredAt || order.status === "delivered" ? "delivered" : "shipped",
+  });
   const bagNames = new Map(bags.map((b) => [b.id, { bagCode: b.bag_code, tierName: names(b.tier) }]));
   const rows: OrderBagLabel[] = live
     .sort((a, b) => tierRank(a.tier) - tierRank(b.tier) || a.batch - b.batch || a.bag_code.localeCompare(b.bag_code))
@@ -813,6 +933,8 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
         refundedOrder,
         packageBags: mates.map((x) => ({ bagId: x.bag_id, bagCode: bagNames.get(x.bag_id)?.bagCode ?? "a bag", tierName: bagNames.get(x.bag_id)?.tierName ?? "Bag" })),
         waiting: st.waiting,
+        orderLabel: st.orderLabel ? onBag(st.orderLabel.labelUrl) : null,
+        outsideOrderLabel: st.outside,
       };
     });
 
@@ -827,6 +949,7 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
     : [];
 
   const orderLabel = wholeOrderLabel(order, shipments.rows);
+  const orderLabelBagIds = orderLabelCover(base)?.bagIds ?? null;
   const bagById = new Map(bags.map((b) => [b.id, b]));
   const historyRows = labels.rows.map((r) =>
     // The whole order's current label record follows the order (delivered by the tracking sync)
@@ -846,7 +969,7 @@ export async function loadOrderReturnShipping(admin: SupabaseClient, orderId: st
       replacedAt: null, replacedBy: null, replacedWhy: null, replacesWhy: null,
     });
   }
-  return { ready: shipments.ready && labels.ready, bags: rows, orderLabel, history, shipMode, packagesReady: shipments.packagesReady, suggestedTogether };
+  return { ready: shipments.ready && labels.ready, bags: rows, orderLabel, orderLabelBagIds, history, shipMode, packagesReady: shipments.packagesReady, suggestedTogether };
 }
 
 export async function loadPacking(
@@ -1271,7 +1394,8 @@ export async function buyBagLabel(
         const block = shipCheckBlock(bagCheck({ ...cc, bag: b }), { refundedOrder: cc.refundedOrder });
         return block && pkgBags.length > 1 ? `Bag ${b.bag_code}: ${block}` : block;
       }).find(Boolean) ?? null;
-      const block = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true }) ?? (wholeOrderLabel(c.order, c.shipments) ? ORDER_LABEL_ERROR : null)
+      const cover = orderLabelCover(c);
+      const block = bagLabelStatusBlock(c.order.status, { refundedOrder: c.refundedOrder, replacing: true }) ?? (cover && coversBag(cover, c.bag.id) ? inOrderLabelText(cover) : null)
         ?? checkBlock ?? (returnAddress(c.order)?.street1 ? null : noAddress(c.order));
       if (block) return refuse(409, block);
       const done = await replaceShipment(admin, c, current, { by: input.by, reason: input.replace.reason, note: input.replace.note, now });
@@ -1396,9 +1520,15 @@ export async function buyBagLabel(
   }
   const pkgBags: TrackBagRow[] = [bag, ...mates.sort((a, b) => a.bag_code.localeCompare(b.bag_code))];
 
-  const orderLabel = wholeOrderLabel(order, ctx.shipments);
-  if (orderLabel) return refuse(409, ORDER_LABEL_ERROR, { orderLabel });
-  const statusBlock = bagLabelStatusBlock(order.status, { refundedOrder: ctx.refundedOrder });
+  // The order's whole-order label: a bag in its package needs none; a bag finished after it was bought
+  // gets its own, even when that label set the order to Shipped Back or Delivered (set back to Completed below)
+  const cover = orderLabelCover(ctx);
+  const inCover = pkgBags.find((b) => coversBag(cover, b.id));
+  if (cover && inCover) {
+    const error = inOrderLabelText(cover);
+    return refuse(409, pkgBags.length > 1 ? `Bag ${inCover.bag_code}: ${error}` : error, { orderLabel: cover.label });
+  }
+  const statusBlock = bagLabelStatusBlock(order.status, { refundedOrder: ctx.refundedOrder, replacing: !!cover });
   if (statusBlock) return refuse(409, statusBlock);
   for (const b of pkgBags) {
     const check = bagCheck({ ...ctx, bag: b });
@@ -1427,6 +1557,28 @@ export async function buyBagLabel(
         : `The customer asked for everything in one package, and bag ${codes(leftOut)} ${leftOut.length === 1 ? "isn't" : "aren't"} ready yet. To ship ${these} on ${pkgBags.length === 1 ? "its" : "their"} own now, choose "Ship this bag now". Nothing was bought.`;
       return refuse(409, error, { splitNeeded: true, leftOut: leftOut.map((b) => b.bag_code) });
     }
+  }
+
+  // A bag the whole-order label didn't take, in an order that label set to Shipped Back or Delivered:
+  // the order is back to Completed (and leaves that label's tracking, so no sync marks it delivered
+  // from it) until this package ships too. Staff-only line on the timeline.
+  if (cover && SENT_BACK.includes(ctx.order.status)) {
+    const reopened = await reopenAfterReplace(admin, order.id, { label_url: null, tracking_number: null }, null);
+    if (!reopened.ok) return refuse(500, `The order couldn't be set back to Completed for this label (${reopened.error}). Nothing was bought.`);
+    if (reopened.changed && reopened.from !== reopened.to) {
+      const codes = pkgBags.map((b) => b.bag_code);
+      const went = (cover.bagIds ?? []).map((id) => ctx.bags.find((b) => b.id === id)?.bag_code).filter(Boolean) as string[];
+      const { error: eventErr } = await admin.from("order_events").insert({
+        order_id: order.id,
+        event_type: "status_updated",
+        created_by: input.by,
+        description: `Order set back to Completed by ${input.by ?? "staff"}: ${codes.length > 1 ? `bags ${bagCodesText(codes)} weren't` : `bag ${codes[0]} wasn't`} finished when the order's return label was bought${went.length ? ` (it took ${went.length === 1 ? "bag" : "bags"} ${bagCodesText(went)})` : ""}, so ${codes.length > 1 ? "they ship" : "it ships"} with ${codes.length > 1 ? "a label" : "its own label"} now.`,
+        is_customer_visible: false,
+        metadata: { bag_ids: pkgBags.map((b) => b.id), order_status_from: reopened.from, order_status_to: reopened.to, by: input.by },
+      });
+      if (eventErr) console.error("[bag label] reopen event not logged:", eventErr.message);
+    }
+    ctx = { ...ctx, order: await refreshOrder(admin, ctx.order) };
   }
 
   // Claim first: the unique index lets one live row per bag exist. A
@@ -1501,10 +1653,16 @@ export async function buyBagLabel(
       ? "A return label for the whole order was bought on the order page but not saved yet. Open the order page and buy there: it saves that label, which covers every bag."
       : "A return label for the whole order is being bought on the order page right now. Reload in a moment: that label covers every bag.", { inProgress: true });
   }
-  const sinceRead = wholeOrderLabel(freshOrder.data as Pick<OrderRow, "return_label_url" | "tracking_number">, (freshShipments as { rows: BagShipmentRow[] }).rows);
-  if (sinceRead) {
+  const freshLabel = freshOrder.data as Pick<OrderRow, "return_label_url" | "tracking_number">;
+  const sinceRead = orderLabelCover({
+    ...ctx,
+    order: { ...ctx.order, ...freshLabel },
+    shipments: (freshShipments as { rows: BagShipmentRow[] }).rows,
+    orderLabelTimes: freshLabel.return_label_url === ctx.order.return_label_url ? ctx.orderLabelTimes : await readOrderLabelTimes(admin, { id: order.id, return_label_url: freshLabel.return_label_url }),
+  });
+  if (sinceRead && pkgBags.some((b) => coversBag(sinceRead, b.id))) {
     await dropAll("Released: the order already has a whole-order label.");
-    return refuse(409, ORDER_LABEL_ERROR, { orderLabel: sinceRead });
+    return refuse(409, inOrderLabelText(sinceRead), { orderLabel: sinceRead.label });
   }
 
   const fail = async (error: string) => {

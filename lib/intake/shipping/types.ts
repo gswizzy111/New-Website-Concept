@@ -350,6 +350,34 @@ export type OrderBagLabel = {
    * Staff may still ship it now on its own.
    */
   waiting: string | null;
+  /**
+   * The bag went in the package of the order's whole-order label (bought on
+   * the order page or the old site: every bag finished when it was bought),
+   * so it has no label of its own: that label, its tracking and whether it
+   * was delivered. Null otherwise.
+   */
+  orderLabel: OrderLabelOnBag | null;
+  /**
+   * The order has a whole-order label, but this bag wasn't finished when it
+   * was bought, so it wasn't in that package and ships with its own label:
+   * the plain sentence that says so. Null otherwise.
+   */
+  outsideOrderLabel: string | null;
+};
+
+/** The order's whole-order label as a bag that went in its package shows it. */
+export type OrderLabelOnBag = {
+  labelUrl: string;
+  trackingNumber: string | null;
+  trackingUrl: string | null;
+  carrier: string | null;
+  service: string | null;
+  /** When it was bought (its record, else the order's timeline); null when not known. */
+  boughtAt: string | null;
+  /** When the order's timeline says it was delivered; null when not (yet). */
+  deliveredAt: string | null;
+  /** Shipped (the order went Shipped Back with it) or delivered. */
+  status: "shipped" | "delivered";
 };
 
 /** The order page's Return to Customer: each bag's label, the whole-order label, every label so far. */
@@ -358,8 +386,14 @@ export type OrderReturnShipping = {
   ready: boolean;
   /** Each bag with live (non-refunded) cards, fastest tier first (a refunded order: each bag with cards, returningBags). */
   bags: OrderBagLabel[];
-  /** A label bought for the whole order (order page or old site), not a bag's: it covers every bag. */
+  /** A label bought for the whole order (order page or old site), not a bag's: it covers the bags finished when it was bought. */
   orderLabel: { labelUrl: string; trackingNumber: string | null } | null;
+  /**
+   * The bags that went in the whole-order label's package (`orderLabel`):
+   * null when it covers every bag (the order ships one bag, or when it was
+   * bought isn't known). A bag finished after it was bought isn't in it.
+   */
+  orderLabelBagIds: string[] | null;
   /** Every label of the order, newest first. */
   history: LabelHistoryEntry[];
   /** How the customer asked for the cards back (orders.return_ship_mode; 'separate' before the migration). */
@@ -710,10 +744,16 @@ export function packageSummaries<B extends BagLike>(
  * Whether the order has gone back: every bag with live cards has a shipped
  * (or delivered) shipment and no live card sits outside a bag.
  */
-export function everyBagShipped(bags: readonly BagLike[], cards: readonly CardLike[], shipments: readonly BagShipmentRow[]): boolean {
+export function everyBagShipped(
+  bags: readonly BagLike[],
+  cards: readonly CardLike[],
+  shipments: readonly BagShipmentRow[],
+  /** Bags that went in the package of the order's whole-order label (bought on the order page or the old site): sent too. */
+  sentWithOrderLabel: readonly string[] = [],
+): boolean {
   const { bags: live, looseCards } = liveBags(bags, cards);
   if (live.length === 0 || looseCards.length > 0) return false;
-  return live.every((b) => shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)));
+  return live.every((b) => sentWithOrderLabel.includes(b.id) || shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)));
 }
 
 /** Every bag with live cards has a delivered shipment. */
