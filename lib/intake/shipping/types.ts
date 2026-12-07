@@ -251,6 +251,8 @@ export type LabelHistoryEntry = {
   trackingNumber: string | null;
   trackingUrl: string | null;
   labelUrl: string | null;
+  /** Tracking entered by hand (a label made somewhere else): no label file here, no cost. */
+  manual?: true;
   costCents: number | null;
   /** When it was bought (purchased_at, else when the purchase started), or null (an old label with no record). */
   boughtAt: string | null;
@@ -282,7 +284,8 @@ export function labelHistory(
 ): LabelHistoryEntry[] {
   const byId = new Map(rows.map((r) => [r.id, r]));
   const at = (r: { purchased_at: string | null; claimed_at: string }) => r.purchased_at ?? r.claimed_at;
-  const labels = rows.filter((r) => (LABEL_SHIPMENT_STATUSES as readonly string[]).includes(r.status) && !!r.label_url);
+  // (a package shipped with tracking entered by hand has no label file: labelUrl null, `manual`)
+  const labels = rows.filter((r) => (LABEL_SHIPMENT_STATUSES as readonly string[]).includes(r.status) && (!!r.label_url || (!!r.bag_id && !!r.tracking_number)));
   // One entry per package: the lead's row (else the first one), naming every bag in it
   const packages = new Map<string, typeof labels>();
   for (const r of labels) if (r.package_id && r.bag_id) packages.set(r.package_id, [...(packages.get(r.package_id) ?? []), r]);
@@ -305,6 +308,7 @@ export function labelHistory(
       return {
         id: r.id, bagId: r.bag_id, bagCode: bag?.code ?? null, tierName: bag?.tierName ?? null, status: r.status,
         carrier: r.carrier, service: r.service, trackingNumber: r.tracking_number, trackingUrl: r.tracking_url, labelUrl: r.label_url,
+        ...(r.label_url ? {} : { manual: true as const }),
         costCents: r.cost_cents, boughtAt: r.purchased_at ?? (r.created_by || r.status !== "replaced" ? r.claimed_at : null),
         boughtBy: r.created_by, shippedAt: r.shipped_at, deliveredAt: r.delivered_at,
         replacedAt: r.replaced_at ?? null, replacedBy: r.replaced_by ?? null,
