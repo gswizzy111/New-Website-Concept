@@ -1005,7 +1005,7 @@ export async function loadPacking(
   }
   const ctx = c;
   const st = baseBagState(ctx, now);
-  const { check, live, failed, orderLabel, addr, next, blocked, canBuy, canReplace } = st;
+  const { check, live, failed, orderLabel, outside, addr, next, blocked, canBuy, canReplace } = st;
   const together = togetherFor(ctx, st, now);
   // This bag's labels, and the packages it went in (one entry each, naming every bag)
   const ownPackages = new Set(ctx.shipments.filter((s) => s.bag_id === ctx.bag.id && s.package_id).map((s) => s.package_id as string));
@@ -1023,6 +1023,7 @@ export async function loadPacking(
     shipment: live ? liveView(ctx.shipments, live) : null,
     lastFailure: failed ? { at: failed.claimed_at, error: failed.error ?? "The purchase failed." } : null,
     orderLabel,
+    outsideOrderLabel: outside,
     packages: packageSummaries(ctx.bags, ctx.ctx.cards, ctx.shipments, tierNamer(ctx), ctx.refundedOrder),
     shipmentsReady: ctx.shipmentsReady,
     canBuy,
@@ -1729,13 +1730,67 @@ export async function buyBagLabel(
   }
 
   const label: BoughtLabel = bought;
-  return finishBagPurchase(admin, ctx, claims, label, {
+  const done = await finishBagPurchase(admin, ctx, claims, label, {
     by: input.by,
     insuranceCents: !bought.international && insuranceCents > 0 ? insuranceCents : null,
     now,
     recovered: false,
     replaces,
   });
+  return shipIfLastPackage(admin, ctx, pkgBags, done, input.by, deps);
+}
+
+/**
+ * One label for several bags that is the order's last package (every other
+ * bag already went, in its own package or the whole-order label's, and no
+ * card is outside a bag): the owner, Dec 7 2026, "When I do purchase one
+ * label for both packages, mark the entire order as shipped back and input
+ * that tracking #". The package is marked shipped right away (Mark shipped's
+ * own step: the customer's email with its tracking, once) and the order goes
+ * Shipped Back with that tracking number. A bag bought alone is as before
+ * (Print, pack, Mark shipped). If marking it shipped fails, the label stays
+ * bought and the message says to tap Mark shipped.
+ */
+async function shipIfLastPackage(
+  admin: SupabaseClient,
+  c: BagContext,
+  pkgBags: readonly TrackBagRow[],
+  done: ServiceAnswer<BuyBagLabelResponse>,
+  by: string | null,
+  deps: Deps,
+): Promise<ServiceAnswer<BuyBagLabelResponse>> {
+  if (!done.ok || pkgBags.length < 2 || done.body.existing) return done;
+  const pkgIds = pkgBags.map((b) => b.id);
+  const sent = sentWithOrderLabel(c);
+  const { bags, looseCards } = c.refundedOrder
+    ? { bags: returningBags(c.bags, c.ctx.cards, true), looseCards: [] as unknown[] }
+    : liveBags(c.bags, orderCards(c));
+  const othersGone = bags.every((b) => pkgIds.includes(b.id) || sent.includes(b.id)
+    || c.shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)));
+  if (!othersGone || looseCards.length > 0) return done;
+  const shipped = await markBagShipped(admin, { bagId: pkgBags[0].id, by }, deps);
+  if (!shipped.ok) {
+    return { ...done, body: { ...done.body, message: `${done.body.message} It couldn't be marked shipped yet (${shipped.body.error}): tap Mark shipped.` } };
+  }
+  const tracking = shipped.body.shipment.trackingNumber;
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      ...done.body,
+      shipment: shipped.body.shipment,
+      shippedNow: true,
+      orderStatus: shipped.body.orderStatus,
+      message: [
+        `One label bought for bags ${bagCodesText(pkgBags.map((b) => b.bag_code))}, the order's last package.`,
+        shipped.body.orderShipped && SENT_BACK.includes(shipped.body.orderStatus)
+          ? `The order is marked Shipped Back${tracking ? ` with tracking ${tracking}` : ""}.`
+          : "",
+        shipped.body.emailed ? "The customer was emailed the tracking." : shipped.body.emailFailed ? "The customer's email didn't send." : "",
+        "Print the label and pack the bags together.",
+      ].filter(Boolean).join(" "),
+    },
+  };
 }
 
 // ─── POST shipped: the email, then the order ─────────────────────────────────
@@ -1839,9 +1894,11 @@ export async function markBagShipped(
   const liveBagList = returningBags(ctx.bags, ctx.ctx.cards, ctx.refundedOrder);
   // The order goes back in more than one package (other bags not in this one)
   const multi = liveBagList.some((b) => !pkgBagIds.includes(b.id));
+  // (the bags that went in the order's whole-order label's package have gone too)
+  const sentByOrderLabel = sentWithOrderLabel({ ...ctx, shipments });
   const allShipped = ctx.refundedOrder
-    ? liveBagList.every((b) => shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)))
-    : everyBagShipped(ctx.bags, ctx.ctx.cards, shipments);
+    ? liveBagList.every((b) => sentByOrderLabel.includes(b.id) || shipments.some((s) => s.bag_id === b.id && SENT_SHIPMENT_STATUSES.includes(s.status)))
+    : everyBagShipped(ctx.bags, ctx.ctx.cards, shipments, sentByOrderLabel);
   // (with the DO NOT WORK cards that went in this package: dngCardsFor, once this package's label is the order's first)
   const carriedIds = new Set(dngCardsFor(ctx, shipments, pkgBagIds).map((x) => x.id));
   const bagCards = ctx.ctx.cards.filter((x) => (x.bag_id !== null && pkgBagIds.includes(x.bag_id) && (ctx.refundedOrder || x.status !== "refunded")) || carriedIds.has(x.id));
@@ -1891,7 +1948,7 @@ export async function markBagShipped(
   // package's shipped email didn't (failed, or skipped)
   const back = await shipBackIfDone(admin, ctx, shipments, { shipment, emailSent: emailed }, input.by);
 
-  const left = packages(shipments).filter((p) => p.status !== "shipped" && p.status !== "delivered").length;
+  const left = packages(shipments).filter((p) => p.status !== "shipped" && p.status !== "delivered" && !sentByOrderLabel.includes(p.bagId)).length;
   const loose = liveBags(ctx.bags, ctx.ctx.cards).looseCards.length;
   const message = [
     codes ? `Bags ${bagCodesText(codes)} went in one package.` : "",

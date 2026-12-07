@@ -480,6 +480,12 @@ export type PackingResponse = {
   lastFailure: { at: string; error: string } | null;
   /** A return label bought for the whole order on the order page (or the old site): it covers this bag, so no bag label is sold. */
   orderLabel: { labelUrl: string; trackingNumber: string | null } | null;
+  /**
+   * The order has a whole-order label, but this bag wasn't finished when it
+   * was bought: it wasn't in that package and needs its own label (plain
+   * sentence). Null otherwise.
+   */
+  outsideOrderLabel?: string | null;
   packages: PackageSummary[];
   /** False until supabase/migrations/20261125_bag_shipments.sql is applied. */
   shipmentsReady: boolean;
@@ -548,7 +554,21 @@ export type BuyBagLabelRequest = {
 };
 
 /** POST /api/admin/intake/bags/<bagId>/ship-label 200. `packageBags`: the Bag IDs in the package when it holds more than one bag. */
-export type BuyBagLabelResponse = { shipment: BagShipment; existing: boolean; orderLabel: boolean; message: string; packageBags?: string[] };
+export type BuyBagLabelResponse = {
+  shipment: BagShipment;
+  existing: boolean;
+  orderLabel: boolean;
+  message: string;
+  packageBags?: string[];
+  /**
+   * One label for every bag still to ship (owner, Dec 7 2026): the package
+   * was marked shipped as it was bought (the customer emailed its tracking)
+   * and the order moved to Shipped Back with that tracking number.
+   */
+  shippedNow?: true;
+  /** With `shippedNow`: the order's status after it. */
+  orderStatus?: string;
+};
 
 /** At most this many bags in one `together` request (an order has a handful of tier bags). */
 export const TOGETHER_MAX = 12;
