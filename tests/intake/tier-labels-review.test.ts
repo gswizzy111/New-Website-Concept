@@ -291,7 +291,7 @@ test("a. a bag label refused at its claim (the order page buying the order's lab
   assert.equal(r.body.error, "A return label for the whole order is being bought on the order page right now. Reload in a moment: that label covers every bag.");
   // Its own claim taken back, the order never set back to Completed (no status write, no staff line)
   assert.equal(snapshot(SPLIT), withClaim);
-  assert.deepEqual(statusWrites, []);
+  assert.equal(statusWrites.length, 0, JSON.stringify(statusWrites));
   assert.deepEqual([orderRow(SPLIT).status, orderRow(SPLIT).tracking_number], ["delivered", "94002383"]);
   assert.equal(eventsOf(SPLIT).some((e) => String(e.description).startsWith("Order set back to Completed")), false);
   assert.equal(shippo.touched(), 0);
@@ -304,7 +304,7 @@ test("a. a bag label refused at its claim (the order page buying the order's lab
   assert.ok(!f.ok && f.status === 500);
   assert.equal(f.body.error, "Couldn't start the purchase (injected failure). Nothing was bought.");
   assert.equal(snapshot(SPLIT), before);
-  assert.deepEqual(statusWrites, []);
+  assert.equal(statusWrites.length, 0, JSON.stringify(statusWrites));
   assert.equal(shippo.touched(), 0);
   assert.equal(sent.length, 0);
 
