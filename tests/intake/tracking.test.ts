@@ -192,9 +192,16 @@ test("the CRACKED AND WAITING pile is a step (owner, Dec 6 2026): a card put in 
   const one = planCards({ action: "assign", target: PILE, cardIds: ["c01"], cards: [card("c01", { current: "Ready for Slab Crack" })] });
   assert.equal(one.message, "In CRACKED AND WAITING TO BE WORKED ON. Step: Cracked and Waiting.");
   assert.deepEqual([one.results[0].stage, one.results[0].stageLabel], ["Cracked and Waiting", "Cracked and Waiting"]);
-  // Another place that holds any number (BOOK DRYING) still keeps the card's step
-  const drying = planCards({ action: "assign", target: { ...PILE, id: "loc-drying", code: "LOC-BOOK-DRYING", name: "BOOK DRYING" }, cardIds: ["c01"], cards: [card("c01", { current: "Humidor" })] });
-  assert.deepEqual([drying.moves[0].stageEvent, drying.moves[0].stageAfter], [null, "Humidor"]);
+  // BOOK DRYING is the Drying step and BOOKS FOR HEAT PRESS the Heat Press step (owner, Dec 7 2026); a desk keeps the card's step
+  const drying = planCards({ action: "assign", target: { ...PILE, id: "loc-drying", code: "LOC-BOOK-DRYING", name: "BOOK DRYING" }, cardIds: ["c01"], cards: [card("c01", { current: "Humidity Press", furthest: 3 })] });
+  assert.deepEqual([drying.moves[0].stageEvent?.stage, drying.moves[0].email, drying.moves[0].stageAfter], ["Book", true, "Book"]);
+  assert.equal(drying.message, "In BOOK DRYING. Step: Drying.");
+  const back = planCards({ action: "move", target: { ...PILE, id: "loc-drying", code: "LOC-BOOK-DRYING", name: "BOOK DRYING" }, cardIds: ["c01"], cards: [card("c01", { current: "Humidity Press", furthest: 4 })] });
+  assert.deepEqual([back.moves[0].stageEvent?.stage, back.moves[0].email], ["Book", false], "back to Drying: a step event, no email");
+  const books = planCards({ action: "assign", target: { ...PILE, id: "loc-books", code: "LOC-BOOKS-FOR-HEAT-PRESS", name: "BOOKS FOR HEAT PRESS" }, cardIds: ["c01"], cards: [card("c01", { current: "Book", furthest: 4 })] });
+  assert.deepEqual([books.moves[0].stageEvent?.stage, books.moves[0].email, books.moves[0].stageAfter], ["Heat Press", true, "Heat Press"]);
+  const desk = planCards({ action: "assign", target: { ...PILE, id: "loc-desk", code: "LOC-DESK", name: "DESK" }, cardIds: ["c01"], cards: [card("c01", { current: "Humidor" })] });
+  assert.deepEqual([desk.moves[0].stageEvent, desk.moves[0].stageAfter], [null, "Humidor"]);
 });
 
 test("email rule in a slot: past the furthest step this round emails; going back or coming back doesn't", () => {

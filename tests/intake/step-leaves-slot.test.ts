@@ -8,7 +8,7 @@
  * (advanceCards / setCardStage -> lib/intake/tracking/step-slot.ts): a card
  * in a work-station slot whose stage isn't its new step comes out of it (no
  * place, out in hand, as Take out leaves it), with a card_moves 'release'
- * row; a desk, BOOK DRYING, a slot at that step or its bag keep it. The
+ * row; a desk, a slot or pile at that step, or its bag keep it. The
  * CRACKED AND WAITING pile is a step since Dec 6 2026 (Cracked and Waiting),
  * so a card moved to another step leaves it like a slot. Pure rules and words first, then the services end to end
  * against the in-memory Supabase stand-in (tests/intake/harness/mock-supabase.mjs).
@@ -35,6 +35,7 @@ const DESK = ref("LOC-DESK-GAVIN", "DESK GAVIN", "other");
 const CRACKED = ref("LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "CRACKED AND WAITING TO BE WORKED ON", "other");
 const DRYING = ref("LOC-BOOK-DRYING", "BOOK DRYING", "other");
 const BENCH = ref("LOC-BENCH-2", "BENCH 2", "other");
+const BOOKS = ref("LOC-BOOKS-FOR-HEAT-PRESS", "BOOKS FOR HEAT PRESS", "other");
 const SHELF = ref("LOC-SHELF-20261207", "DUE MON DEC 7", "shelf");
 const BOX = ref("LOC-OPEN-BAGS", "OPEN BAGS", "other");
 
@@ -43,7 +44,12 @@ test("leavesSlotOnStep: only a work-station slot (or the CRACKED AND WAITING pil
   assert.equal(leavesSlotOnStep(PRESS, "Book"), true);
   assert.equal(leavesSlotOnStep(PRESS, "Humidity Press"), false, "a slot at that step keeps it");
   assert.equal(leavesSlotOnStep(SLAB, "Ready for Slab Crack"), false);
-  for (const place of [DESK, DRYING, BENCH, SHELF, BOX]) assert.equal(leavesSlotOnStep(place, "Humidity Press"), false, place.code);
+  for (const place of [DESK, BENCH, SHELF, BOX]) assert.equal(leavesSlotOnStep(place, "Humidity Press"), false, place.code);
+  // BOOK DRYING (Drying) and BOOKS FOR HEAT PRESS (Heat Press) are steps too (owner, Dec 7 2026)
+  assert.equal(leavesSlotOnStep(DRYING, "Heat Press"), true);
+  assert.equal(leavesSlotOnStep(DRYING, "Book"), false);
+  assert.equal(leavesSlotOnStep(BOOKS, "Clamp Work"), true);
+  assert.equal(leavesSlotOnStep(BOOKS, "Heat Press"), false);
   // The CRACKED AND WAITING pile is the Cracked and Waiting step's place (owner, Dec 6 2026)
   assert.equal(leavesSlotOnStep(CRACKED, "Humidity Press"), true);
   assert.equal(leavesSlotOnStep(CRACKED, "Cracked and Waiting"), false);
@@ -289,7 +295,7 @@ test("a slot at the new step keeps the card (and a re-click moves nothing): HUMI
   await tick();
 });
 
-test("a desk and BOOK DRYING keep their cards, only the step changes; the CRACKED AND WAITING pile is a step, so its card leaves it (the step picker, several at once)", async () => {
+test("a desk keeps its cards, only the step changes; the CRACKED AND WAITING pile and BOOK DRYING are steps, so their cards leave them (the step picker, several at once)", async () => {
   const rows = moveRows().length;
   const r = await stages.advanceCards(admin, {
     orderId: ORDER, cardIds: [C(3), C(4), C(5)], fromStages: { [C(3)]: "Humidor", [C(4)]: "Ready for Slab Crack", [C(5)]: "Book" }, toStage: "Heat Press", by: "gavin",
@@ -297,10 +303,13 @@ test("a desk and BOOK DRYING keep their cards, only the step changes; the CRACKE
   assert.ok(r.ok, r.ok ? "" : r.error);
   if (!r.ok) return;
   assert.deepEqual(r.moved.map((m) => m.cardId), [C(3), C(4), C(5)]);
-  assert.deepEqual(r.released?.map((x) => [x.cardId, x.from.code, x.stage]), [[C(4), "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "Heat Press"]]);
-  assert.deepEqual(r.freed?.map((l) => l.code), ["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON"], "its only card left");
-  assert.deepEqual([C(3), C(4), C(5)].map((id) => [cardRow(id).location_id, stepOf(id)?.stage]), [[P.desk, "Heat Press"], [null, "Heat Press"], [P.drying, "Heat Press"]]);
-  assert.equal(moveRows().length, rows + 1, "one release row, for the pile's card");
+  assert.deepEqual(r.released?.map((x) => [x.cardId, x.from.code, x.stage]), [
+    [C(4), "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "Heat Press"],
+    [C(5), "LOC-BOOK-DRYING", "Heat Press"],
+  ]);
+  assert.deepEqual(r.freed?.map((l) => l.code).sort(), ["LOC-BOOK-DRYING", "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON"], "each pile's only card left");
+  assert.deepEqual([C(3), C(4), C(5)].map((id) => [cardRow(id).location_id, stepOf(id)?.stage]), [[P.desk, "Heat Press"], [null, "Heat Press"], [null, "Heat Press"]]);
+  assert.equal(moveRows().length, rows + 2, "one release row for each pile's card");
   await tick();
 });
 
@@ -409,7 +418,7 @@ test("into the CRACKED AND WAITING pile by hand (the order page's and Scan page'
   const m = moveRows().at(-1)!;
   assert.deepEqual([m.to_location_id, m.stage_before, m.stage_after], [P.cracked, "Humidity Press", "Cracked and Waiting"]);
   const ev = mock.store.table("order_events").filter((e) => e.event_type === "stage_update").at(-1)!;
-  assert.equal(ev.is_customer_visible, false, "going back is staff only");
+  assert.equal(ev.is_customer_visible, true, "going back shows on the customer's page (no email)");
   // Its next step by hand takes it out of the pile, like a slot
   const next = await stages.setCardStage(admin, { orderId: ORDER, cardId: C(9), stage: "Humidor", by: "gavin" });
   assert.ok(next.ok && next.released?.[0]?.from.code === "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", JSON.stringify(next));

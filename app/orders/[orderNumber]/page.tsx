@@ -28,6 +28,9 @@ import { packingSlipPath } from "@/lib/packing-slip/token";
 import { SLIP_BUTTON_TEXT, SLIP_EMAIL_LINE } from "@/lib/packing-slip/email-html";
 import { slipQrData } from "@/lib/packing-slip/layout";
 import { qrMatrix, qrPath } from "@/lib/intake/labels/qr";
+import { fetchAll } from "@/lib/fetch-all";
+import { currentStepsOf } from "@/lib/intake/stage-plan";
+import type { StageEventRow } from "@/lib/intake/types";
 
 // "Questions? Email us at …", as on thecarddoc1.com (CONTACT_EMAIL, else the business email)
 const QUESTIONS_EMAIL = process.env.CONTACT_EMAIL?.trim() || process.env.BUSINESS_SHIPPING_EMAIL?.trim() || replyToAddress;
@@ -338,6 +341,13 @@ export default async function OrderDetailPage({
     }
     return { id: e.id, at: e.created_at, text: e.description as string, detail: null };
   });
+  // Each card's step right now (its newest step this round; done, refunded and not-worked cards have none),
+  // so a card moved by scanner or button shows where it is (owner, Dec 7 2026). Best effort: no line on a failed read
+  const stepByCard: Record<string, string> = await fetchAll<StageEventRow>((from, to) => admin.from("order_events")
+    .select("event_type, description, metadata, created_at").eq("order_id", order.id).eq("event_type", "stage_update")
+    .order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to) as unknown as PromiseLike<{ data: StageEventRow[] | null; error: { message: string } | null }>)
+    .then((events) => currentStepsOf((cards ?? []).map((c) => ({ id: c.id, completed: c.completed, current_round: c.current_round, status: c.status, tier: c.tier })), events))
+    .catch(() => ({}));
   const pregradeResults = (cards ?? [])
     .filter((c) => c.pregrade_submitted_at)
     .sort((a, b) => String(a.pregrade_submitted_at).localeCompare(String(b.pregrade_submitted_at)));
@@ -583,6 +593,11 @@ export default async function OrderDetailPage({
                 <div className="min-w-0">
                   <p className={`font-semibold break-words ${refunded ? "text-ink-soft" : "text-ink"}`}>{i + 1}. {card.card_name}</p>
                   {card.card_set && <p className="text-sm text-ink-soft">{card.card_set}</p>}
+                  {stepByCard[card.id] && (
+                    <p data-card-step className="mt-1 text-sm font-bold text-cobalt-deep">
+                      Now: {STAGE_INFO[stepByCard[card.id]]?.name ?? stepByCard[card.id]}{(card.current_round ?? 1) > 1 ? ` (round ${card.current_round})` : ""}
+                    </p>
+                  )}
                 </div>
                 <CardRefundPill badge={customerCardPill(card)} />
               </div>

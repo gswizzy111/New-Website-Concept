@@ -41,8 +41,9 @@ import type {
  *   3. stage_update events for cards going into a slot at another step
  *      (later or earlier): exactly what the stage buttons and advanceCards()
  *      write ("Stage: <stage> [card:<id>]", metadata { card_id, stage, round,
- *      by, bulk }); customer visible only for a step new to the customer
- *      (the move's `email`, stepEmailsCustomer), staff only otherwise;
+ *      by, bulk }); every one shows on the customer's order page (owner,
+ *      Dec 7 2026), and only a step new to the customer emails them (the
+ *      move's `email`, stepEmailsCustomer);
  *   4. cards marked done (as POST /api/admin/cards/[id]/complete);
  *   5. at most ONE customer email per order, listing only the cards at a new
  *      step for the customer (none for going back, re-entering, or done);
@@ -634,8 +635,10 @@ async function writePlan(
       event_type: "stage_update",
       description: `Stage: ${m.stageEvent.stage} [card:${m.cardId}]`,
       metadata: { card_id: m.cardId, stage: m.stageEvent.stage, round: m.stageEvent.round, by, bulk: (stagedPerOrder.get(m.orderId)?.length ?? 0) > 1 },
-      // Going back (or to a step it already reached) isn't news for the customer
-      is_customer_visible: m.email,
+      // Every step change shows on the customer's order page (owner, Dec 7 2026: "when I move stuff
+      // around with the scanners or pressing, I want that to be shown to the customers"); only a
+      // step new to the customer this round emails them (stepEmailsCustomer)
+      is_customer_visible: true,
       created_by: by,
     })));
     if (error) return { ok: false, status: 500, error: `Couldn't save the step. (${error.message})` };

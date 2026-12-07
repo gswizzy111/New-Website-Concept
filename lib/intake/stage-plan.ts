@@ -259,8 +259,8 @@ export type AdvancePlan = {
   target: NextStep;
   /**
    * Cards to give a stage_update event (stage = target). `email`: a new step
-   * for the customer (stepEmailsCustomer): it goes in the one customer email
-   * and the event is customer visible; otherwise staff only, no email.
+   * for the customer (stepEmailsCustomer): it goes in the one customer email;
+   * otherwise no email. Every step event shows on the customer's page.
    */
   moves: { cardId: string; stage: string; round: number; email: boolean }[];
   /** Cards to mark done (target "complete"). */

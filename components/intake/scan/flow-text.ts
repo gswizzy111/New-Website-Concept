@@ -6,7 +6,7 @@ import { doneCardPlaceText, nextStepAfter } from "@/lib/intake/stage-plan";
 import { bagPlaceText, cardOutPhrase, doneCountText, isBackInBag, putBackSentence } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
 import { STATION_TYPES } from "@/lib/intake/tracking/stations";
-import { CRACKED_PLACE_NAME, isCrackedPile } from "@/lib/intake/tracking/places";
+import { CRACKED_PLACE_NAME, pileStep as pileStepOf } from "@/lib/intake/tracking/places";
 import { CRACKED_STAGE } from "@/lib/restoration-stages";
 import type { CapacityConflict, LocationRef, StationType, TrackActionResponse, TrackBagSummary, TrackCardSummary } from "@/lib/intake/tracking/types";
 
@@ -440,9 +440,9 @@ export function moveHints(card: Pick<TrackCardSummary, "location" | "stage" | "d
   if (card.done) return [out ? DONE_OUT_HINT : DONE_IN_BAG_HINT];
   const leaves = !out ? "" : loc.kind === "other" && isDeskCode(loc.code) ? ` It comes off ${loc.name}.` : ` It comes out of ${loc.name}.`;
   const own = stationForStep(card.stage);
-  // The Cracked pile is its step's place too (no slots: any number of cards)
+  // A step pile (the Cracked pile, BOOK DRYING, BOOKS FOR HEAT PRESS) is its step's place too (any number of cards)
   const pileStep = card.stage === CRACKED_STAGE;
-  const inOwn = (!!own && loc?.kind === "station" && loc.stage === card.stage) || (pileStep && isCrackedPile(loc));
+  const inOwn = (!!own && loc?.kind === "station" && loc.stage === card.stage) || (!!card.stage && pileStepOf(loc) === card.stage);
   const next = card.stage && inOwn ? nextStepAfter(card.stage) : null;
   const nextStation = next?.kind === "stage" ? stationForStep(next.stage) : null;
   // Into the pile: its button, or its code (Ready for Slab Crack in its slot, or at the pile's step elsewhere)

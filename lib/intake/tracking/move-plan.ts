@@ -28,8 +28,8 @@ import type { LocationKind, MoveAction, TrackCardResult } from "@/lib/intake/tra
  *   still take it.
  * - The customer is emailed only about a step past the furthest one the card
  *   reached this round (stepEmailsCustomer in lib/intake/stage-plan.ts; the
- *   move's `email`); going back, or to a step it already reached, writes a
- *   staff-only step event and no email.
+ *   move's `email`); going back, or to a step it already reached, sends no
+ *   email (its step event still shows on the customer's page, Dec 7 2026).
  * - `done`, or into the Done place (kind 'done'): the card is marked done and
  *   goes back in its bag (no place, its holder frees up), exactly as every
  *   other Done; the Done place itself is never where a card ends up.

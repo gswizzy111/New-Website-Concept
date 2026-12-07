@@ -47,15 +47,40 @@ export function isCrackedPile(loc: Pick<LocationRef, "code"> | null | undefined)
   return loc?.code === CRACKED_PLACE_CODE;
 }
 
+/** BOOK DRYING and BOOKS FOR HEAT PRESS (kind 'other', any number of cards). */
+export const BOOK_DRYING_CODE = "LOC-BOOK-DRYING";
+export const BOOKS_FOR_HEAT_PRESS_CODE = "LOC-BOOKS-FOR-HEAT-PRESS";
+
 /**
- * The step a card takes in this place: a work-station slot's step, the
- * Cracked pile's step (CRACKED_STAGE), else null (desks, shelves, other
- * places keep the card's step).
+ * Card piles (kind 'other', any number of cards) that are a step, like a
+ * work-station slot: a card put in one is at its step, and a card moved to
+ * another step by hand comes out of it. The Cracked pile since Dec 6 2026;
+ * BOOK DRYING (Drying) and BOOKS FOR HEAT PRESS (Heat Press) since Dec 7
+ * (owner: "if a card is at a step and then I press change step and move it
+ * somewhere, it moves away from where it is right now. also when I move
+ * stuff around with the scanners or pressing, I want that to be shown to
+ * the customers").
+ */
+export const STEP_PILES: ReadonlyMap<string, string> = new Map([
+  [CRACKED_PLACE_CODE, CRACKED_STAGE],
+  [BOOK_DRYING_CODE, "Book"],
+  [BOOKS_FOR_HEAT_PRESS_CODE, "Heat Press"],
+]);
+
+/** The step of a step pile (STEP_PILES), else null. */
+export function pileStep(loc: Pick<LocationRef, "code"> | null | undefined): string | null {
+  return (loc?.code && STEP_PILES.get(loc.code)) || null;
+}
+
+/**
+ * The step a card takes in this place: a work-station slot's step, a step
+ * pile's (STEP_PILES), else null (desks, shelves, other places keep the
+ * card's step).
  */
 export function placeStep(loc: Pick<LocationRef, "kind" | "code" | "stage"> | null | undefined): string | null {
   if (!loc) return null;
   if (loc.kind === "station") return loc.stage ?? null;
-  return isCrackedPile(loc) ? CRACKED_STAGE : null;
+  return pileStep(loc);
 }
 
 /** What a one-card holder holds (holdsOneCard). */
@@ -197,14 +222,15 @@ export function isSlot(loc: Pick<LocationRow, "kind"> | null | undefined): boole
  * order page's step buttons) takes the card out of a work-station slot that
  * holds another step (owner, Dec 1 2026: "if It is in slab crack #1 and then
  * i manually move it to humidity press, it moves away from slab crack #1").
- * The CRACKED AND WAITING pile is a step since Dec 6 2026, so a card moved to
- * another step leaves it the same way. A desk, BOOK DRYING or any other
- * place keeps the card, and so does a slot (or the pile) at that same step,
- * or no place (its bag).
+ * The step piles (STEP_PILES: CRACKED AND WAITING, BOOK DRYING, BOOKS FOR
+ * HEAT PRESS) are steps too, so a card moved to another step leaves them the
+ * same way. A desk or any other place keeps the card, and so does a slot (or
+ * a pile) at that same step, or no place (its bag).
  */
 export function leavesSlotOnStep(loc: Pick<LocationRef, "kind" | "code" | "stage"> | null | undefined, stage: string): boolean {
   if (loc?.kind === "station") return loc.stage !== stage;
-  return isCrackedPile(loc) && stage !== CRACKED_STAGE;
+  const step = pileStep(loc);
+  return !!step && stage !== step;
 }
 
 /**
