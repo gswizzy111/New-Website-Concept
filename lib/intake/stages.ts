@@ -48,7 +48,7 @@ export type SetCardStageResult =
       ok: true;
       /** An event was written (false: the card was at that step already). */
       changed: boolean;
-      /** A step past the furthest this round: customer visible and emailed. */
+      /** A step past the furthest this round: emailed (every step change shows on the customer's page). */
       email: boolean;
       /** The email went out. */
       emailed: boolean;
@@ -62,9 +62,10 @@ export type SetCardStageResult =
 /**
  * One card to one of the 8 steps (POST /api/admin/orders/[id]/stage, the
  * order page's Restoration Stages buttons), under the same email rule as
- * advanceCards: only a step past the furthest the card reached this round is
- * customer visible and emails the customer ("Restoration Update"); going back
- * or re-entering a step writes a staff-only event and sends nothing. A card
+ * advanceCards: only a step past the furthest the card reached this round
+ * emails the customer ("Restoration Update"); going back or re-entering a
+ * step sends nothing. Every step change shows on the customer's order page
+ * (owner, Dec 7 2026). A card
  * already at that step writes nothing. A done card is at no step (owner, Nov
  * 28 2026: "When a card is marked as done ... remove it from any of the
  * steps"), so it is refused (409 DONE_NO_STEP_TEXT, nothing written, no
@@ -132,8 +133,10 @@ export async function setCardStage(
     event_type: "stage_update",
     description: `Stage: ${stage} [card:${cardId}]`,
     metadata: { card_id: cardId, stage, round, by: input.by },
-    // Going back (or to a step it already reached) isn't news for the customer
-    is_customer_visible: email,
+    // Every step change shows on the customer's order page (owner, Dec 7 2026: "when I move stuff
+    // around with the scanners or pressing, I want that to be shown to the customers"); only a
+    // step new to the customer this round emails them (stepEmailsCustomer)
+    is_customer_visible: true,
     created_by: input.by,
   });
   if (error) return { ok: false, status: 500, error: error.message };
@@ -159,7 +162,7 @@ export type AdvanceResult =
   | {
       ok: true;
       target: NextStep;
-      /** `email`: a new step for the customer (in the email, customer visible); false: staff only, no email. */
+      /** `email`: a new step for the customer (in the email); false: no email. Both show on the customer's page. */
       moved: AdvancePlan["moves"];
       completed: string[];
       skipped: { cardId: string; reason: SkipReason; current: string | null }[];
@@ -190,8 +193,8 @@ export type AdvanceResult =
  * 'stage_update' event per card ("Stage: <stage> [card:<id>]", metadata
  * { card_id, stage, round, by, bulk }). The customer email rule
  * (stepEmailsCustomer): one email lists every card that moved to a step past
- * the furthest it reached this round (customer visible events); going back or
- * re-entering a step sends nothing and its event is staff only. No step email
+ * the furthest it reached this round; going back or re-entering a step sends
+ * nothing. Every step event shows on the customer's page (Dec 7 2026). No step email
  * for "done", as before (the order's last card done completes the order,
  * with its completed email: orderCompletion). Cards marked done go back in their bag like the
  * tracking Done (out of any holder or desk; returnCardsToBags), and
@@ -263,8 +266,10 @@ export async function advanceCards(
       event_type: "stage_update",
       description: `Stage: ${m.stage} [card:${m.cardId}]`,
       metadata: { card_id: m.cardId, stage: m.stage, round: m.round, by: input.by, bulk },
-      // Going back (or to a step it already reached) isn't news for the customer
-      is_customer_visible: m.email,
+      // Every step change shows on the customer's order page (owner, Dec 7 2026: "when I move stuff
+      // around with the scanners or pressing, I want that to be shown to the customers"); only a
+      // step new to the customer this round emails them (stepEmailsCustomer)
+      is_customer_visible: true,
       created_by: input.by,
     })));
     if (error) return { ok: false, status: 500, error: `Couldn't save the step. Nothing was changed. (${error.message})` };

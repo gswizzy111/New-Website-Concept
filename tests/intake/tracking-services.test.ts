@@ -277,7 +277,7 @@ test("move: a slot's card goes to the next slot, the old slot frees up, the step
   assert.deepEqual([moves().length, cardRow(C(2)).location_id], [before, loc("LOC-CLAMP-04").id]);
 });
 
-test("backwards: into a heat press (an earlier step) the step is Heat Press; a staff-only event, no email", async () => {
+test("backwards: into a heat press (an earlier step) the step is Heat Press; on the customer's page, no email", async () => {
   await tick();
   const before = { events: stageEvents().length, emails: sent.length };
   const r = await svc.moves.moveSlot(admin, { fromCode: "LOC-CLAMP-02", toCode: "LOC-HEAT-PRESS-02", cardIds: [C(1)], by: "gavin" });
@@ -287,7 +287,7 @@ test("backwards: into a heat press (an earlier step) the step is Heat Press; a s
   assert.deepEqual(r.emailedOrders, []);
   assert.deepEqual({ events: stageEvents().length, emails: sent.length }, { ...before, events: before.events + 1 });
   const back = stageEvents(ORDER).at(-1)!;
-  assert.deepEqual([back.description, (back.metadata as Row).stage, back.is_customer_visible], [`Stage: Heat Press [card:${C(1)}]`, "Heat Press", false]);
+  assert.deepEqual([back.description, (back.metadata as Row).stage, back.is_customer_visible], [`Stage: Heat Press [card:${C(1)}]`, "Heat Press", true]);
   const loaded = await svc.data.loadCard(admin, C(1));
   assert.ok(loaded.ok && loaded.card.stage.current === "Heat Press" && loaded.card.stage.furthestIndex === 6);
   assert.equal(cardRow(C(1)).location_id, loc("LOC-HEAT-PRESS-02").id);
@@ -311,7 +311,7 @@ test("coming back to Clamp Work (reached before this round) and skipping on to F
   const again = await svc.moves.moveSlot(admin, { fromCode: "LOC-HEAT-PRESS-02", toCode: "LOC-CLAMP-03", cardIds: [C(1)], by: "gavin" });
   assert.ok(again.ok && again.results[0].message === "In CLAMP 03. Step: Clamp Work.", again.ok ? again.message : again.error);
   assert.deepEqual({ events: stageEvents().length, emails: sent.length }, { ...before, events: before.events + 1 });
-  assert.equal(stageEvents(ORDER).at(-1)!.is_customer_visible, false);
+  assert.equal(stageEvents(ORDER).at(-1)!.is_customer_visible, true, "on the customer's page, no email");
   await tick();
   const fd = await svc.locations.createSlots(admin, { station: "final-dry", count: 1, by: "gavin" });
   assert.ok(fd.ok);

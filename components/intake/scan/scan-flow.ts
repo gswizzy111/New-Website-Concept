@@ -3,7 +3,7 @@ import { CRACKED_STAGE, adminStageLabel } from "@/lib/restoration-stages";
 import { stageIndex } from "@/lib/intake/stage-plan";
 import { isBackInBag, isOpenBagsPlace, openBagsSentence, orderCompletionNotes, orderStartNotes, type ToneLine } from "@/lib/intake/tracking/bag-home";
 import { isDeskCode } from "@/lib/intake/tracking/desk-codes";
-import { CRACKED_PLACE_CODE, CRACKED_PLACE_NAME, MULTI_CARD_PLACE_CODES, isCrackedPile, stepLeftSlotText } from "@/lib/intake/tracking/places";
+import { CRACKED_PLACE_CODE, CRACKED_PLACE_NAME, MULTI_CARD_PLACE_CODES, isCrackedPile, pileStep, stepLeftSlotText } from "@/lib/intake/tracking/places";
 import { openCodePath, packCodePath } from "@/lib/intake/codes";
 import { pickerNothingToMove, pickerOutcome, type PickerRequest, type PickerResponse } from "@/lib/intake/step-picker";
 import { readScan, type ScannerRef } from "@/lib/intake/scanners";
@@ -644,7 +644,7 @@ export function afterSave(state: FlowState, outcome: SaveOutcome, now: number): 
     const opened = (res.bags ?? []).filter((b) => b.opened);
     // Into a work-station slot the step becomes the slot's: said, with the one before when it changed
     const sub = [
-      to.kind === "station" || isCrackedPile(to) ? stepLine(mine.stageLabel, card.stage ? card.stageLabel : null) : null,
+      to.kind === "station" || pileStep(to) ? stepLine(mine.stageLabel, card.stage ? card.stageLabel : null) : null,
       opened.length ? openBagsSentence(opened) : null,
       res.emailedOrders?.length ? EMAILED_TEXT : null,
     ].filter(Boolean).join(" ");

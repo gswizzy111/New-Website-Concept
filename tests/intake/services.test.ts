@@ -366,10 +366,10 @@ test("steps in any order (the step picker): skip ahead, go back, come back; only
   assert.equal(mock.store.emails.at(-1)!.subject, "Update on your card — Clamp work (Order #CD-3002)");
   assert.equal(stageEventsOf(a).at(-1)!.is_customer_visible, true);
 
-  // Back to Humidor: the step changes, staff-only event, no email
+  // Back to Humidor: the step changes, on the customer's page (owner, Dec 7 2026), no email
   const back = await to([a], { [a]: "Clamp Work" }, "Humidor");
   assert.deepEqual([back.moved[0].stage, back.moved[0].email, back.emailed], ["Humidor", false, false]);
-  assert.equal(stageEventsOf(a).at(-1)!.is_customer_visible, false);
+  assert.equal(stageEventsOf(a).at(-1)!.is_customer_visible, true);
   // On to Heat Press: never reached, but still behind Clamp Work, so no email either
   const heat = await to([a], { [a]: "Humidor" }, "Heat Press");
   assert.deepEqual([heat.moved[0].email, heat.emailed], [false, false]);
@@ -432,11 +432,11 @@ test("the order page's stage buttons (POST /api/admin/orders/[id]/stage) follow 
   const stageOf = (id: string) => events().filter((e) => e.order_id === ORDER4 && (e.metadata as Row).card_id === id);
   const set = (cardId: string, stage: string) => svc.stages.setCardStage(admin, { orderId: ORDER4, cardId, stage, by: "gavin" });
 
-  // Clamp Work: past Humidor, but not past Final Dry (reached this round): staff only, no email
+  // Clamp Work: past Humidor, but not past Final Dry (reached this round): on the customer's page, no email
   const sent0 = mock.store.emails.length;
   const reqs0 = mock.store.requests.length;
   assert.deepEqual(await set(X, "Clamp Work"), { ok: true, changed: true, email: false, emailed: false });
-  assert.equal(stageOf(X).at(-1)!.is_customer_visible, false);
+  assert.equal(stageOf(X).at(-1)!.is_customer_visible, true);
   assert.deepEqual(stageOf(X).at(-1)!.metadata, { card_id: X, stage: "Clamp Work", round: 1, by: "gavin" });
   assert.equal(mock.store.emails.length, sent0, "no email going back");
   const reads = mock.store.requests.slice(reqs0).filter((r) => r.method === "GET" && r.path.startsWith("/rest/v1/order_events")).map((r) => r.path);
@@ -453,9 +453,9 @@ test("the order page's stage buttons (POST /api/admin/orders/[id]/stage) follow 
   assert.equal(stageOf(Y).at(-1)!.is_customer_visible, true);
   assert.equal(mock.store.emails.length, sent0 + 1);
   assert.equal(mock.store.emails.at(-1)!.subject, "Update on your card — Humidity treatment (Order #CD-3010)");
-  // Y back to Ready for Slab Crack: staff only, no email
+  // Y back to Ready for Slab Crack: on the customer's page, no email
   assert.deepEqual(await set(Y, "Ready for Slab Crack"), { ok: true, changed: true, email: false, emailed: false });
-  assert.equal(stageOf(Y).at(-1)!.is_customer_visible, false);
+  assert.equal(stageOf(Y).at(-1)!.is_customer_visible, true);
   assert.equal(mock.store.emails.length, sent0 + 1);
 
   // A new round starts from nothing: Humidor is news again
