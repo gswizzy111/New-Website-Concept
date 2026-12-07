@@ -12,8 +12,10 @@ import {
   reopenAfterReplace, type OrderClaimRow,
 } from "@/lib/intake/shipping/bag-shipments";
 import {
-  appendNote, CLAIM_STALE_MS, parseReplace, replaceReasonText, replaceStatusBlock, SHIPMENT_COLUMNS, type ReplaceReason,
+  appendNote, CLAIM_STALE_MS, liveBags, parseReplace, replaceReasonText, replaceStatusBlock, SHIPMENT_COLUMNS, type ReplaceReason,
 } from "@/lib/intake/shipping/types";
+import { isRefundedOrder } from "@/lib/intake/refunded-order";
+import { fetchAll } from "@/lib/fetch-all";
 
 /**
  * POST /api/admin/orders/<id>/return-label: the order page's "Buy return
@@ -47,6 +49,11 @@ import {
  * and a Shipped Back / Delivered order is back to Completed
  * (reopenAfterReplace), then the new label is bought and saved exactly as a
  * first one (Shipped Back, the shipped email with the new tracking).
+ *
+ * A first label (not "Buy another") is refused (409) while the order ships
+ * in 2 or more bags and one of them isn't finished, or a card isn't in a bag
+ * (unfinishedBagsBlock): it would mark the order Shipped Back with a tier
+ * still in the shop (CD-2383).
  */
 
 type Deps = { shippo?: ShippoPort; preview?: boolean; now?: () => Date };
@@ -69,6 +76,73 @@ async function readCards(admin: SupabaseClient, orderId: string): Promise<Custom
     .select("card_name, estimated_value_cents")
     .eq("order_id", orderId);
   return data ?? [];
+}
+
+type BagRow = { id: string; bag_code: string; tier: string };
+type BagCardRow = { id: string; bag_id: string | null; status: string | null; tier: string | null; completed: boolean | null };
+
+/** "A", "A and B", "A, B and C". */
+const andList = (parts: readonly string[]) =>
+  parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+
+/**
+ * Why the order can't have ONE label for the whole order yet, or null.
+ * CD-2383 (owner, Dec 7 2026): a whole-order label bought on Nov 28 marked
+ * the order Shipped Back (then Delivered) while its Bronze bag was still in
+ * the shop. So when the order ships in 2 or more bags (returningBags /
+ * liveBags) and one of them still has a live (non-refunded) card that isn't
+ * done, or a live card isn't in a bag, the first whole-order label is
+ * refused (409): each finished bag gets its own label from its row under
+ * Return to Customer, or several go in one package under Ship together.
+ * One bag, no tier bags, or a refunded order (its cards go back as they
+ * are): null, as before. Read before the claim, so a refusal claims and buys
+ * nothing; a read that fails refuses (500) rather than buy blind.
+ */
+async function unfinishedBagsBlock(admin: SupabaseClient, order: Order): Promise<RouteAnswer | null> {
+  let bags: BagRow[];
+  let cards: BagCardRow[];
+  try {
+    [bags, cards] = await Promise.all([
+      fetchAll<BagRow>((from, to) => admin.from("tier_bags").select("id, bag_code, tier")
+        .eq("order_id", order.id).order("id").range(from, to)),
+      fetchAll<BagCardRow>((from, to) => admin.from("cards").select("id, bag_id, status, tier, completed")
+        .eq("order_id", order.id).order("id").range(from, to)),
+    ]);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { status: 500, body: { error: `Couldn't check whether this order's bags are finished (${msg}). Nothing was bought.` } };
+  }
+  if (isRefundedOrder({ payment_status: order.payment_status as string | null | undefined }, cards)) return null;
+  const { bags: returning, looseCards } = liveBags(bags, cards);
+  if (returning.length < 2) return null;
+
+  const unfinished = returning
+    .map((b) => {
+      const own = cards.filter((c) => c.bag_id === b.id && c.status !== "refunded");
+      return { code: b.bag_code, total: own.length, done: own.filter((c) => !!c.completed).length };
+    })
+    .filter((b) => b.done < b.total)
+    .sort((a, b) => a.code.localeCompare(b.code));
+  if (!unfinished.length && !looseCards.length) return null;
+
+  const parts: string[] = [];
+  if (unfinished.length === 1) {
+    const [u] = unfinished;
+    parts.push(`Bag ${u.code} isn't finished yet (${u.done} of ${u.total} done)`);
+  } else if (unfinished.length > 1) {
+    parts.push(`Bags ${andList(unfinished.map((u) => `${u.code} (${u.done} of ${u.total} done)`))} aren't finished yet`);
+  }
+  if (looseCards.length) {
+    parts.push(looseCards.length === 1 ? "1 card of this order isn't in a bag yet" : `${looseCards.length} cards of this order aren't in a bag yet`);
+  }
+  const them = unfinished.length + looseCards.length > 1 ? "them" : "it";
+  return {
+    status: 409,
+    body: {
+      error: `${parts.join(", and ")}, so one label for the whole order would leave ${them} behind. Buy each finished bag's label in its row under Return to Customer, or tick the finished bags under Ship together.`,
+      unfinishedBags: unfinished.map((u) => u.code),
+    },
+  };
 }
 
 type Claim =
@@ -337,6 +411,13 @@ export async function buyOrderReturnLabel(
     if (!ownErr && owned?.length) {
       return { status: 409, body: { error: "This label is one bag's: buy another one from that bag's row under Return to Customer (or its packing page)." } };
     }
+  } else {
+    // A first label while a bag of a multi-bag order isn't finished would mark the order
+    // Shipped Back with that tier still here (CD-2383): refused before the claim, nothing bought
+    // (not when an earlier tap bought a label it couldn't save: that one is saved below, nothing new bought)
+    const pending = await readOrderClaim(admin, id);
+    const unfinished = pending.row && boughtOnClaim(pending.row) ? null : await unfinishedBagsBlock(admin, order);
+    if (unfinished) return unfinished;
   }
 
   // Claim the order first: a double tap buys one label
@@ -359,6 +440,15 @@ export async function buyOrderReturnLabel(
       return { status: 200, body: { labelUrl: now2.return_label_url, existing: true } };
     }
     if (now2.return_label_url) {
+      // A bag the order's label didn't take has its own label now: that label is only the other
+      // bags' package, and setting it aside would leave them unshipped. Checked before anything changes
+      const first = await bagLabelsLive(admin, id);
+      if (first.error || first.live) {
+        await dropClaim(admin, claim, first.error ? "Released: the bag labels couldn't be checked." : "Released: a bag has its own label.");
+        return first.error
+          ? { status: 500, body: { error: `Couldn't check this order's bag labels (${first.error}). Nothing was bought.` } }
+          : { status: 409, body: { error: "A bag of this order has its own return label, so the order's label isn't replaced from here. Nothing was bought or changed." } };
+      }
       const aside = await setAsideOrderLabel(admin, now2, replace!, { by, now });
       if (!aside.ok) {
         await dropClaim(admin, claim, `Released: the earlier label couldn't be set aside (${aside.error}).`);

@@ -227,25 +227,20 @@ try {
       const r = await tapPost(page, buy, `/api/admin/intake/bags/${T_G}/ship-label`);
       check("pack: POST together [Silver] -> 200, both bags in the package", r.status === 200 && JSON.stringify(r.sent) === JSON.stringify({ together: [T_S] })
         && JSON.stringify(r.body?.packageBags) === JSON.stringify(["CD-2913-G", "CD-2913-S"]), JSON.stringify({ status: r.status, sent: r.sent, body: r.body }).slice(0, 300));
-      let d = await dump();
+      // The order's last package (owner, Dec 7 2026: "When I do purchase one label for both packages, mark the entire
+      // order as shipped back and input that tracking #"): shipped at once, ONE email, the order Shipped Back with its tracking
+      const d = await dump();
       const rows = d.tables.bag_shipments.filter((x) => x.order_id === TOG);
-      check("pack: ONE label at Shippo, one row per bag sharing it", goodTx(d).length === 1 && rows.length === 2 && rows.every((x) => x.status === "purchased" && x.package_id === rows[0].package_id && x.label_url === rows[0].label_url),
-        JSON.stringify(rows.map((x) => [x.bag_id, x.status, x.package_id, x.cost_cents])));
-      await until(async () => (/^Label bought$/.test(await stepTitle(page)) ? true : null));
-      check("pack: the page says it's one package", flat(await page.locator("[data-package-bags]").innerText().catch(() => "")) === "One package: bags CD-2913-G + CD-2913-S. Put every bag's cards in it.");
-
-      await page.getByRole("button", { name: /^Mark shipped$/ }).click();
-      const group = page.getByRole("group", { name: /^Yes, mark shipped$/ });
-      await group.waitFor({ timeout: 10_000 });
-      const q = flat(await group.innerText());
-      check("pack: Mark shipped asks for the package", q.includes(`Mark this package (bags CD-2913-G + CD-2913-S) shipped? The customer will be emailed the tracking number (${EMAIL_T}).`), q);
-      const m = await tapPost(page, page.getByRole("button", { name: /^Yes, mark shipped$/ }), `/api/admin/intake/bags/${T_G}/shipped`);
-      d = await dump();
       const mails = shippedEmails(d, EMAIL_T);
-      const after = d.tables.bag_shipments.filter((x) => x.order_id === TOG);
-      check("pack: both bags shipped, ONE email listing every card, the order Shipped Back", m.status === 200 && after.every((x) => x.status === "shipped") && mails.length === 1
+      const o = d.tables.orders.find((x) => x.id === TOG);
+      check("pack: ONE label at Shippo, one row per bag sharing it, shipped at once", r.body?.shippedNow === true && goodTx(d).length === 1 && rows.length === 2
+        && rows.every((x) => x.status === "shipped" && x.package_id === rows[0].package_id && x.label_url === rows[0].label_url),
+        JSON.stringify(rows.map((x) => [x.bag_id, x.status, x.package_id, x.cost_cents])));
+      check("pack: ONE email listing every card, the order Shipped Back with the label's tracking", mails.length === 1
         && /Test Charizard/.test(mails[0].html) && /Test Blastoise/.test(mails[0].html) && /Test Squirtle/.test(mails[0].html)
-        && d.tables.orders.find((o) => o.id === TOG).status === "shipped_back", JSON.stringify({ status: m.status, msg: m.body?.message, mails: mails.length }).slice(0, 300));
+        && o.status === "shipped_back" && o.tracking_number === rows[0].tracking_number, JSON.stringify({ msg: r.body?.message, mails: mails.length, order: [o.status, o.tracking_number] }).slice(0, 300));
+      await until(async () => (/^Shipped$/.test(await stepTitle(page)) ? true : null));
+      check("pack: the page says Shipped", /^Shipped$/.test(await stepTitle(page)), await stepTitle(page));
 
       // The order page: one package
       await open(page, `/admin/orders/${TOG}`, page.locator("#shipping li[data-bag-code='CD-2913-G']"));
@@ -284,13 +279,17 @@ try {
       check("order page: it asks first, saying what the customer paid for", ask.includes("Buy ONE return label for bags CD-2914-G + CD-2914-S? They go back in one package. Customer paid for 2 return packages."), ask);
       const r = await tapPost(page, box.getByRole("button", { name: /^Yes, buy one label$/ }), `/api/admin/intake/bags/${S_G}/ship-label`);
       check("order page: POST on the first bag with together [the other] -> 200", r.status === 200 && JSON.stringify(r.sent) === JSON.stringify({ together: [S_S] }), JSON.stringify({ status: r.status, sent: r.sent }).slice(0, 200));
+      // Every bag in it: the order's last package, shipped at once and the order Shipped Back with its tracking
       const rowG = page.locator("#shipping li[data-bag-code='CD-2914-G']");
-      const ok = await until(async () => (/Label bought, not shipped/.test(flat(await rowG.innerText().catch(() => ""))) ? true : null));
+      const ok = await until(async () => (/Shipped/.test(flat(await rowG.innerText().catch(() => ""))) ? true : null));
       const gt = flat(await rowG.innerText());
       const st = flat(await page.locator("#shipping li[data-bag-code='CD-2914-S']").innerText());
-      check("order page: both rows show the one label (\"In one package with …\")", !!ok && gt.includes("In one package with CD-2914-S") && st.includes("In one package with CD-2914-G") && /Label bought, not shipped/.test(st), `${gt} / ${st}`.slice(0, 300));
+      check("order page: both rows show the one label (\"In one package with …\"), shipped", !!ok && gt.includes("In one package with CD-2914-S") && st.includes("In one package with CD-2914-G") && /Shipped/.test(st), `${gt} / ${st}`.slice(0, 300));
       const d = await dump();
-      check("order page: ONE label at Shippo", goodTx(d).length - before === 1, String(goodTx(d).length - before));
+      const o = d.tables.orders.find((x) => x.id === SEP);
+      const pkg = d.tables.bag_shipments.filter((x) => x.order_id === SEP);
+      check("order page: ONE label at Shippo, the order Shipped Back with its tracking", goodTx(d).length - before === 1 && r.body?.shippedNow === true
+        && o.status === "shipped_back" && pkg.length === 2 && o.tracking_number === pkg[0].tracking_number, JSON.stringify([goodTx(d).length - before, o.status, o.tracking_number]));
       await page.locator("#shipping").screenshot({ path: path.join(OUT, "ship-together-order-page-desktop.png") });
     } catch (e) {
       check("ship-together-order-page ran to the end", false, e instanceof Error ? e.stack?.split("\n").slice(0, 3).join(" ") : String(e));

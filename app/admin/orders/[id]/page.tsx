@@ -51,7 +51,7 @@ import { AdminLink } from "@/components/admin-ui/admin-link";
 import { OrderBagsPanel } from "@/components/intake/order-bags-panel";
 import { PrintOrderLabels } from "@/components/intake/print-order-labels";
 import { OrderBagLabels } from "@/components/intake/order-bag-labels";
-import { packagesPaidFor } from "@/lib/intake/packing-view";
+import { orderLabelCoverText, packagesPaidFor } from "@/lib/intake/packing-view";
 import { LabelHistory } from "@/components/intake/label-history";
 import { isRefundedOrder } from "@/lib/intake/refunded-order";
 import { paidOnlineLater } from "@/lib/show-dropoff-pricing";
@@ -251,6 +251,19 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   const byBag = bagRows.length >= 2 || bagRows.some((b) => b.hadLabel);
   // The whole order's label (order page or old site), when it isn't one bag's
   const wholeOrderLabelUrl = byBag ? returnShipping?.orderLabel?.labelUrl ?? null : (order.return_label_url as string | null);
+  // It took only the bags finished when it was bought (CD-2383): say which, under it
+  const coverIds = byBag && wholeOrderLabelUrl ? returnShipping?.orderLabelBagIds ?? null : null;
+  const orderLabelCover = coverIds
+    ? orderLabelCoverText(
+        bagRows.filter((b) => coverIds.includes(b.bagId)).map((b) => b.bagCode),
+        bagRows.filter((b) => !coverIds.includes(b.bagId)).map((b) => b.bagCode),
+      )
+    : null;
+  // One label for the whole order only once every bag is finished (else each bag ships with its own as it is done)
+  const everyBagFinished = bagRows.every((b) => b.doneCount >= b.cardCount);
+  // A bag has a label row of its own (bought, being bought, shipped, delivered; typed in by hand too): the
+  // whole-order label is only the other bags' package now, so it isn't replaced from here (the API refuses: 409)
+  const bagHasOwnLabel = bagRows.some((b) => !!b.shipment);
 
   // Every label to send cards in: the order's first, then each extra (lib/inbound-labels/rules.ts)
   const extraTrack = await extraTrackPromise;
@@ -968,12 +981,13 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                   existingLabelUrl={wholeOrderLabelUrl}
                   insuranceType={order.insurance_type}
                   insuranceDeclaredValueCents={order.insurance_declared_value_cents}
-                  allowAnother={!!wholeOrderLabelUrl && !!returnShipping?.ready}
+                  allowAnother={!!wholeOrderLabelUrl && !!returnShipping?.ready && !bagHasOwnLabel}
                 />
               )}
+              {orderLabelCover && <p className="mt-1.5 mb-2 text-xs font-semibold text-muted-foreground" data-order-label-covers>{orderLabelCover}</p>}
               {/* Each tier bag ships with its own label ("ship each bag when done"; owner, Nov 28: "labels for the seperate tiers") */}
-              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} together={returnShipping?.ready ? { mode: returnShipping.shipMode, ready: returnShipping.packagesReady, suggested: returnShipping.suggestedTogether } : undefined} />}
-              {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && (
+              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} orderStatus={order.status ?? null} together={returnShipping?.ready ? { mode: returnShipping.shipMode, ready: returnShipping.packagesReady, suggested: returnShipping.suggestedTogether } : undefined} />}
+              {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && everyBagFinished && (
                 <details className="mt-3">
                   <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Or one label for the whole order (every bag in one package)</summary>
                   <div className="mt-2">

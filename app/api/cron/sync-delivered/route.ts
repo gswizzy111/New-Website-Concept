@@ -2,6 +2,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchAll } from "@/lib/fetch-all";
 import { getShippoTrackingStatuses, markRestorationsDelivered, moveKitOrders } from "@/lib/sync-delivered";
 import { countOpenBagShipments, syncBagDeliveries } from "@/lib/intake/shipping/bag-shipments";
+import { withHandTracking } from "@/lib/intake/shipping/hand-tracking";
 
 type TrackedOrder = { id: string; order_number: string; tracking_number: string | null };
 
@@ -41,7 +42,8 @@ export async function GET(request: Request) {
     return Response.json({ updated: 0, checked: 0 });
   }
 
-  const trackingToStatus = await getShippoTrackingStatuses();
+  // (with the packages whose tracking was entered by hand: Shippo's tracking, by carrier)
+  const trackingToStatus = openBags > 0 ? await withHandTracking(admin, await getShippoTrackingStatuses()) : await getShippoTrackingStatuses();
   const statusOf = (o: { tracking_number: string | null }) => trackingToStatus.get(o.tracking_number!);
 
   // Orders shipped bag by bag: each package, then the order once every one is delivered

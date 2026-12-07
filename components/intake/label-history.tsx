@@ -8,6 +8,8 @@ import type { LabelHistoryEntry } from "@/lib/intake/shipping/types";
  * was bought and by whom, the bag (or the whole order; or every bag of one
  * package shipped together), carrier and service,
  * tracking, its state, and for a label set aside when, by whom and why.
+ * Tracking entered by hand (a label made somewhere else, `manual`) reads
+ * "Entered by hand" and has no label PDF to open.
  * Server component; nothing to press.
  */
 
@@ -29,12 +31,17 @@ export function LabelHistory({ entries }: { entries: readonly LabelHistoryEntry[
       </summary>
       <ol aria-label="Every return label of this order" className="mt-2 flex flex-col divide-y divide-border rounded-lg border border-border">
         {entries.map((e) => {
-          const st = STATUS[e.status] ?? { text: e.status, cls: "bg-gray-100 text-gray-700" };
+          // (typed in by hand, but Mark shipped didn't finish: no label was bought)
+          const st = e.manual && e.status === "purchased"
+            ? { text: "Saved, not shipped", cls: STATUS.purchased.cls }
+            : STATUS[e.status] ?? { text: e.status, cls: "bg-gray-100 text-gray-700" };
           const href = e.trackingNumber ? trackingHref({ trackingNumber: e.trackingNumber, carrier: e.carrier, trackingUrl: e.trackingUrl }) : null;
           const what = serviceName(e);
-          const bought = [e.boughtAt ? whenText(e.boughtAt) : "Bought before label records", e.boughtBy ? `by ${e.boughtBy}` : null].filter(Boolean).join(" ");
+          const bought = e.manual
+            ? ["Entered by hand", e.boughtAt ? whenText(e.boughtAt) : null, e.boughtBy ? `by ${e.boughtBy}` : null].filter(Boolean).join(" ")
+            : [e.boughtAt ? whenText(e.boughtAt) : "Bought before label records", e.boughtBy ? `by ${e.boughtBy}` : null].filter(Boolean).join(" ");
           return (
-            <li key={e.id} className="flex flex-col gap-0.5 px-3 py-2 text-xs" data-label-status={e.status}>
+            <li key={e.id} className="flex flex-col gap-0.5 px-3 py-2 text-xs" data-label-status={e.status} data-entered-by-hand={e.manual || undefined}>
               <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="font-bold text-foreground">
                   {e.packageBags

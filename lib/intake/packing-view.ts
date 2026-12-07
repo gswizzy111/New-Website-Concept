@@ -1,6 +1,6 @@
 import {
   bagCodesText, CLAIM_STALE_MS, orderStatusBlock, paidPackagesText, shipModeText, TOGETHER_MONEY_NOTE,
-  type BagShipment, type BagShipmentStatus, type PackageSummary, type PackingResponse, type ReturnShipMode, type ShipRate, type ShipTogether,
+  type BagShipment, type BagShipmentStatus, type OrderBagLabel, type PackageSummary, type PackingResponse, type ReturnShipMode, type ShipRate, type ShipTogether,
 } from "@/lib/intake/shipping/types";
 import type { ShipCheckCard, ShipCheckResponse } from "@/lib/intake/tracking/types";
 import { packCodePath } from "@/lib/intake/codes";
@@ -352,6 +352,13 @@ export function whenText(iso: string | null | undefined): string | null {
   return new Date(t).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
 }
 
+/** "Sat, Nov 28" (the New York day), or null. */
+export function dayText(iso: string | null | undefined): string | null {
+  const t = iso ? Date.parse(iso) : Number.NaN;
+  if (!Number.isFinite(t)) return null;
+  return new Date(t).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "America/New_York" });
+}
+
 /** The carrier's tracking page for a package (the one Shippo gave, else one built from the number), or null. */
 export function trackingHref(s: { trackingNumber: string | null; carrier?: string | null; trackingUrl?: string | null }): string | null {
   return s.trackingNumber ? trackingLink(s.trackingNumber, s.carrier ?? null, s.trackingUrl ?? null) : null;
@@ -483,4 +490,193 @@ export function shippedText(s: Pick<BagShipState, "trackingNumber">): string {
 export function labelStateText(s: Pick<BagShipState, "status"> | null | undefined): string | null {
   if (s?.status === "purchased" || s?.status === "claimed") return packageStatus({ status: s.status, cardCount: 0, doneCount: 0 }).text;
   return null;
+}
+
+// ─── The order page's bag rows: which tiers went, which didn't ──────────
+// (owner, Dec 7 2026: "If one tier has been shipped and the other hasnt, it
+// also has to be able to be seen that one order was already shipped")
+
+type BagRowLike = Pick<OrderBagLabel, "bagId" | "bagCode" | "tierName" | "shipment" | "orderLabel">;
+
+/**
+ * The bag has left the shop: its own label shipped or delivered, or it went
+ * in the package of the order's whole-order label (OrderBagLabel.orderLabel).
+ */
+export function bagRowSent(r: Pick<OrderBagLabel, "shipment" | "orderLabel">): boolean {
+  return !!r.orderLabel || r.shipment?.status === "shipped" || r.shipment?.status === "delivered";
+}
+
+/**
+ * The order page's bag rows as packages, for "1 of 2 packages shipped":
+ * bags shipped together (one label) count once, and the bags that went in
+ * the whole-order label's package count as that one package. `combined`:
+ * some package holds more than one bag.
+ */
+export function bagRowPackages(rows: readonly (BagRowLike & Pick<OrderBagLabel, "packageBags">)[]): { sent: number; total: number; combined: boolean } {
+  const packages = new Map<string, BagRowLike>();
+  for (const r of rows) packages.set(r.orderLabel ? "order-label" : r.shipment?.packageId ?? r.bagId, r);
+  const all = [...packages.values()];
+  return {
+    sent: all.filter(bagRowSent).length,
+    total: all.length,
+    combined: rows.some((r) => r.packageBags.length > 0) || rows.filter((r) => r.orderLabel).length > 1,
+  };
+}
+
+/** A bag row that went in the whole-order label's package: "In the package of the order's return label, with bag CD-2383-R". */
+export function orderLabelPackageText(otherCodes: readonly string[]): string {
+  const head = "In the package of the order's return label";
+  if (!otherCodes.length) return head;
+  return `${head}, with ${otherCodes.length === 1 ? "bag" : "bags"} ${bagCodesText(otherCodes)}`;
+}
+
+/**
+ * Under the order's whole-order label when it took only some bags
+ * (OrderReturnShipping.orderLabelBagIds): "Covers bag CD-2383-S only. Bag
+ * CD-2383-B ships with its own label below."
+ */
+export function orderLabelCoverText(covered: readonly string[], others: readonly string[]): string {
+  const rest = others.length
+    ? ` ${others.length === 1 ? "Bag" : "Bags"} ${bagCodesText(others)} ${others.length === 1 ? "ships with its own label" : "ship with their own labels"} below.`
+    : "";
+  if (!covered.length) return `None of the bags below went in this label's package.${rest}`;
+  return `Covers ${covered.length === 1 ? "bag" : "bags"} ${bagCodesText(covered)} only.${rest}`;
+}
+
+const SENT_BACK_WORDS: Record<string, string> = { shipped_back: "Shipped Back", delivered: "Delivered" };
+
+export type TierShipSummary = {
+  /** "Silver CD-2383-S (Sat, Nov 28, delivered Sun, Dec 6)" for each bag that went. */
+  shipped: string[];
+  /** "Bronze CD-2383-B" ("… (label bought, not shipped)") for each bag still here. */
+  notShipped: string[];
+  /** The order reads Shipped Back or Delivered, but a bag hasn't shipped: the sentence that says so. */
+  warning: string | null;
+  /** All of it in one line. */
+  text: string;
+};
+
+/**
+ * The top of the order page's bag list when the order has 2+ bags and not
+ * all of them went: which tiers shipped (and when), which didn't, and a
+ * warning when the order's status (Shipped Back, Delivered) says it went
+ * back but a bag hasn't (CD-2383: a whole-order label took Silver only, the
+ * order shows Delivered, Bronze is still here). Null when every bag went,
+ * or none did and the order doesn't claim otherwise.
+ */
+export function tierShipSummary(rows: readonly BagRowLike[], orderStatus: string | null | undefined): TierShipSummary | null {
+  if (rows.length < 2) return null;
+  const sent = rows.filter(bagRowSent);
+  const left = rows.filter((r) => !bagRowSent(r));
+  const sentBack = orderStatus ? SENT_BACK_WORDS[orderStatus] ?? null : null;
+  if (!left.length || (!sent.length && !sentBack)) return null;
+  const name = (r: BagRowLike) => `${r.tierName} ${r.bagCode}`;
+  const shipped = sent.map((r) => {
+    const on = dayText(r.orderLabel ? r.orderLabel.boughtAt : r.shipment?.shippedAt);
+    const deliveredAt = r.orderLabel ? r.orderLabel.deliveredAt : r.shipment?.deliveredAt;
+    const delivered = (r.orderLabel?.status ?? r.shipment?.status) === "delivered";
+    const when = [on, deliveredAt && dayText(deliveredAt) ? `delivered ${dayText(deliveredAt)}` : delivered ? "delivered" : null].filter(Boolean).join(", ");
+    return when ? `${name(r)} (${when})` : name(r);
+  });
+  const notShipped = left.map((r) => (r.shipment?.status === "purchased" ? `${name(r)} (label bought, not shipped)` : name(r)));
+  const codes = left.map((r) => r.bagCode);
+  const warning = sentBack
+    ? `This order shows ${sentBack}, but ${codes.length === 1 ? `bag ${codes[0]} hasn't` : `bags ${bagCodesText(codes)} haven't`} shipped yet.`
+    : null;
+  const text = [
+    warning,
+    shipped.length ? `Shipped: ${shipped.join("; ")}.` : null,
+    `Not shipped yet: ${notShipped.join("; ")}.`,
+  ].filter(Boolean).join(" ");
+  return { shipped, notShipped, warning, text };
+}
+
+/**
+ * "Ship together" with the ticked bags being every bag still to ship (every
+ * other bag already went): the server marks that package shipped as it is
+ * bought and the order Shipped Back with its tracking (BuyBagLabelResponse
+ * shippedNow).
+ */
+export function isLastPackage(rows: readonly (Pick<OrderBagLabel, "bagId"> & Parameters<typeof bagRowSent>[0])[], ticked: readonly string[]): boolean {
+  return ticked.length >= 2 && rows.every((r) => ticked.includes(r.bagId) || bagRowSent(r));
+}
+
+/** Added to Ship together's question when the ticked bags are the order's last (isLastPackage). */
+export function lastPackageNote(email: string | null): string {
+  const head = "These are the order's last bags to ship: buying it marks them shipped and the order Shipped Back with this label's tracking number";
+  return email
+    ? `${head}, and emails the customer the tracking (${email}).`
+    : `${head}. This order has no email address, so the customer won't be emailed.`;
+}
+
+// ─── Tracking entered by hand (owner, Dec 7 2026) ───────────────────────
+// ("allow me to input shipping info for certain parts of an order and have
+// that tier shipped back with the other still not": a bag shipped with a
+// label made somewhere else, POST /api/admin/intake/bags/<id>/ship-manual)
+
+/**
+ * The shipment was typed in by hand (a label made somewhere else): it has a
+ * tracking number but no label file here, so there is nothing to print.
+ */
+export function isManualShipment(s: Pick<BagShipment, "status" | "labelUrl" | "trackingNumber"> | null | undefined): boolean {
+  return !!s && !s.labelUrl && !!s.trackingNumber && s.status !== "claimed" && s.status !== "failed";
+}
+
+/**
+ * "Enter tracking by hand"'s confirm step: which bags it marks shipped, with
+ * what, and that the customer is emailed that tracking number.
+ */
+export function manualQuestion(
+  entry: { carrier: string; trackingNumber: string; service?: string | null },
+  codes: readonly string[],
+  email: string | null,
+): string {
+  const what = codes.length > 1 ? `bags ${bagCodesText(codes)} (one package)` : codes.length ? `bag ${codes[0]}` : "this bag";
+  const via = [entry.carrier, entry.service].map((x) => (x ?? "").trim()).filter(Boolean).join(" ");
+  const head = `Mark ${what} shipped with ${via ? `${via} ` : ""}tracking ${entry.trackingNumber}?`;
+  return email
+    ? `${head} This emails the customer that tracking number (${email}). No label is bought.`
+    : `${head} This order has no email address, so the customer won't be emailed the tracking. No label is bought.`;
+}
+
+/**
+ * A 'together' order (the customer asked for one package) whose typed-in
+ * package leaves bags out (`leftOut`: their Bag IDs): said before it is saved.
+ */
+export function manualSplitNote(leftOut: readonly string[]): string {
+  const head = "The customer asked for everything in one package.";
+  if (!leftOut.length) return `${head} ${TOGETHER_MONEY_NOTE}`;
+  const them = leftOut.length === 1 ? `Bag ${leftOut[0]} isn't` : `Bags ${bagCodesText(leftOut)} aren't`;
+  return `${head} ${them} in this one and ${leftOut.length === 1 ? "ships" : "ship"} later. ${TOGETHER_MONEY_NOTE}`;
+}
+
+/** The order's other bags still here (Bag IDs): only this package is marked shipped. Null when none. */
+export function manualStaysText(codes: readonly string[]): string | null {
+  if (!codes.length) return null;
+  return `Only this package is marked shipped: ${codes.length === 1 ? `bag ${codes[0]} stays` : `bags ${bagCodesText(codes)} stay`} not shipped.`;
+}
+
+export type ManualOutcome =
+  | { ok: true; message: string }
+  | {
+      ok: false;
+      message: string;
+      /** 409 for a 'together' order: posting again with split: true ships this package on its own. */
+      splitNeeded: boolean;
+      /** With splitNeeded: the Bag IDs this package leaves out. */
+      leftOut: string[];
+    };
+
+/** POST /api/admin/intake/bags/<id>/ship-manual's answer: the ready-to-show sentence, or the error as the API words it. */
+export function manualOutcome(status: number, body: unknown): ManualOutcome {
+  const b = obj(body);
+  if (status === 200 && b.shipment) {
+    return { ok: true, message: typeof b.message === "string" && b.message ? b.message : "Tracking saved and marked shipped." };
+  }
+  return {
+    ok: false,
+    message: typeof b.error === "string" && b.error ? b.error : `Couldn't save the tracking (HTTP ${status}). Reload to check.`,
+    splitNeeded: status === 409 && b.splitNeeded === true,
+    leftOut: Array.isArray(b.leftOut) ? b.leftOut.filter((x): x is string => typeof x === "string") : [],
+  };
 }
