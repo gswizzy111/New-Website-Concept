@@ -182,8 +182,15 @@ Rules for this repo:
   (Ship together). A whole-order label from the order page covers only the bags
   whose cards were all done when it was bought (`orderLabelBagIds`); a bag
   finished later gets its own label, which sets a Shipped Back or Delivered
-  order back to Completed until it ships. One label for the order's last bags
-  ships them at once: the order goes Shipped Back with that tracking.
+  order back to Completed until it ships (only once its claim is made: a failed
+  purchase leaves a 'failed' row, which keeps `ship-scan.ts` from shipping the
+  order again from the old label). One label for the order's last bags ships
+  them at once: the order goes Shipped Back with that tracking. "Enter tracking
+  by hand" (POST `/api/admin/intake/bags/[id]/ship-manual`,
+  `recordManualShipment`) saves a label made elsewhere as the bag's shipment
+  (no label file) and marks it shipped at once; `withHandTracking`
+  (`hand-tracking.ts`) lets sync-delivered follow it (USPS, UPS, FedEx, DHL).
+  Needs `20261207_manual_tracking.sql`.
 - **Kit orders**: a trigger stamps `shop_orders.shipped_at`. Cancel & Refund
   (`/api/admin/shop-orders/[id]/cancel`) claims the order as cancelled, refunds
   what Stripe still holds and restores the status if that fails (never voids a
