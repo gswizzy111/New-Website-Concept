@@ -43,7 +43,18 @@ export type LabelPlace = {
 export const PLACE_LIMITS = {
   /** The QR on a place label is never smaller than this. */
   minQrIn: 1,
+  /** On a small label (1.25 x 2.25 in) the QR fills the width: about 1 in, never under this. */
+  minSmallQrIn: 0.8,
 } as const;
+
+/**
+ * A small label (narrower than 1.5 in: the 1.25 x 2.25 in stock, owner Dec 7
+ * 2026): no kicker and no footer, so the QR can fill the label's width, and a
+ * long code wraps on up to 3 lines.
+ */
+export function isSmallPlaceStock(stock: Pick<LabelStock, "pageW">): boolean {
+  return stock.pageW < 1.5 * PT;
+}
 
 /** The inner width of a 50 x 80 mm label (printed width less the banner inset), in points: the sizes below are set for it. */
 const REF_WI = 117.15;
@@ -121,9 +132,45 @@ export function codeLines(code: string, size: number, maxW: number, min: number)
   return { lines: lines.map((l) => fitLine(l, "mono600", fit, maxW, min).text), size: fit };
 }
 
+/**
+ * The code on up to `maxLines` lines, broken after hyphens (LOC-CRACKED-AND-
+ * WAITING-TO-BE-WORKED-ON on a small label), as large as fits down to `min`;
+ * failing that, even lines cut between characters; failing that, codeLines.
+ */
+export function codeLinesUpTo(code: string, size: number, maxW: number, min: number, maxLines: number): { lines: string[]; size: number } {
+  const parts = code.match(/[^-]+-?|-/g) ?? [code];
+  for (let s = size; s >= min - 1e-9; s = floor2(s - 0.25)) {
+    const lines: string[] = [];
+    let line = "";
+    let ok = true;
+    for (const part of parts) {
+      if (textWidth(line + part, "mono600", s) <= maxW) line += part;
+      else if (line && textWidth(part, "mono600", s) <= maxW) {
+        lines.push(line);
+        line = part;
+      } else {
+        ok = false;
+        break;
+      }
+    }
+    if (line) lines.push(line);
+    if (ok && lines.length <= maxLines) return { lines, size: s };
+  }
+  // No hyphen to break at (or still too wide): up to maxLines even lines cut between characters
+  const chars = [...code];
+  for (let n = 2; n <= maxLines; n++) {
+    const per = Math.ceil(chars.length / n);
+    const lines = Array.from({ length: Math.ceil(chars.length / per) }, (_, k) => chars.slice(k * per, (k + 1) * per).join(""));
+    const fit = Math.min(size, floor2(maxW / Math.max(...lines.map((l) => textWidth(l, "mono600", 1)))));
+    if (fit >= min - 1e-9) return { lines, size: fit };
+  }
+  return codeLines(code, size, maxW, min);
+}
+
 type Try = { k: number; cap: number; qrMin: number };
 
 function build(place: LabelPlace, stock: LabelStock, t: Try): { elements: LabelElement[]; fits: boolean; nameSize: number; qrSize: number } {
+  const small = isSmallPlaceStock(stock);
   const W = printedWidth(stock);
   const x0 = (stock.pageW - W) / 2;
   const inset = Math.min(0.1 * PT, W * 0.04);
@@ -137,8 +184,10 @@ function build(place: LabelPlace, stock: LabelStock, t: Try): { elements: LabelE
   const padTop = 5 * k;
   const padBottom = 5.5 * k;
   const kTrack = 1.1 * k;
-  const kicker = fitLine(placeKicker(place), "body800", fs(7), Wi, min, kTrack);
+  // A small label leaves out the kicker: the room goes to the QR
+  const kicker = small ? null : fitLine(placeKicker(place), "body800", fs(7), Wi, min, kTrack);
   const kGap = 3 * k;
+  const kickerH = kicker ? kicker.size * 1.2 + kGap : 0;
   const { head, serial } = slotNameParts(place);
   const lh = 0.9;
   let nameLines: string[];
@@ -159,7 +208,7 @@ function build(place: LabelPlace, stock: LabelStock, t: Try): { elements: LabelE
   const nameH = nameLines.length * nameSize * lh + above.reduce((a, b) => a + b, 0);
   const serialGap = serial ? 1.5 * k : 0;
   const serialH = serial ? serialSize * 0.86 : 0;
-  const bannerH = padTop + kicker.size * 1.2 + kGap + nameH + serialGap + serialH + padBottom;
+  const bannerH = padTop + kickerH + nameH + serialGap + serialH + padBottom;
 
   const sub = placeSubLine(place);
   const subLabelSize = fs(7);
@@ -186,16 +235,19 @@ function build(place: LabelPlace, stock: LabelStock, t: Try): { elements: LabelE
   // White around the QR: at least 2.5 modules above it and 2 below, at the size it ends up
   const quietFor = (q: number) => Math.max(5 * k, (2.5 * q) / modules);
   const codeGapFor = (q: number) => Math.max(3 * k, (2 * q) / modules);
-  const code = codeLines(printable(place.code, "mono600") || "NO CODE", fs(11), Wi, min);
+  const codeText = printable(place.code, "mono600") || "NO CODE";
+  const code = small ? codeLinesUpTo(codeText, fs(11), Wi, min, 3) : codeLines(codeText, fs(11), Wi, min);
   const footSize = fs(6.5);
   const footTrack = 0.5 * k;
-  const foot = wrapLines(placeFooter(place), "body800", footSize, Wi, 2, footTrack);
-  const footGap = 2.5 * k;
+  // A small label leaves out the footer too
+  const foot = small ? [] : wrapLines(placeFooter(place), "body800", footSize, Wi, 2, footTrack);
+  const footGap = small ? 0 : 2.5 * k;
 
   const fixed = PAD_Y + bannerH + (subLines.length ? subGap + subH : 0) + subGap + rule + code.lines.length * code.size * 1.15 + footGap + foot.length * footSize * 1.3 + PAD_Y;
   const room = stock.pageH - fixed;
   // The QR takes what is left (less its white), up to a size that leaves the label balanced
-  const qrMax = Math.min(Wi, 1.4 * PT * Math.max(1, k));
+  // On a small label the QR may take the whole printed width (the label's white edges are its quiet zone)
+  const qrMax = small ? W : Math.min(Wi, 1.4 * PT * Math.max(1, k));
   let qrSize = Math.min(qrMax, room);
   for (let i = 0; i < 30; i++) qrSize = Math.min(qrMax, room - quietFor(qrSize) - codeGapFor(qrSize));
   qrSize = floor2(qrSize);
@@ -207,8 +259,8 @@ function build(place: LabelPlace, stock: LabelStock, t: Try): { elements: LabelE
   const els: LabelElement[] = [];
   let y = PAD_Y;
   els.push({ kind: "rect", x: x0, y, w: W, h: bannerH, fill: "ink", radius: 3 * k });
-  els.push(text(kicker.text, xi, baselineIn(y + padTop, "body800", kicker.size, 1.2), kicker.size, "body800", "paper", kTrack));
-  let ty = y + padTop + kicker.size * 1.2 + kGap;
+  if (kicker) els.push(text(kicker.text, xi, baselineIn(y + padTop, "body800", kicker.size, 1.2), kicker.size, "body800", "paper", kTrack));
+  let ty = y + padTop + kickerH;
   nameLines.forEach((line, i) => {
     ty += above[i];
     els.push(text(line, xi, baselineIn(ty, "display900", nameSize, lh), nameSize, "display900", "paper"));
@@ -261,13 +313,15 @@ export type PlaceFit = { scale: number; nameSize: number; qrSize: number };
 export function planPlaceLabel(place: LabelPlace, stock: LabelStock): { page: LabelPage; fit: PlaceFit } {
   const W = printedWidth(stock);
   const Wi = W - 2 * Math.min(0.1 * PT, W * 0.04);
+  const small = isSmallPlaceStock(stock);
   const kMax = Math.min(2.4, Math.max(0.75, Wi / REF_WI));
-  const qrPref = (k: number) => 1.2 * Math.max(1, 0.85 * k);
-  const qrLeast = (k: number) => PLACE_LIMITS.minQrIn * Math.max(1, 0.75 * k);
+  // A small label: the QR about the label's width (1 in), never under 0.8 in
+  const qrPref = (k: number) => (small ? 0.95 : 1.2 * Math.max(1, 0.85 * k));
+  const qrLeast = (k: number) => (small ? PLACE_LIMITS.minSmallQrIn : PLACE_LIMITS.minQrIn * Math.max(1, 0.75 * k));
   // The QR at its preferred size while the name keeps most of its size; then
   // the QR at its least, the name down to about 40%; then everything smaller
   const tries: Try[] = [];
-  for (let k = kMax; k >= 0.7; k = floor2(k * 0.92)) {
+  for (let k = kMax; k >= (small ? 0.6 : 0.7); k = floor2(k * 0.92)) {
     for (const [qr, least] of [[qrPref(k), 44 * k], [qrLeast(k), 28 * k]]) {
       for (let cap = 72 * k; cap >= least; cap = floor2(cap * 0.92)) tries.push({ k, cap, qrMin: qr });
     }

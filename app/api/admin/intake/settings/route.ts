@@ -4,7 +4,7 @@ import { isAdmin } from "@/lib/admin-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isDay } from "@/lib/intake/business-days";
 import { getLabelSettings } from "@/lib/intake/labels/data";
-import { CONTENT_WIDTH_CONFIG_KEY, LABEL_STOCKS, MIN_CONTENT_WIDTH_IN, STOCK_CONFIG_KEY, stockWidthRange } from "@/lib/intake/labels/stock";
+import { BAG_LABEL_STOCKS, CONTENT_WIDTH_CONFIG_KEY, LABEL_STOCKS, MIN_CONTENT_WIDTH_IN, STOCK_CONFIG_KEY, stockWidthRange } from "@/lib/intake/labels/stock";
 
 // Receiving settings: the label stock and print width (store_config) and the
 // business holidays (business_holidays). Holiday changes only affect due
@@ -16,7 +16,7 @@ const Body = z
   .object({
     labels: z
       .object({
-        stock: z.enum(Object.keys(LABEL_STOCKS) as [keyof typeof LABEL_STOCKS, ...(keyof typeof LABEL_STOCKS)[]]),
+        stock: z.enum(BAG_LABEL_STOCKS),
         contentWidthIn: z.number().min(MIN_CONTENT_WIDTH_IN).max(8),
       })
       .refine((l) => l.contentWidthIn <= LABEL_STOCKS[l.stock].widthIn, {

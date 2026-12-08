@@ -13,13 +13,36 @@ export const LABEL_STOCKS = {
   "4x3": { widthIn: 4, heightIn: 3, name: "4 × 3 in", printer: "Labelife", dpi: 203, minContentIn: 2 },
   "3x5": { widthIn: 3, heightIn: 5, name: "3 × 5 in", printer: "Labelife", dpi: 203, minContentIn: 2 },
   "50x80mm": { widthIn: 50 / 25.4, heightIn: 80 / 25.4, name: "50 × 80 mm", printer: "Katasymbol", dpi: 203, minContentIn: 1.75 },
+  // Small slot labels (owner, Dec 7 2026: "an option to make 1.25 by 2.25 inch labels"), portrait like
+  // 50 x 80 mm; place labels only (too narrow for a bag label's card rows)
+  "1.25x2.25in": { widthIn: 1.25, heightIn: 2.25, name: "1.25 × 2.25 in", printer: "Katasymbol", dpi: 203, minContentIn: 1.25 },
 } as const;
 
 export type LabelStockId = keyof typeof LABEL_STOCKS;
 
+/** The stocks bag labels print on (the Receiving settings' choice). */
+export const BAG_LABEL_STOCKS = ["4x6", "4x3", "3x5", "50x80mm"] as const satisfies readonly LabelStockId[];
+export type BagLabelStockId = (typeof BAG_LABEL_STOCKS)[number];
+
+/** The sizes slot labels and place signs print on, current first (the choice by every place label print button). */
+export const PLACE_LABEL_STOCKS = ["50x80mm", "1.25x2.25in"] as const satisfies readonly LabelStockId[];
+export type PlaceLabelStockId = (typeof PLACE_LABEL_STOCKS)[number];
+
+export function isBagStockId(v: unknown): v is BagLabelStockId {
+  return typeof v === "string" && (BAG_LABEL_STOCKS as readonly string[]).includes(v);
+}
+
+export function isPlaceStockId(v: unknown): v is PlaceLabelStockId {
+  return typeof v === "string" && (PLACE_LABEL_STOCKS as readonly string[]).includes(v);
+}
+
 export const DEFAULT_STOCK: LabelStockId = "4x6";
-/** Slot labels and place signs print on the Katasymbol's 50 x 80 mm labels unless a route is asked for another stock. */
-export const PLACE_LABEL_STOCK: LabelStockId = "50x80mm";
+/**
+ * Slot labels and place signs print on the Katasymbol's 50 x 80 mm labels
+ * unless a route is asked for another stock (?stock=1.25x2.25in when the
+ * device picked the small size).
+ */
+export const PLACE_LABEL_STOCK: PlaceLabelStockId = "50x80mm";
 export const DEFAULT_CONTENT_WIDTH_IN = 3.2;
 /**
  * The narrowest print width any stock accepts (the 50 x 80 mm label; the inch
@@ -48,12 +71,12 @@ export function stockWidthRange(stock: LabelStockId): { min: number; max: number
 
 /** Whether the stock's print width is the whole label (no width to pick). */
 export function isFullWidthStock(stock: LabelStockId): boolean {
-  return stock === "50x80mm";
+  return stock === "50x80mm" || stock === "1.25x2.25in";
 }
 
-/** The setting as saved, made safe: a known stock, a width the stock takes (stockWidthRange). */
+/** The setting as saved, made safe: a bag label stock, a width the stock takes (stockWidthRange). */
 export function normalizeLabelSettings(stock: unknown, contentWidthIn: unknown): { stock: LabelStockId; contentWidthIn: number } {
-  const id = isStockId(stock) ? stock : DEFAULT_STOCK;
+  const id = isBagStockId(stock) ? stock : DEFAULT_STOCK;
   const { min, max } = stockWidthRange(id);
   if (isFullWidthStock(id)) return { stock: id, contentWidthIn: max };
   const n = typeof contentWidthIn === "number" ? contentWidthIn : parseFloat(String(contentWidthIn ?? ""));

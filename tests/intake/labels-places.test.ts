@@ -18,14 +18,19 @@ import { qrUrl } from "@/lib/intake/codes";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import { loadLabelPlaces } from "@/lib/intake/labels/data";
 import { LABEL_LIMITS, PT, planBagLabel, printedWidth } from "@/lib/intake/labels/layout";
-import { PLACE_LIMITS, codeLines, layoutPlaceLabel, placeSubLine, planPlaceLabel, slotNameParts, type LabelPlace } from "@/lib/intake/labels/place";
+import { PLACE_LIMITS, codeLines, codeLinesUpTo, isSmallPlaceStock, layoutPlaceLabel, placeSubLine, planPlaceLabel, slotNameParts, type LabelPlace } from "@/lib/intake/labels/place";
 import { renderLabelPdf } from "@/lib/intake/labels/pdf";
 import { qrMatrix } from "@/lib/intake/labels/qr";
 import { labelResponse, placeLabelsResponse, placeSignResponse, type LabelPreviewResponse, type PlaceLabelsResponse, type PlaceSignResponse } from "@/lib/intake/labels/respond";
 import {
   LABEL_STOCKS,
+  BAG_LABEL_STOCKS,
   MIN_CONTENT_WIDTH_IN,
+  PLACE_LABEL_STOCKS,
   fullWidthPoints,
+  isBagStockId,
+  isFullWidthStock,
+  isPlaceStockId,
   normalizeLabelSettings,
   stockPixels,
   stockPoints,
@@ -471,4 +476,89 @@ test("place labels: every mark inside the middle 48 mm of the 50 mm label", () =
       assert.ok(mm(bx.x1) >= 1 && mm(bx.x2) <= 49, `${place.name}: ${e.kind} at ${mm(bx.x1).toFixed(2)}..${mm(bx.x2).toFixed(2)} mm`);
     }
   }
+});
+
+// ── The small slot labels: 1.25 x 2.25 in (owner, Dec 7 2026) ─────────────────
+
+const SMALL = fullWidthPoints("1.25x2.25in");
+
+test("1.25 x 2.25 in stock: portrait, the whole label wide, 254 x 457 dots; place labels only, never a bag label", () => {
+  const s = LABEL_STOCKS["1.25x2.25in"];
+  assert.deepEqual([s.widthIn, s.heightIn, s.dpi], [1.25, 2.25, 203]);
+  assert.deepEqual(stockPixels("1.25x2.25in"), { width: 254, height: 457, dpi: 203 });
+  assert.ok(isFullWidthStock("1.25x2.25in"));
+  assert.deepEqual([...PLACE_LABEL_STOCKS], ["50x80mm", "1.25x2.25in"], "the current size first");
+  assert.ok(isPlaceStockId("1.25x2.25in") && isPlaceStockId("50x80mm") && !isPlaceStockId("4x6") && !isPlaceStockId(null));
+  // Bag labels: the four stocks as before; a saved or asked 1.25 x 2.25 in falls back
+  assert.deepEqual([...BAG_LABEL_STOCKS], ["4x6", "4x3", "3x5", "50x80mm"]);
+  assert.ok(!isBagStockId("1.25x2.25in"));
+  assert.equal(normalizeLabelSettings("1.25x2.25in", undefined).stock, "4x6");
+  assert.ok(isSmallPlaceStock(SMALL) && !isSmallPlaceStock(MM50));
+});
+
+test("small labels: every slot and sign fits, the QR about the label's width (0.8 in or more), the name and code whole, no kicker or footer", () => {
+  for (const place of [...SLOTS, ...SIGNS]) {
+    const label = `${place.name} on 1.25x2.25in`;
+    const { page } = planPlaceLabel(place, SMALL);
+    checkPage(page, SMALL, qrUrl(place.code), PLACE_LIMITS.minSmallQrIn, label);
+    const t = texts(page);
+    // The code: whole, uncut, under the QR, on up to three lines
+    const lines = t.filter((x) => x.font === "mono600");
+    assert.equal(lines.map((x) => x.text).join(""), place.code, `${label}: the whole code`);
+    assert.ok(lines.length <= 3, `${label}: ${lines.length} code lines`);
+    const q = qrs(page)[0];
+    for (const x of lines) assert.ok(x.y - x.size > q.y + q.size, `${label}: "${x.text}" under the QR`);
+    // No kicker ("THE CARD DOC · …") and no footer ("SCAN TO …"): the room goes to the QR
+    assert.ok(!t.some((x) => /THE CARD DOC|SCAN TO/.test(x.text)), `${label}: no kicker or footer (${words(page).join(" | ")})`);
+    // Every mark inside the label's middle 29.75 mm (1 mm in from each side)
+    const mm = (pt: number) => (pt / PT) * 25.4;
+    for (const e of page.elements) {
+      const bx = box(e);
+      assert.ok(mm(bx.x1) >= 1 && mm(bx.x2) <= 31.75 - 1, `${label}: ${e.kind} at ${mm(bx.x1).toFixed(2)}..${mm(bx.x2).toFixed(2)} mm`);
+    }
+  }
+  // Signs keep every letter of their name; slots their serial
+  for (const place of SIGNS) {
+    const name = texts(layoutPlaceLabel(place, SMALL)).filter((x) => x.color === "paper" && x.font === "display900").map((x) => x.text).join("");
+    assert.equal(name.replace(/ /g, ""), place.name.toUpperCase().replace(/ /g, ""), `${place.name}: the whole name`);
+  }
+  assert.ok(words(layoutPlaceLabel(SLOTS[0], SMALL)).includes("07"), "CLAMP 07: the serial");
+  // CLAMP 07 and DESK-like short names get a QR near 1 in
+  assert.ok(qrs(layoutPlaceLabel(SLOTS[0], SMALL))[0].size >= 0.8 * PT);
+  // The 50 x 80 mm labels are as before: the kicker and footer stay
+  assert.ok(words(layoutPlaceLabel(SLOTS[0], MM50)).some((w) => w.startsWith("THE CARD DOC")));
+  assert.ok(words(layoutPlaceLabel(SLOTS[0], MM50)).includes("SCAN TO ADD OR MOVE CARDS"));
+});
+
+test("small labels: a long code wraps after hyphens on up to three lines, never cut", () => {
+  for (const code of ["LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", "LOC-BACK-ROOM-CABINET-WITH-THE-PHOTO-LI", "LOC-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "LOC-DONE"]) {
+    const page = layoutPlaceLabel({ code, name: "Back room cabinet", kind: "other" }, SMALL);
+    checkPage(page, SMALL, qrUrl(code), PLACE_LIMITS.minSmallQrIn, code);
+    const lines = texts(page).filter((t) => t.font === "mono600");
+    assert.equal(lines.map((t) => t.text).join(""), code, `${code}: uncut`);
+  }
+  assert.deepEqual(codeLinesUpTo("LOC-CLAMP-07", 11, 80, 6.5, 3), { lines: ["LOC-CLAMP-07"], size: 11 });
+  const three = codeLinesUpTo("LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON", 8.25, 75, 6.5, 3);
+  assert.equal(three.lines.join(""), "LOC-CRACKED-AND-WAITING-TO-BE-WORKED-ON");
+  assert.ok(three.lines.length <= 3);
+});
+
+test("responses: ?stock=1.25x2.25in gives 1.25 x 2.25 in PDF pages and JSON pictures of 254 x 457 dots", async () => {
+  const { places } = await loadLabelPlaces(fakeAdmin({ locations: LOCATIONS }), { station: "clamp", from: 1, to: 20 });
+  const json = (await (await placeLabelsResponse(new Request("http://x/api?format=json&stock=1.25x2.25in"), places, "x")).json()) as PlaceLabelsResponse;
+  assert.equal(json.settings.stock, "1.25x2.25in");
+  assert.deepEqual(json.settings.pixels, { width: 254, height: 457 });
+  for (const p of json.pages) {
+    assert.deepEqual([p.page.width, p.page.height], [90, 162]);
+    assert.equal(qrs(p.page)[0].data, qrUrl(p.code));
+  }
+  const pdf = await placeLabelsResponse(new Request("http://x/api?stock=1.25x2.25in"), places, "x");
+  for (const pg of (await PDFDocument.load(new Uint8Array(await pdf.arrayBuffer()))).getPages()) {
+    const { width, height } = pg.getSize();
+    assert.ok(Math.abs(width / PT - 1.25) < 1e-6 && Math.abs(height / PT - 2.25) < 1e-6, "1.25 x 2.25 in");
+  }
+  // A bag label route never lays out at 1.25 x 2.25 in: the saved stock stays
+  const b = { ...bag(4), id: id(70), orderId: id(71), labelPrintedAt: null };
+  const r = (await (await labelResponse(new Request("http://x/api?format=json&stock=1.25x2.25in"), [b], { stock: "4x6", contentWidthIn: 3.2 }, "x")).json()) as LabelPreviewResponse;
+  assert.deepEqual([r.settings.stock, r.settings.contentWidthIn], ["4x6", 3.2]);
 });
