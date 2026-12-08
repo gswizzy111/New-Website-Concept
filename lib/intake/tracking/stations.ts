@@ -27,6 +27,22 @@ export const STATION_TYPES: readonly StationType[] = [
   { key: "final-dry", name: "Final Dry", stage: "Final Dry", defaultCapacity: 1 },
 ];
 
+/**
+ * One physical clamp carries three labels with the same number: CLAMP 07,
+ * HUMIDITY PRESS 07 and DRYING 07 (owner, Dec 1 2026: "each clamp has all
+ * three labels on them ... because the clamp works for all of them"). Places
+ * adds them together as a "clamp set" (createClampSets), so the numbers stay
+ * matched (owner, Dec 8 2026: "make sure that I can add x amount of each and
+ * have it equal").
+ */
+export const CLAMP_SET_STATIONS = ["clamp", "humidity-press", "drying"] as const;
+/** The Add slots choice (and POST { set }) that adds one of each CLAMP_SET_STATIONS per number. */
+export const CLAMP_SET_KEY = "clamp-set";
+
+export function isClampSetStation(key: string | null | undefined): boolean {
+  return (CLAMP_SET_STATIONS as readonly string[]).includes(key ?? "");
+}
+
 export function stationType(key: string | null | undefined): StationType | null {
   return (key && STATION_TYPES.find((s) => s.key === key)) || null;
 }

@@ -1,6 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { createLocation, createSlots, listLocations, updateLocation } from "@/lib/intake/tracking/locations";
-import { STATION_TYPES } from "@/lib/intake/tracking/stations";
+import { createClampSets, createLocation, createSlots, listLocations, updateLocation } from "@/lib/intake/tracking/locations";
+import { CLAMP_SET_KEY, STATION_TYPES } from "@/lib/intake/tracking/stations";
 import { json, readJson, trackAdmin } from "@/lib/intake/tracking/http";
 import type { LocationKind } from "@/lib/intake/tracking/types";
 
@@ -23,6 +23,8 @@ export async function GET(request: Request) {
 }
 
 /**
+ * POST { set: "clamp-set", count } → 201 { created, skipped, from, to }: CLAMP, HUMIDITY PRESS and
+ *   DRYING with the same new numbers (createClampSets)
  * POST { station, count, startAt? } → 201 CreateSlotsResponse { created, skipped } (CLAMP 01..N)
  * POST { name, kind: 'done' | 'shipping' | 'other' | 'shelf', dueDate? } → 201 { location } (200 when
  *   a shelf slot for that day already existed)
@@ -34,6 +36,11 @@ export async function POST(request: Request) {
   const body = await readJson(request);
   if (!body) return json({ error: "Invalid request" }, 400);
   const db = createAdminClient();
+  if (body.set === CLAMP_SET_KEY) {
+    const result = await createClampSets(db, { count: Number(body.count), by: admin.by });
+    if (!result.ok) return json({ error: result.error }, result.status);
+    return json({ created: result.created, skipped: result.skipped, from: result.from, to: result.to }, 201);
+  }
   if (typeof body.station === "string") {
     const count = Number(body.count);
     const startAt = body.startAt === undefined || body.startAt === null || body.startAt === "" ? null : Number(body.startAt);

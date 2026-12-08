@@ -8,8 +8,8 @@ import {
   LOCATION_COLUMNS, ONE_CARD, compareLocations, hasRoom, holdsOneCard, isLocationKind, locationCodeCandidates, locationView,
 } from "@/lib/intake/tracking/places";
 import { ensureShelfSlotRow } from "@/lib/intake/tracking/shelf";
-import { slotCode, slotName, stationType } from "@/lib/intake/tracking/stations";
-import type { LocationKind, LocationRow, TrackLocation, TrackLocationWithCount } from "@/lib/intake/tracking/types";
+import { CLAMP_SET_STATIONS, slotCode, slotName, stationType } from "@/lib/intake/tracking/stations";
+import type { LocationKind, LocationRow, StationType, TrackLocation, TrackLocationWithCount } from "@/lib/intake/tracking/types";
 
 /**
  * Slots and places (the `locations` table), server only. Admin access is
@@ -134,19 +134,7 @@ export async function createSlots(
     const last = start + input.count - 1;
     if (last > MAX_SERIAL) return { ok: false, status: 400, error: `Slot numbers go up to ${MAX_SERIAL}.` };
     const serials = Array.from({ length: input.count }, (_, i) => start! + i);
-    const rows = serials.map((serial) => ({
-      code: slotCode(type.key, serial),
-      name: slotName(type, serial),
-      kind: "station",
-      station: type.key,
-      serial,
-      // One card per slot (owner, Nov 26 2026), whatever the type
-      capacity: ONE_CARD,
-      stage: type.stage,
-      sort: serial,
-      active: true,
-      created_by: input.by,
-    }));
+    const rows = slotRows(type, serials, input.by);
     const { data, error } = await admin.from("locations")
       .upsert(rows, { onConflict: "code", ignoreDuplicates: true })
       .select(LOCATION_COLUMNS);
@@ -156,6 +144,65 @@ export async function createSlots(
     return { ok: true, created, skipped: rows.map((r) => r.code).filter((c) => !made.has(c)) };
   } catch (e) {
     return { ok: false, status: 500, error: `Couldn't add the slots. (${errText(e)})` };
+  }
+}
+
+/** The locations rows for a station type's new slots. */
+function slotRows(type: StationType, serials: number[], by: string | null) {
+  return serials.map((serial) => ({
+    code: slotCode(type.key, serial),
+    name: slotName(type, serial),
+    kind: "station",
+    station: type.key,
+    serial,
+    // One card per slot (owner, Nov 26 2026), whatever the type
+    capacity: ONE_CARD,
+    stage: type.stage,
+    sort: serial,
+    active: true,
+    created_by: by,
+  }));
+}
+
+/**
+ * Add `count` clamp sets: for each new number, a Clamp, a Humidity Press and a
+ * Drying slot with that same number (CLAMP 56, HUMIDITY PRESS 56, DRYING 56),
+ * since one physical clamp carries all three labels (CLAMP_SET_STATIONS).
+ * Numbers start after the highest number any of the three has, turned-off
+ * slots included, so the three always match. One insert for all of them
+ * (all or nothing); numbers taken in the meantime are skipped (listed).
+ * `created` is in label order: number by number, Clamp, Humidity Press, Drying.
+ */
+export async function createClampSets(
+  admin: SupabaseClient,
+  input: { count: number; by: string | null },
+): Promise<IntakeResult<{ created: TrackLocation[]; skipped: string[]; from: number; to: number }>> {
+  const maxSets = Math.floor(MAX_SLOTS_PER_CALL / CLAMP_SET_STATIONS.length);
+  if (!Number.isInteger(input.count) || input.count < 1 || input.count > maxSets) {
+    return { ok: false, status: 400, error: `Add between 1 and ${maxSets} clamp sets at a time.` };
+  }
+  const types = CLAMP_SET_STATIONS.map((key) => stationType(key)).filter((t): t is StationType => !!t);
+  try {
+    const { data, error } = await admin.from("locations").select("serial").in("station", [...CLAMP_SET_STATIONS])
+      .not("serial", "is", null).order("serial", { ascending: false }).limit(1);
+    if (error) throw new Error(error.message);
+    const start = ((data?.[0]?.serial as number | null) ?? 0) + 1;
+    const last = start + input.count - 1;
+    if (last > MAX_SERIAL) return { ok: false, status: 400, error: `Slot numbers go up to ${MAX_SERIAL}.` };
+    const serials = Array.from({ length: input.count }, (_, i) => start + i);
+    const rows = types.flatMap((type) => slotRows(type, serials, input.by));
+    const { data: made, error: insertErr } = await admin.from("locations")
+      .upsert(rows, { onConflict: "code", ignoreDuplicates: true })
+      .select(LOCATION_COLUMNS);
+    if (insertErr) throw new Error(insertErr.message);
+    const order = (station: string | null) => (CLAMP_SET_STATIONS as readonly string[]).indexOf(station ?? "");
+    const created = ((made ?? []) as LocationRow[])
+      .sort((a, b) => (a.serial ?? 0) - (b.serial ?? 0) || order(a.station) - order(b.station))
+      .map(locationView);
+    const codes = new Set(created.map((l) => l.code));
+    return { ok: true, created, skipped: rows.map((r) => r.code).filter((c) => !codes.has(c)), from: start, to: last };
+  } catch (e) {
+    return { ok: false, status: 500, error: `Couldn't add the clamp sets. (${errText(e)})` };
   }
 }
 
