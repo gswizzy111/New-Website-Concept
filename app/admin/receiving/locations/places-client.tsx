@@ -6,7 +6,7 @@ import { LayoutGrid, Pencil, Plus, Power, ScanLine } from "lucide-react";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { deskPagePath } from "@/lib/intake/tracking/desk-codes";
 import { locationCodeCandidates } from "@/lib/intake/tracking/places";
-import { capacityText } from "@/lib/intake/tracking/stations";
+import { CLAMP_SET_KEY, CLAMP_SET_STATIONS, capacityText, isClampSetStation } from "@/lib/intake/tracking/stations";
 import { LazyPrintButton } from "../shelf/_components/print-buttons";
 import { KIND_NAMES, placeLabelsUrl, scanHref, serialText, stepText, type PlaceKind, type StationType } from "../shelf/_lib/places";
 import { prepareShelfSlots } from "./actions";
@@ -250,20 +250,62 @@ function SerialRangePrint({ station, name, min, max, serials }: { station: strin
   );
 }
 
-/** "Add slots": a station type and how many; they get the next serial numbers (CLAMP 13, 14...). */
+/** At most this many sets' labels print as one batch in clamp order (a longer list of ids would make too long an address). */
+const SET_LABELS_IN_ORDER = 30;
+
+/**
+ * "Add slots": a station type and how many; they get the next serial numbers
+ * (CLAMP 13, 14...). The first choice, "Clamp set", adds a Clamp, a Humidity
+ * Press and a Drying slot with each same new number (one physical clamp
+ * carries all three labels), after the highest number any of the three has,
+ * so the three stay matched (owner, Dec 8 2026).
+ */
 export function AddSlotsForm({ types, nextSerial }: { types: readonly StationType[]; nextSerial: Record<string, number> }) {
   const router = useRouter();
-  const [station, setStation] = useState(types[0]?.key ?? "");
+  const [station, setStation] = useState<string>(CLAMP_SET_KEY);
   const [count, setCount] = useState(10);
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ ok: boolean; text: string; labels?: { url: string; n: number } } | null>(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string; labels?: { url: string; n: number; name: string }[] } | null>(null);
+  const isSet = station === CLAMP_SET_KEY;
+  const setTypes = CLAMP_SET_STATIONS.map((k) => types.find((t) => t.key === k)).filter((t): t is StationType => !!t);
   const type = types.find((t) => t.key === station);
-  const first = nextSerial[station] ?? 1;
+  const first = isSet ? Math.max(1, ...CLAMP_SET_STATIONS.map((k) => nextSerial[k] ?? 1)) : nextSerial[station] ?? 1;
   const n = Math.min(99, Math.max(1, Math.floor(count) || 1));
   const upper = (type?.name ?? station).toUpperCase();
+  const setNames = setTypes.map((t) => t.name.toUpperCase());
+  const setList = `${setNames.slice(0, -1).join(", ")} and ${setNames[setNames.length - 1]}`;
+
+  async function addSets() {
+    setBusy(true);
+    setMessage(null);
+    const r = await send("POST", { set: CLAMP_SET_KEY, count: n });
+    setBusy(false);
+    if ("error" in r) return setMessage({ ok: false, text: r.error });
+    const d = r.data as { created?: { id?: unknown; station?: unknown }[]; skipped?: unknown[]; from?: number; to?: number } | null;
+    const created = Array.isArray(d?.created) ? d.created : [];
+    const ids = created.map((x) => x?.id).filter((id): id is string => typeof id === "string");
+    if (!ids.length) {
+      setMessage({ ok: false, text: "Those numbers are taken already: no new clamp sets were made." });
+      router.refresh();
+      return;
+    }
+    const from = d?.from ?? first;
+    const to = d?.to ?? first + n - 1;
+    const range = from === to ? serialText(from) : `${serialText(from)} to ${serialText(to)}`;
+    // Labels in clamp order (56: Clamp, Humidity Press, Drying; then 57...) when the batch is small enough,
+    // else one batch per station type
+    const labels = ids.length <= SET_LABELS_IN_ORDER * CLAMP_SET_STATIONS.length
+      ? [{ url: placeLabelsUrl({ ids }), n: ids.length, name: "clamp-sets" }]
+      : setTypes.map((t) => ({ url: placeLabelsUrl({ station: t.key, from, to }), n: to - from + 1, name: t.key }));
+    const skipped = Array.isArray(d?.skipped) ? d.skipped.length : 0;
+    const taken = skipped ? ` ${skipped} label${skipped === 1 ? " was" : "s were"} taken already.` : "";
+    setMessage({ ok: true, text: `Added ${setList} ${range} (${ids.length} slots).${taken} Print the labels: each clamp gets its three.`, labels });
+    router.refresh();
+  }
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
+    if (isSet) return addSets();
     if (!type) return;
     setBusy(true);
     setMessage(null);
@@ -285,12 +327,12 @@ export function AddSlotsForm({ types, nextSerial }: { types: readonly StationTyp
       return;
     }
     const labels = ids.length
-      ? { url: placeLabelsUrl({ ids }), n: ids.length }
+      ? { url: placeLabelsUrl({ ids }), n: ids.length, name: station }
       : serials.length
-        ? { url: placeLabelsUrl({ station, from: Math.min(...serials), to: Math.max(...serials) }), n: serials.length }
-        : { url: placeLabelsUrl({ station, from: first, to: first + n - 1 }), n };
+        ? { url: placeLabelsUrl({ station, from: Math.min(...serials), to: Math.max(...serials) }), n: serials.length, name: station }
+        : { url: placeLabelsUrl({ station, from: first, to: first + n - 1 }), n, name: station };
     const taken = skipped ? ` ${skipped} number${skipped === 1 ? " was" : "s were"} taken already.` : "";
-    setMessage({ ok: true, text: `Added ${made} ${type.name.toLowerCase()} slot${made === 1 ? "" : "s"}.${taken} Print their labels and stick one on each.`, labels });
+    setMessage({ ok: true, text: `Added ${made} ${type.name.toLowerCase()} slot${made === 1 ? "" : "s"}.${taken} Print their labels and stick one on each.`, labels: [labels] });
     router.refresh();
   }
 
@@ -299,6 +341,7 @@ export function AddSlotsForm({ types, nextSerial }: { types: readonly StationTyp
       <label className={caption}>
         Station
         <select value={station} onChange={(e) => { setStation(e.target.value); setMessage(null); }} className={field}>
+          <option value={CLAMP_SET_KEY}>Clamp set: Clamp + Humidity Press + Drying (same numbers)</option>
           {types.map((t) => <option key={t.key} value={t.key}>{t.name} ({stepText(t.stage)})</option>)}
         </select>
       </label>
@@ -306,26 +349,39 @@ export function AddSlotsForm({ types, nextSerial }: { types: readonly StationTyp
         How many
         <input type="number" inputMode="numeric" min={1} max={99} value={count} onChange={(e) => setCount(Number(e.target.value))} className={field} />
       </label>
-      <button type="submit" disabled={busy || !type} className={`min-h-11 px-5 rounded-lg bg-primary text-primary-foreground text-sm font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${focusRing}`}>
+      <button type="submit" disabled={busy || (!isSet && !type)} className={`min-h-11 px-5 rounded-lg bg-primary text-primary-foreground text-sm font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 ${focusRing}`}>
         <Plus aria-hidden className="size-4" strokeWidth={1.75} />
-        {busy ? "Adding…" : `Add ${n}`}
+        {busy ? "Adding…" : isSet ? `Add ${n} of each` : `Add ${n}`}
       </button>
-      <p className="sm:col-span-3 text-xs text-muted-foreground">
-        {n === 1 ? `Makes ${upper} ${serialText(first)}.` : `Makes ${upper} ${serialText(first)} to ${upper} ${serialText(first + n - 1)}.`} Each slot gets a QR label; a card scanned into it moves to that step.{" "}
-        {type ? (type.defaultCapacity == null ? "Each holds a stack (no limit)." : `${capacityText(type.defaultCapacity)} each.`) : null}
-      </p>
+      {isSet ? (
+        <p data-clamp-set-preview className="sm:col-span-3 text-xs text-muted-foreground">
+          Makes {setList} {n === 1 ? serialText(first) : `${serialText(first)} to ${serialText(first + n - 1)}`}: {n * setTypes.length} slots, the same
+          numbers for all three, so each clamp gets a matching set of labels. One card each.
+        </p>
+      ) : (
+        <p className="sm:col-span-3 text-xs text-muted-foreground">
+          {n === 1 ? `Makes ${upper} ${serialText(first)}.` : `Makes ${upper} ${serialText(first)} to ${upper} ${serialText(first + n - 1)}.`} Each slot gets a QR label; a card scanned into it moves to that step.{" "}
+          {type ? (type.defaultCapacity == null ? "Each holds a stack (no limit)." : `${capacityText(type.defaultCapacity)} each.`) : null}
+        </p>
+      )}
+      {!isSet && isClampSetStation(station) && (
+        <p role="note" data-clamp-set-warning className="sm:col-span-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+          Clamp, Humidity Press and Drying share numbers on each clamp. Adding {type?.name ?? "these"} alone puts its numbers out of step with the
+          other two: pick &quot;Clamp set&quot; to add all three together.
+        </p>
+      )}
       {message && (
         <div role={message.ok ? "status" : "alert"} className={`sm:col-span-3 flex flex-wrap items-center gap-3 text-sm font-semibold ${message.ok ? "text-green-700" : "text-red-600"}`}>
           <span>{message.text}</span>
-          {message.labels && (
+          {message.labels?.map((l) => (
             <LazyPrintButton
-              key={message.labels.url}
-              url={message.labels.url}
-              fileName={`${station}-new-labels.pdf`}
-              prepareLabel={`Labels for the new slots (${message.labels.n})`}
-              printLabel={() => `Print ${message.labels!.n} label${message.labels!.n === 1 ? "" : "s"}`}
+              key={l.url}
+              url={l.url}
+              fileName={`${l.name}-new-labels.pdf`}
+              prepareLabel={message.labels!.length > 1 ? `${types.find((t) => t.key === l.name)?.name ?? l.name} labels (${l.n})` : `Labels for the new slots (${l.n})`}
+              printLabel={() => `Print ${l.n} label${l.n === 1 ? "" : "s"}`}
             />
-          )}
+          ))}
         </div>
       )}
     </form>
