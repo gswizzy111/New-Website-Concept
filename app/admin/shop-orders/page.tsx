@@ -17,6 +17,8 @@ import { SyncKitOrdersButton } from "./sync-kit-orders-button";
 import { SyncShopDeliveredButton } from "./sync-shop-delivered-button";
 import { requireAdmin } from "@/lib/admin-auth";
 import { trackingCarrier } from "@/lib/tracking-carrier";
+import { isKitToShip, kitShipBreakdown, type KitProduct } from "@/lib/kit-ship-breakdown";
+import { KitsToShip } from "./kits-to-ship";
 
 export const dynamic = "force-dynamic";
 
@@ -178,7 +180,7 @@ export default async function ShopOrdersPage({
 }) {
   await requireAdmin();
   const { tab } = await searchParams;
-  const activeTab = tab === "not-scanned" ? "not-scanned" : "all";
+  const activeTab = tab === "not-scanned" ? "not-scanned" : tab === "to-ship" ? "to-ship" : "all";
 
   const admin = createAdminClient();
   // No sync from Stripe here: the Stripe webhook creates kit orders (and buys the
@@ -190,7 +192,7 @@ export default async function ShopOrdersPage({
 
   // The revenue chart and every kit order, at once (the orders in pages: the API
   // returns at most 1,000 rows per request)
-  const [revenueSeries, { orders, loadError }] = await Promise.all([
+  const [revenueSeries, { orders, loadError }, productsQuery] = await Promise.all([
     activeTab === "all"
       ? getRevenueSeries(admin).catch((e) => {
           console.error("[kit orders] revenue_series:", e);
@@ -210,7 +212,15 @@ export default async function ShopOrdersPage({
         console.error("[kit orders] list:", message);
         return { orders: null, loadError: message };
       }),
+    // The To Ship tab names each product as the shop does now (orders keep the name at checkout)
+    activeTab === "to-ship" ? admin.from("products").select("id, name, category, display_order") : null,
   ]);
+  if (productsQuery?.error) console.error("[kit orders] products:", productsQuery.error.message);
+  // To Ship: what the Ship Queue's kit orders add up to, by kit and item
+  const toShip =
+    activeTab === "to-ship" && orders
+      ? kitShipBreakdown(orders.filter(isKitToShip), (productsQuery?.data ?? []) as KitProduct[])
+      : null;
 
   // For "not-scanned" tab: check Shippo tracking on recently-shipped orders
   type NotScannedRow = { order: Record<string, any>; daysSince: number; labelCreatedAt: string | null };
@@ -264,18 +274,19 @@ export default async function ShopOrdersPage({
 
   const tabs = [
     { id: "all", label: "All Orders", href: "/admin/shop-orders" },
+    { id: "to-ship", label: "To Ship", href: "/admin/shop-orders?tab=to-ship" },
     { id: "not-scanned", label: "Not Picked Up", href: "/admin/shop-orders?tab=not-scanned" },
   ];
 
   return (
     <div className="min-h-screen bg-secondary/30">
       <div className="max-w-5xl mx-auto px-6 py-10">
-        <div className="flex items-center justify-between mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div>
             <h1 className="font-heading font-black text-3xl text-foreground">Kit Orders</h1>
             <p className="text-muted-foreground text-sm mt-1">{orders?.length ?? 0} total</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <SyncShopDeliveredButton />
             <SyncKitOrdersButton />
             <Link href="/admin/shop-orders/new" prefetch={false} className="text-sm font-bold px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors whitespace-nowrap">
@@ -323,6 +334,8 @@ export default async function ShopOrdersPage({
             </div>
           </>
         )}
+
+        {toShip && <KitsToShip breakdown={toShip} />}
 
         {activeTab === "not-scanned" && (
           <div className="flex flex-col gap-4">

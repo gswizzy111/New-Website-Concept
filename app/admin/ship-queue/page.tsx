@@ -14,6 +14,7 @@ import { loadRefundedCents } from "@/lib/order-refund-totals";
 import { CheckTrackingButton } from "./_components/check-tracking-button";
 import { isNotScannedYet, notScannedText, TRACKING_CHECKED_AT_KEY } from "./_lib/tracking-ui";
 import { isNotScannedYet as labelNotScannedYet, kitLabel } from "@/lib/intake/shipping/ship-scan-rules";
+import { KITS_TO_SHIP_FILTER } from "@/lib/kit-ship-breakdown";
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +68,7 @@ export default async function ShipQueuePage({
     admin
       .from("shop_orders")
       .select(kitColumns)
-      .or("status.eq.processing,and(status.eq.paid,return_label_url.is.null)")
+      .or(KITS_TO_SHIP_FILTER)
       .order("created_at", { ascending: true }),
     admin
       .from("orders")
@@ -176,6 +177,9 @@ export default async function ShipQueuePage({
               </div>
             ) : (
               <div className="flex flex-col gap-4">
+                <AdminLink href="/admin/shop-orders?tab=to-ship" className="self-start text-sm font-bold text-primary hover:underline min-h-11 inline-flex items-center">
+                  How many of each kit to pack →
+                </AdminLink>
                 {readyToShip.map((order) => {
                   const addr = order.shipping_address as ShippingAddress | null;
                   const items = (order.items as OrderItem[] | null) ?? [];
