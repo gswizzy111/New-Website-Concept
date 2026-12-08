@@ -1,5 +1,6 @@
 import { STAGES, adminStageLabel } from "@/lib/restoration-stages";
 import { slotSerial } from "@/lib/intake/tracking/stations";
+import { LABEL_STOCKS, PLACE_LABEL_STOCK, type PlaceLabelStockId } from "@/lib/intake/labels/stock";
 
 /**
  * Places (the locations table, supabase/migrations/20261124_card_tracking.sql)
@@ -78,6 +79,7 @@ export { scanPathForLocation as scanHref } from "@/lib/intake/codes";
 /**
  * Slot and place QR labels, one 50 x 80 mm label each (PDF; add &format=json
  * for the label pages): the given places, or a station type's serial range.
+ * The print buttons add the size this device picked (withPlaceLabelStock).
  */
 export function placeLabelsUrl(target: { ids: string[] } | { station: string; from?: number; to?: number }): string {
   if ("ids" in target) return `/api/admin/track/locations/labels?ids=${target.ids.map(encodeURIComponent).join(",")}`;
@@ -87,8 +89,22 @@ export function placeLabelsUrl(target: { ids: string[] } | { station: string; fr
   return `/api/admin/track/locations/labels?${p}`;
 }
 
-/** The 50 x 80 mm Katasymbol stock in inches (portrait), for QZ Tray. */
-export const LABEL_PAPER = { widthIn: 50 / 25.4, heightIn: 80 / 25.4 };
+/**
+ * The label route at the size this device picked: ?stock=1.25x2.25in for the
+ * small labels; 50 x 80 mm (the route's default) adds nothing.
+ */
+export function withPlaceLabelStock(url: string, stock: PlaceLabelStockId): string {
+  if (stock === PLACE_LABEL_STOCK) return url;
+  const u = new URL(url, "https://label.invalid");
+  u.searchParams.set("stock", stock);
+  return u.origin === "https://label.invalid" ? `${u.pathname}${u.search}` : u.toString();
+}
+
+/** A place label stock in inches (portrait), for QZ Tray. */
+export function placeLabelPaper(stock: PlaceLabelStockId): { widthIn: number; heightIn: number } {
+  const s = LABEL_STOCKS[stock];
+  return { widthIn: s.widthIn, heightIn: s.heightIn };
+}
 
 /** "01".."99", "100": a slot serial as its label shows it. */
 export function serialText(n: number | null | undefined): string {

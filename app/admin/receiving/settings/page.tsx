@@ -47,7 +47,8 @@ export default async function ReceivingSettingsPage() {
           <h2 id="place-labels-h" className="font-heading font-black text-lg text-foreground">Slot labels and signs</h2>
           <p className="text-sm text-muted-foreground mt-1 mb-5">
             The QR labels on each slot (CLAMP 07, HEAT PRESS 03) and the signs for the due-date shelves, Done and Shipping print on 50 × 80 mm labels from the Katasymbol app. Print them from{" "}
-            <AdminLink href="/admin/receiving/locations" className="font-bold text-primary hover:underline">Places</AdminLink>.
+            <AdminLink href="/admin/receiving/locations" className="font-bold text-primary hover:underline">Places</AdminLink>. The Size choice under
+            each print button switches them to 1.25 × 2.25 in labels.
           </p>
           <PlaceLabelSamples />
         </section>

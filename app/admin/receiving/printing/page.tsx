@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { requireAdmin } from "@/lib/admin-auth";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { LabelPrinterChoice } from "@/components/intake/label-print-button";
+import { PlaceLabelSizeChoice } from "@/components/intake/place-label-size";
 
 /**
  * Staff guide: printing labels on the Katasymbol (Supvan T50M Pro family,
@@ -67,12 +68,27 @@ export default async function PrintingGuidePage() {
           </ul>
         </section>
 
+        <section aria-labelledby="size-h" className={panel}>
+          <h2 id="size-h" className="font-heading font-black text-lg text-foreground">Slot label and sign size</h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Saved on this phone (or computer) only. Every slot label and sign print button follows it, and shows it as &quot;Size&quot; under the
+            button. Load the matching labels in the printer.
+          </p>
+          <div className="mt-3">
+            <PlaceLabelSizeChoice />
+          </div>
+        </section>
+
         <section aria-labelledby="choice-h" className={panel}>
           <h2 id="choice-h" className="font-heading font-black text-lg text-foreground">This phone prints with</h2>
           <p className="text-sm text-muted-foreground mt-1">Saved on this phone (or computer) only. Every print button follows it.</p>
           <h3 className="mt-4 text-sm font-bold text-foreground">50 × 80 mm labels: slot labels, shelf signs, and bag labels at 50 × 80</h3>
           <div className="mt-2">
             <LabelPrinterChoice group="50x80" label="Printer for 50 × 80 mm labels" />
+          </div>
+          <h3 className="mt-5 text-sm font-bold text-foreground">1.25 × 2.25 in labels: slot labels and signs at the small size</h3>
+          <div className="mt-2">
+            <LabelPrinterChoice group="small" label="Printer for 1.25 × 2.25 in labels" />
           </div>
           <h3 className="mt-5 text-sm font-bold text-foreground">Bag labels at 4 × 6 in (when Receiving Settings uses that size)</h3>
           <div className="mt-2">

@@ -1,7 +1,7 @@
 import { layoutBagLabels } from "./layout";
 import { bagLabelsPdf, renderLabelPdf } from "./pdf";
 import { layoutPlaceLabel } from "./place";
-import { LABEL_STOCKS, PLACE_LABEL_STOCK, fullWidthPoints, isStockId, normalizeLabelSettings, stockPixels, stockPoints, type LabelStockId } from "./stock";
+import { LABEL_STOCKS, PLACE_LABEL_STOCK, fullWidthPoints, isBagStockId, isStockId, normalizeLabelSettings, stockPixels, stockPoints, type LabelStockId } from "./stock";
 import type { LabelBagWithId, LabelPlaceWithId } from "./data";
 import type { LabelPage } from "./types";
 
@@ -46,7 +46,8 @@ function safeName(s: string) {
  */
 export function bagLabelSettings(url: URL, saved: { stock: LabelStockId; contentWidthIn: number }): { stock: LabelStockId; contentWidthIn: number } {
   const asked = url.searchParams.get("stock");
-  if (!isStockId(asked) || asked === saved.stock) return saved;
+  // Bag label stocks only: 1.25 x 2.25 in is too narrow for a bag label's card rows
+  if (!isBagStockId(asked) || asked === saved.stock) return saved;
   return normalizeLabelSettings(asked, undefined);
 }
 
@@ -88,7 +89,7 @@ export async function labelResponse(
 
 // ── Place labels (slots and signs) ───────────────────────────────────────────
 
-/** The stock a place label prints on: ?stock=<id> (4x6 for a big shelf sign), else 50 x 80 mm. */
+/** The stock a place label prints on: ?stock=<id> (1.25x2.25in for the small labels, 4x6 for a big shelf sign), else 50 x 80 mm. */
 export function placeStock(url: URL): LabelStockId {
   const asked = url.searchParams.get("stock");
   return isStockId(asked) ? asked : PLACE_LABEL_STOCK;

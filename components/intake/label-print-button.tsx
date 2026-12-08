@@ -19,40 +19,44 @@ export function useShareDevice(): boolean {
 
 // ---------------------------------------------------------------------------
 // Which printer this device prints labels on (kept in this browser), for each
-// label size: the Katasymbol takes 50 x 80 mm labels only (slot labels, shelf
-// signs, bag labels when the bag label size is 50 x 80), the Labelife D520 the
-// inch stocks (bag labels at 4 x 6). So a phone can print slot labels on the
-// Katasymbol and bag labels on the D520 without switching back and forth.
+// label size: the Katasymbol takes 50 x 80 mm labels (slot labels, shelf
+// signs, bag labels when the bag label size is 50 x 80) and the small 1.25 x
+// 2.25 in slot labels and signs, the Labelife D520 the inch stocks (bag labels
+// at 4 x 6). So a phone can print slot labels on the Katasymbol and bag labels
+// on the D520 without switching back and forth.
 
 export type LabelPrinter = "katasymbol" | "pdf";
-/** "50x80": the Katasymbol's labels; "inch": the D520's 4x6, 4x3, 3x5. */
-export type LabelPaperGroup = "50x80" | "inch";
+/** "50x80": the Katasymbol's labels; "small": 1.25 x 2.25 in slot labels and signs; "inch": the D520's 4x6, 4x3, 3x5. */
+export type LabelPaperGroup = "50x80" | "small" | "inch";
 
 export const LABEL_PRINTERS: { id: LabelPrinter; name: string; hint: string }[] = [
-  { id: "katasymbol", name: "Katasymbol (image)", hint: "50 × 80 mm labels: the label goes to Photos, the Katasymbol app prints it." },
+  { id: "katasymbol", name: "Katasymbol (image)", hint: "50 × 80 mm and 1.25 × 2.25 in labels: the label goes to Photos, the Katasymbol app prints it." },
   { id: "pdf", name: "PDF / Labelife / QZ", hint: "The Labelife D520: Labelife on a phone, QZ Tray or the PDF on a computer." },
 ];
 
 /** localStorage keys of this device's choice, by label size. */
 export const LABEL_PRINTER_KEYS: Record<LabelPaperGroup, string> = {
   "50x80": "intake_label_printer_50x80",
+  small: "intake_label_printer_small",
   inch: "intake_label_printer",
 };
-/** Until a device picks: the Katasymbol for its labels, the PDF path (as before) for the rest. */
-export const DEFAULT_PRINTER: Record<LabelPaperGroup, LabelPrinter> = { "50x80": "katasymbol", inch: "pdf" };
+/** Until a device picks: the Katasymbol for its labels (both slot label sizes), the PDF path (as before) for the rest. */
+export const DEFAULT_PRINTER: Record<LabelPaperGroup, LabelPrinter> = { "50x80": "katasymbol", small: "katasymbol", inch: "pdf" };
 /** The label stock the Katasymbol pictures ask the label routes for. */
 export const KATASYMBOL_STOCK = "50x80mm";
 
-/** Which size group a label stock is in: 50 x 80 mm (within a millimetre) or an inch stock. */
+/** Which size group a label stock is in: 50 x 80 mm, 1.25 x 2.25 in (each within a millimetre) or an inch stock. */
 export function paperGroup(paper: { widthIn: number; heightIn: number }): LabelPaperGroup {
   const w = paper.widthIn * 25.4;
   const h = paper.heightIn * 25.4;
-  return Math.abs(w - 50) < 1 && Math.abs(h - 80) < 1 ? "50x80" : "inch";
+  if (Math.abs(w - 50) < 1 && Math.abs(h - 80) < 1) return "50x80";
+  if (Math.abs(w - 1.25 * 25.4) < 1 && Math.abs(h - 2.25 * 25.4) < 1) return "small";
+  return "inch";
 }
 
 const printerListeners = new Set<() => void>();
 // When the browser won't store it (private mode), the choice lasts for this page
-const memoryPrinter: Record<LabelPaperGroup, LabelPrinter | null> = { "50x80": null, inch: null };
+const memoryPrinter: Record<LabelPaperGroup, LabelPrinter | null> = { "50x80": null, small: null, inch: null };
 
 function isPrinter(v: unknown): v is LabelPrinter {
   return v === "katasymbol" || v === "pdf";
@@ -202,7 +206,8 @@ type LabelPrintProps = {
   onPrinted?: (printedAt: string) => void;
   /**
    * The same labels as JSON for the Katasymbol pictures. Default: the PDF
-   * address with ?format=json&stock=50x80mm.
+   * address with ?format=json&stock=50x80mm (a stock already in the address,
+   * e.g. 1.25x2.25in, stays).
    */
   imageUrl?: string;
   /**
@@ -237,7 +242,9 @@ export function LabelPrintButton({ imageUrl, defaultPrinter, showPrinterChoice, 
   const group = paperGroup(props.paper);
   const saved = useLabelPrinter(group);
   const printer = saved ?? defaultPrinter ?? DEFAULT_PRINTER[group];
-  const showChoice = showPrinterChoice ?? (group === "50x80" || printer === "katasymbol");
+  const showChoice = showPrinterChoice ?? (group !== "inch" || printer === "katasymbol");
+  // The small slot labels are pictures at their own size; the rest at 50 x 80 mm (bag labels shrink onto it)
+  const imageSize = group === "small" ? { width: props.paper.widthIn * 25.4, height: props.paper.heightIn * 25.4 } : undefined;
   const { pdfUrl, fileName, bagIds, markPrinted = true, onPrinted, variant, children } = props;
 
   return (
@@ -245,6 +252,7 @@ export function LabelPrintButton({ imageUrl, defaultPrinter, showPrinterChoice, 
       {printer === "katasymbol" ? (
         <PrintImagesButton
           url={imageUrl ?? labelJsonUrl(pdfUrl, { stock: KATASYMBOL_STOCK })}
+          size={imageSize}
           baseName={fileName.replace(/\.pdf$/i, "") || "label"}
           variant={variant}
           onPrinted={() => recordBagPrint(bagIds, markPrinted, onPrinted)}

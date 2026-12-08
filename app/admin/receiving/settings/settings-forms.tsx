@@ -6,8 +6,10 @@ import { bagLabelCapacity, layoutBagLabel } from "@/lib/intake/labels/layout";
 import { layoutPlaceLabel, type LabelPlace } from "@/lib/intake/labels/place";
 import {
   DEFAULT_CONTENT_WIDTH_IN,
+  BAG_LABEL_STOCKS,
   LABEL_STOCKS,
   PLACE_LABEL_STOCK,
+  PLACE_LABEL_STOCKS,
   fullWidthPoints,
   isFullWidthStock,
   stockPoints,
@@ -98,7 +100,7 @@ export function LabelSettingsForm({ initial }: { initial: { stock: LabelStockId;
         <fieldset>
           <legend className={labelCls}>Label stock in the printer</legend>
           <div className="flex flex-wrap gap-2">
-            {(Object.keys(LABEL_STOCKS) as LabelStockId[]).map((id) => (
+            {BAG_LABEL_STOCKS.map((id) => (
               <label
                 key={id}
                 className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-4 text-sm font-semibold ${stock === id ? "border-primary bg-primary/5 text-foreground" : "border-border bg-white text-muted-foreground"}`}
@@ -199,18 +201,31 @@ const SAMPLE_PLACES: { place: LabelPlace; label: string }[] = [
   { place: { code: "LOC-SHELF-20261207", name: "DUE MON DEC 7", kind: "shelf", dueDate: "2026-12-07" }, label: "Sample shelf sign DUE MON DEC 7" },
 ];
 
-/** Sample slot label and shelf sign at the size they print (50 x 80 mm on the Katasymbol). */
+/** Sample slot label and shelf sign at both sizes they print (50 x 80 mm, 1.25 x 2.25 in), drawn to scale. */
 export function PlaceLabelSamples() {
-  const pages = useMemo(() => {
-    const stock = fullWidthPoints(PLACE_LABEL_STOCK);
-    return SAMPLE_PLACES.map((s) => ({ ...s, page: layoutPlaceLabel(s.place, stock) }));
-  }, []);
+  const pages = useMemo(
+    () =>
+      PLACE_LABEL_STOCKS.flatMap((id) => {
+        const stock = fullWidthPoints(id);
+        return SAMPLE_PLACES.map((s) => ({
+          ...s,
+          id,
+          page: layoutPlaceLabel(s.place, stock),
+          // 150 px for the 50 mm width; the small label in proportion
+          widthPx: Math.round((150 * LABEL_STOCKS[id].widthIn) / LABEL_STOCKS[PLACE_LABEL_STOCK].widthIn),
+        }));
+      }),
+    [],
+  );
   return (
-    <div className="flex flex-wrap gap-4">
+    <div className="flex flex-wrap items-end gap-4">
       {pages.map((p) => (
-        <figure key={p.place.code} className="w-[150px] max-w-full">
-          <LabelPreview page={p.page} printed label={p.label} />
-          <figcaption className="mt-1 text-xs text-muted-foreground">{p.place.name}</figcaption>
+        <figure key={`${p.id}-${p.place.code}`} style={{ width: p.widthPx }} className="max-w-full">
+          <LabelPreview page={p.page} printed label={`${p.label}, ${LABEL_STOCKS[p.id].name}`} />
+          <figcaption className="mt-1 text-xs text-muted-foreground">
+            {p.place.name}
+            <span className="block">{LABEL_STOCKS[p.id].name}</span>
+          </figcaption>
         </figure>
       ))}
     </div>

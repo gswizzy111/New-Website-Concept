@@ -13,6 +13,7 @@ import {
   labelPngFiles,
   openFile,
   type NamedLabelPage,
+  type SizeMm,
 } from "./label-image";
 
 /** The staff guide: how to print on the Katasymbol from a phone. */
@@ -36,18 +37,23 @@ export function useLabelImages({
   url,
   baseName = "label",
   dotsPerMm,
+  size,
   enabled = true,
 }: {
   pages?: (LabelPage | NamedLabelPage)[];
   url?: string;
   baseName?: string;
   dotsPerMm?: number;
+  /** The label the pictures are for (default 50 x 80 mm). */
+  size?: SizeMm;
   enabled?: boolean;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [retry, setRetry] = useState(0);
   const pagesJson = useMemo(() => (pages ? JSON.stringify(pages) : null), [pages]);
-  const key = `${pagesJson ?? url ?? ""}|${baseName}|${dotsPerMm ?? ""}|${retry}`;
+  const sizeW = size?.width;
+  const sizeH = size?.height;
+  const key = `${pagesJson ?? url ?? ""}|${baseName}|${dotsPerMm ?? ""}|${sizeW ?? ""}x${sizeH ?? ""}|${retry}`;
 
   useEffect(() => {
     if (!enabled) return;
@@ -64,7 +70,7 @@ export function useLabelImages({
         named = labelPagesFromJson(body, baseName);
       }
       if (!named.length) throw new Error("There are no labels to print.");
-      const files = await labelPngFiles(named, { dotsPerMm });
+      const files = await labelPngFiles(named, { dotsPerMm, size: sizeW && sizeH ? { width: sizeW, height: sizeH } : undefined });
       if (!cancelled) setLoaded({ key, files, error: null });
     })().catch((err: Error) => {
       if (!cancelled) setLoaded({ key, files: null, error: err?.message || "The label pictures couldn't be made." });
@@ -72,7 +78,7 @@ export function useLabelImages({
     return () => {
       cancelled = true;
     };
-  }, [enabled, key, pagesJson, url, baseName, dotsPerMm]);
+  }, [enabled, key, pagesJson, url, baseName, dotsPerMm, sizeW, sizeH]);
 
   const current = loaded?.key === key ? loaded : null;
   return {
@@ -106,6 +112,7 @@ export function PrintImagesButton({
   url,
   baseName = "label",
   dotsPerMm,
+  size,
   children,
   variant = "primary",
   disabled = false,
@@ -120,6 +127,8 @@ export function PrintImagesButton({
   baseName?: string;
   /** 8 (203 dpi, default) or 11.8 (300 dpi). */
   dotsPerMm?: number;
+  /** The label the pictures are for (default 50 x 80 mm; the small slot labels at 1.25 x 2.25 in). */
+  size?: SizeMm;
   children: ReactNode;
   variant?: "primary" | "secondary";
   disabled?: boolean;
@@ -127,7 +136,7 @@ export function PrintImagesButton({
   showGuideLink?: boolean;
 }) {
   const share = useShareCapable();
-  const { files, error, loading, retry } = useLabelImages({ pages, url, baseName, dotsPerMm, enabled: !disabled });
+  const { files, error, loading, retry } = useLabelImages({ pages, url, baseName, dotsPerMm, size, enabled: !disabled });
   const filesKey = files ? files.map((f) => `${f.name}:${f.size}`).join(",") : "";
   const [flowState, setFlow] = useState<Flow | null>(null);
   const flow: Flow = flowState?.key === filesKey ? flowState : { key: filesKey, next: null, oneByOne: false };
