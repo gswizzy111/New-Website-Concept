@@ -1,8 +1,12 @@
+import type { Metadata } from "next";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notFound } from "next/navigation";
 import { ComplaintForm } from "./complaint-form";
 import { CheckCircle2 } from "lucide-react";
 import { Eyebrow, PortalHeader } from "@/components/account/portal";
+
+// A private support link: never in search results
+export const metadata: Metadata = { title: "Support Case | The Card Doc", referrer: "no-referrer", robots: { index: false, follow: false } };
 
 export const dynamic = "force-dynamic";
 

@@ -42,14 +42,14 @@ export const metadata: Metadata = {
   // a page's address (which can hold an email or a one-time link). Also sent
   // as a header (next.config.ts).
   referrer: "strict-origin",
-  title: "The Card Doc — Card Cleaning Kits & Restoration",
+  title: "Card Restoration & PSA Prep | The Card Doc",
   description:
-    "Professional card cleaning kits and PSA prep restoration service for trading card collectors.",
+    "Trading card restoration and PSA grading prep for Pokémon and sports cards: creases, dents, corners, edges and surface cleaning, done by hand in Ridgewood, NJ.",
   // Tab and home-screen icons are the small files app/icon.png (64px),
   // app/apple-icon.png (180px) and app/favicon.ico, linked by Next itself.
   openGraph: {
-    title: "The Card Doc — Card Cleaning Kits & Restoration",
-    description: "Professional card cleaning kits and PSA prep restoration service for trading card collectors.",
+    title: "Card Restoration & PSA Prep | The Card Doc",
+    description: "Trading card restoration and PSA grading prep for Pokémon and sports cards: creases, dents, corners, edges and surface cleaning, done by hand in Ridgewood, NJ.",
     images: [OG_IMAGE],
   },
   twitter: {

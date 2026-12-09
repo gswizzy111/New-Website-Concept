@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
@@ -6,6 +7,9 @@ import { isSoldOut, TIER_SELECTION_ENABLED } from "@/lib/site-config";
 import { getRestorationsOpen } from "@/lib/store-config";
 import type { RestorationTierId } from "@/lib/restoration-tiers";
 import { RestorationSoldOut } from "@/app/(public)/restoration/sold-out";
+
+// The order builder: a step of booking, not a page to find in search
+export const metadata: Metadata = { title: "Book a Restoration | The Card Doc", robots: { index: false } };
 
 interface PageProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
