@@ -60,6 +60,8 @@ export default function CardRestorationGuide() {
         { src: charmanderPair, alt: "A Base Set Charmander Pokémon card before restoration, worn and bent, beside the same card after restoration" },
       ]}
       faq={FAQ}
+      datePublished="2026-12-08T22:31:43-05:00"
+      dateModified="2026-12-08T22:38:08-05:00"
       ctaHref="/tier-selection"
       ctaLabel="See restoration tiers"
     >

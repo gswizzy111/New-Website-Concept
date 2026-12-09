@@ -56,6 +56,8 @@ export default function WhyPrepGuide() {
         { src: prepMicroscope, alt: "Cleaning the back of a Pokémon card under a digital microscope during PSA prep" },
       ]}
       faq={FAQ}
+      datePublished="2026-12-08T22:31:43-05:00"
+      dateModified="2026-12-08T22:43:26-05:00"
       ctaHref="/prep"
       ctaLabel="See PSA prep pricing"
     >
