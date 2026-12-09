@@ -70,6 +70,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/card-restoration`, changeFrequency: "weekly", priority: 0.95 },
     { url: `${BASE}/tier-selection`, changeFrequency: "weekly", priority: 0.95 },
     { url: `${BASE}/shop`, changeFrequency: "weekly", priority: 0.8, images: SHOP_IMAGES },
+    { url: `${BASE}/psa-card-prep`, changeFrequency: "weekly", priority: 0.9 },
+    { url: `${BASE}/tools/grading-calculator`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/prep`, changeFrequency: "weekly", priority: 0.95, images: PREP_IMAGES },
     { url: `${BASE}/start`, changeFrequency: "monthly", priority: 0.7, images: START_IMAGES },
     { url: `${BASE}/how-it-works`, changeFrequency: "monthly", priority: 0.8 },
