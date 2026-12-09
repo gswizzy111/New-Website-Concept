@@ -77,4 +77,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "How to Ship Trading Cards Safely",
     blurb: "How to pack cards so they arrive the way they left, plus shipping and insurance for orders.",
   },
+  {
+    href: "/guides/psa-grading-scale",
+    title: "PSA Grading Scale Explained",
+    blurb: "Every PSA grade from 1 to 10, half grades, qualifiers, and what prep can and can't change.",
+  },
 ];
