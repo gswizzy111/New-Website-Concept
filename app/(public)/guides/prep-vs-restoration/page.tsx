@@ -7,10 +7,10 @@ import mantlePair from "@/public/home/mantle-pair.jpg";
 
 const PATH = "/guides/prep-vs-restoration";
 const DESCRIPTION =
-  "Card prep vs restoration: what each service does, which one your card needs, and what to book if you're not sure. Prep is a surface clean; restoration fixes condition.";
+  "Card prep vs restoration: what each service does, which one your card needs, and what to book if unsure. Prep is a surface clean; restoration fixes condition.";
 
 export const metadata: Metadata = withOg(PATH, {
-  title: "Card Prep vs Restoration: Which Service Do I Need? | The Card Doc",
+  title: "Prep vs Restoration: Which Do I Need? | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
 });

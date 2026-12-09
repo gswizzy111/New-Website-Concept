@@ -13,7 +13,7 @@ const DESCRIPTION =
   "How Pokémon card restoration and repair work: creases, dents, corner and edge lifts, holo surfaces and cleaning, what can't be fixed, and grading risk.";
 
 export const metadata: Metadata = withOg(PATH, {
-  title: "Pokémon Card Restoration & Repair: What It Fixes | The Card Doc",
+  title: "Pokémon Card Restoration & Repair Guide | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
 });

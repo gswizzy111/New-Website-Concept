@@ -8,7 +8,7 @@ import { breadcrumbs, canonical, withOg } from "@/lib/seo";
 
 export const metadata: Metadata = withOg("/guides", {
   title: "Card Restoration & PSA Prep Guides | The Card Doc",
-  description: "Plain guides from The Card Doc on card restoration and on prepping cards for PSA grading.",
+  description: "Card restoration and PSA prep guides: what restoration fixes, what it costs, how long it takes, shipping cards safely and prepping cards for grading.",
   alternates: canonical("/guides"),
 });
 

@@ -11,7 +11,7 @@ const DESCRIPTION =
   "Can a creased Pokémon or sports card be fixed? Which creases restoration can reduce, which it can't, and what it means for grading.";
 
 export const metadata: Metadata = withOg(PATH, {
-  title: "Can a Creased Card Be Fixed? Crease Repair Guide | The Card Doc",
+  title: "Creased Card Repair: Can It Be Fixed? | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
 });

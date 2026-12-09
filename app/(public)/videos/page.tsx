@@ -10,7 +10,7 @@ import { REELS, watchPath } from "@/lib/reels";
 
 export const metadata: Metadata = withOg("/videos", {
   title: "Card Restoration Videos | The Card Doc",
-  description: "Short videos of trading cards restored by The Card Doc, each on its own page.",
+  description: "Card restoration videos: short clips of Pokémon and sports cards restored by The Card Doc, including PSA and BGS graded cards, each on its own page to watch.",
   alternates: canonical("/videos"),
 });
 
