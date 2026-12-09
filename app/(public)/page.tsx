@@ -196,7 +196,7 @@ export default function HomePage() {
       <section aria-labelledby="hero-heading" className="surface-cobalt relative isolate overflow-hidden">
         <span aria-hidden className="halftone-dots -right-[10%] -top-[18%] h-[120%] w-[70%]" />
         <span aria-hidden className="halftone-dots -bottom-[30%] -left-[20%] h-[70%] w-[60%] opacity-70" />
-        <div className="wrap grid gap-x-14 pt-7 pb-16 sm:pt-10 md:pt-14 md:pb-24 lg:grid-cols-[minmax(0,1fr)_minmax(0,33rem)] lg:grid-rows-[auto_1fr] lg:pt-16 lg:pb-24 xl:grid-cols-[minmax(0,1fr)_minmax(0,38rem)] xl:gap-x-20">
+        <div className="wrap grid gap-x-14 pt-7 pb-16 sm:pt-10 md:pt-14 md:pb-24 lg:grid-cols-[minmax(0,1fr)_minmax(0,33rem)] lg:grid-rows-[auto_auto_1fr] lg:pt-16 lg:pb-24 xl:grid-cols-[minmax(0,1fr)_minmax(0,38rem)] xl:gap-x-20">
           <h1
             id="hero-heading"
             className="hero-in font-display text-[clamp(3.25rem,14.2vw,6rem)] font-black leading-[0.86] tracking-[-0.012em] lg:col-start-1 lg:row-start-1 lg:text-[clamp(4.25rem,6.6vw,6.5rem)]"
@@ -205,9 +205,19 @@ export default function HomePage() {
             <span className="block text-sun">{HERO.headline[1]}</span>
           </h1>
 
+          {/* Tagline. On phones it sits right under the headline so the
+              first screen says what we do; from md up it follows the
+              slider (CSS order), and on lg it fills the left column. */}
+          <p
+            className="hero-in mt-5 max-w-[34rem] text-[clamp(1.125rem,1.6vw,1.375rem)] font-medium leading-[1.5] text-[#e6ebff] [text-wrap:pretty] sm:mt-6 md:order-2 md:mt-10 lg:col-start-1 lg:row-start-2 lg:mt-8"
+            style={{ ["--d" as string]: 220 }}
+          >
+            {TAGLINE}
+          </p>
+
           {/* The Gyarados, drag to compare, in its one-touch holder. Both
               photos are aligned to the same angle and crop. */}
-          <div className="relative mx-auto mt-7 w-full max-w-[30rem] sm:mt-10 sm:max-w-[34rem] lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:mt-2 lg:max-w-none lg:self-start">
+          <div className="relative mx-auto mt-7 w-full max-w-[30rem] sm:mt-10 sm:max-w-[34rem] md:order-1 lg:col-start-2 lg:row-span-3 lg:row-start-1 lg:mt-2 lg:max-w-none lg:self-start">
             <div className="hero-in relative z-[1] lg:rotate-[1.5deg]" style={{ ["--d" as string]: 120 }}>
               <AcrylicHolder title="Gyarados" detail="Delta Species">
                 <BeforeAfter
@@ -222,12 +232,9 @@ export default function HomePage() {
             </div>
           </div>
 
-          {/* Tagline, the two actions, and what we never do. */}
-          <div className="hero-in mt-10 lg:col-start-1 lg:row-start-2 lg:mt-8 lg:max-w-[36rem]" style={{ ["--d" as string]: 220 }}>
-            <p className="max-w-[34rem] text-[clamp(1.125rem,1.6vw,1.375rem)] font-medium leading-[1.5] text-[#e6ebff] [text-wrap:pretty]">
-              {TAGLINE}
-            </p>
-            <div className="mt-8 grid gap-3.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-1 2xl:grid-cols-2">
+          {/* The two actions, and what we never do. */}
+          <div className="hero-in mt-10 md:order-3 md:mt-8 lg:col-start-1 lg:row-start-3 lg:max-w-[36rem]" style={{ ["--d" as string]: 220 }}>
+            <div className="grid gap-3.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-1 2xl:grid-cols-2">
               <Link href="/tier-selection" className={cta({ size: "xl", className: "w-full" })}>
                 Restoration Pricing
                 <ArrowRight aria-hidden className="size-6" strokeWidth={2} />
