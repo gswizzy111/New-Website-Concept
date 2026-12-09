@@ -27,6 +27,19 @@ const getProduct = cache(async (slug: string) => {
   return data ?? (PREVIEW_MODE ? catalogProduct(slug) ?? null : null);
 });
 
+/** Meta title: kits get "Card Cleaning Kit", single tools "Card Restoration
+ * Tool" (search terms), anything else the plain name. The middle part is
+ * dropped when the title would pass 65 characters. */
+function productTitle(name: string, category: string | null | undefined) {
+  const plain = `${name} | The Card Doc`;
+  const kind = category === "Kits" || /\bkits?\b/i.test(name)
+    ? "Card Cleaning Kit"
+    : category === "Tools" ? "Card Restoration Tool" : null;
+  if (!kind) return plain;
+  const full = `${name} | ${kind} | The Card Doc`;
+  return full.length <= 65 ? full : plain;
+}
+
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const product = await getProduct(slug);
@@ -34,7 +47,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const description = productMetaDescription(product.name, product.description);
   const image = product.images?.[0];
   return withOg(`/shop/${slug}`, {
-    title: `${product.name} | The Card Doc`,
+    title: productTitle(product.name, product.category),
     description,
     alternates: canonical(`/shop/${slug}`),
     openGraph: image ? { images: [shareImage(image)] } : undefined,
