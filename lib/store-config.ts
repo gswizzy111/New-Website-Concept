@@ -1,6 +1,11 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 
-export async function getSubscriptionPriceCents(): Promise<number> {
+/**
+ * The Kit Club price as stored in store_config, or null when there is no row
+ * or the read fails. Structured data uses this so it never publishes the
+ * fallback; getSubscriptionPriceCents() behaves exactly as before.
+ */
+export async function readSubscriptionPriceCents(): Promise<number | null> {
   try {
     const admin = createAdminClient();
     const { data } = await admin
@@ -10,7 +15,11 @@ export async function getSubscriptionPriceCents(): Promise<number> {
       .single();
     if (data?.value) return parseInt(data.value, 10);
   } catch {}
-  return 8999;
+  return null;
+}
+
+export async function getSubscriptionPriceCents(): Promise<number> {
+  return (await readSubscriptionPriceCents()) ?? 8999;
 }
 
 export async function getRestorationsOpen(): Promise<boolean> {

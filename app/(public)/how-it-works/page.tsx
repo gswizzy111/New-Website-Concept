@@ -12,7 +12,7 @@ export const metadata: Metadata = withOg("/how-it-works", {
   alternates: canonical("/how-it-works"),
   title: "How Mail-In Card Restoration & PSA Prep Works | The Card Doc",
   description:
-    "The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection.",
+    "How mail-in card restoration and PSA prep work at The Card Doc: ship your cards from anywhere in the US, we work by hand and ship them back.",
 });
 
 function List({ items }: { items: React.ReactNode[] }) {
@@ -82,7 +82,7 @@ const STEPS = [
         <List
           items={[
             <><strong className="font-bold text-white">No upside, no charge:</strong> If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you only cover round-trip shipping).</>,
-            <><strong className="font-bold text-white">No unnecessary work:</strong> If a card booked for restoration only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</>,
+            <><strong className="font-bold text-white">No unnecessary work:</strong> If a card booked for restoration only needs a clean, we downgrade it to <Link href="/prep" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">Prep</Link> so you don&apos;t overpay.</>,
             <><strong className="font-bold text-white">No surprise charges:</strong> If we spot fixable damage during a Prep order, we always contact you for permission before doing restoration work.</>,
           ]}
         />
@@ -148,12 +148,15 @@ export default function HowItWorksPage() {
           <PageHero
             eyebrow="How It Works"
             title="How It Works"
-            lead="The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection."
+            lead={<>The Card Doc is a trading card restoration and <Link href="/prep" className="font-bold text-cobalt underline decoration-2 underline-offset-4 hover:text-ink">grading-prep</Link> shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection.</>}
             actions={
               <>
                 <Link href="/tier-selection" className={cta({ size: "lg" })}>
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+                </Link>
+                <Link href="/prep" className={cta({ tone: "outline", size: "lg" })}>
+                  PSA Prep Pricing
                 </Link>
                 <Link href="/shop" className={cta({ tone: "outline", size: "lg" })}>
                   Browse Kits
@@ -228,6 +231,9 @@ export default function HowItWorksPage() {
               Book Restoration
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
+            <Link href="/prep" className={cta({ tone: "outline-light", size: "lg" })}>
+              PSA Prep Pricing
+            </Link>
             <Link href="/shop" className={cta({ tone: "outline-light", size: "lg" })}>
               Browse Kits
             </Link>
@@ -294,6 +300,9 @@ export default function HowItWorksPage() {
                 <Link href="/tier-selection" className={cta({ tone: "ink", size: "lg" })}>
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+                </Link>
+                <Link href="/prep" className={cta({ tone: "outline", size: "lg" })}>
+                  PSA Prep Pricing
                 </Link>
                 <Link href="/shop" className={cta({ tone: "outline", size: "lg" })}>
                   Browse Kits

@@ -8,6 +8,7 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { CtaPanel, Print, Seamless, cta } from "@/components/brand";
 import { RESULTS } from "@/lib/about";
 import { cn } from "@/lib/utils";
+import { GUIDES } from "@/lib/guides";
 import mantlePair from "@/public/home/mantle-pair.jpg";
 import mantleDetail from "@/public/about/mantle-detail-before.jpg";
 import garchomp from "@/public/home/garchomp.jpg";
@@ -15,14 +16,21 @@ import charmanderPair from "@/public/home/charmander-pair.jpg";
 
 export const metadata: Metadata = withOg("/what-we-can-fix", {
   alternates: canonical("/what-we-can-fix"),
-  title: "What We Can Fix: Creases, Dents & Corners | The Card Doc",
+  title: "Card Repair: What We Can and Can't Fix | The Card Doc",
   description:
-    "What The Card Doc can and can't fix on sports cards and TCG cards like Pokémon, One Piece, Magic and Yu-Gi-Oh!.",
+    "Card repair: what The Card Doc can and can't fix, from creases and dents to corners, on sports cards and TCG cards like Pokémon, One Piece, Magic and Yu-Gi-Oh!.",
+}, {
+  src: mantlePair,
+  alt: "A cracked Mickey Mantle card in a black glove next to the same card after restoration in a blue glove",
 });
 
 const INSTAGRAM = "https://www.instagram.com/the_card_doc";
 
-type Item = { text: string; strong?: boolean };
+// link: the item's opening word(s), linked to a guide; the wording is unchanged.
+type Item = { text: string; strong?: boolean; link?: { words: string; href: string } };
+
+const CREASE_GUIDE = { words: "Creases", href: "/guides/can-a-creased-card-be-fixed" };
+const DENT_GUIDE = { words: "Dents", href: "/guides/card-dents-and-corner-lifts" };
 
 // The owner's lists, word for word.
 const CATEGORIES: {
@@ -37,8 +45,8 @@ const CATEGORIES: {
     title: "Sports cards",
     can: [
       { text: "Edge lifts and corner lifts (not wear)" },
-      { text: "Dents/dimples" },
-      { text: "Creases" },
+      { text: "Dents/dimples", link: DENT_GUIDE },
+      { text: "Creases", link: CREASE_GUIDE },
       { text: "Surface dirt, fingerprints, film/residue — cleaned off/improved" },
       { text: "Minor stains — only if the stain is on the surface" },
       { text: "Minor bends — reduced with humidity work" },
@@ -60,9 +68,9 @@ const CATEGORIES: {
     subtitle: "(Pokémon, One Piece, Magic, Yu-Gi-Oh!, etc.)",
     can: [
       { text: "Edge lifts and corner lifts" },
-      { text: "Dents, dimples, dings" },
+      { text: "Dents, dimples, dings", link: DENT_GUIDE },
       { text: "Surface cleaning — dirt, dust, grime, fingerprints, residue" },
-      { text: "Creases — light/moderate reduced or eliminated; deep only reduced" },
+      { text: "Creases — light/moderate reduced or eliminated; deep only reduced", link: CREASE_GUIDE },
       { text: "Holo lifting/blistering" },
       { text: "Holo polishing" },
       { text: "Water damage/warping" },
@@ -82,9 +90,22 @@ const CATEGORIES: {
 // "Main point — detail": the detail after the dash reads one step quieter.
 function ItemText({ item, dark = false }: { item: Item; dark?: boolean }) {
   const [main, ...rest] = item.text.split(" — ");
+  const link = item.link && main.startsWith(item.link.words) ? item.link : null;
   return (
     <span className={item.strong ? "font-extrabold" : undefined}>
-      {main}
+      {link ? (
+        <>
+          <Link
+            href={link.href}
+            className="font-semibold underline decoration-cobalt/40 decoration-2 underline-offset-4 transition-colors hover:text-cobalt hover:decoration-cobalt motion-reduce:transition-none"
+          >
+            {link.words}
+          </Link>
+          {main.slice(link.words.length)}
+        </>
+      ) : (
+        main
+      )}
       {rest.length > 0 && <span className={dark ? "text-on-dark-muted" : "text-ink-soft"}> — {rest.join(" — ")}</span>}
     </span>
   );
@@ -165,6 +186,20 @@ export default function WhatWeCanFixPage() {
             title="What we can (and can't) fix"
             lines={["What we can", "(and can't) fix"]}
             lead={<>Restoration has real limits. Here&apos;s an honest breakdown.</>}
+            actions={
+              <>
+                <Link href="/tier-selection" className={cta({ size: "lg" })}>
+                  Book Restoration
+                  <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+                </Link>
+                {/* outline (not outline-light): this hero sits on chalk */}
+                <a href={INSTAGRAM} target="_blank" rel="noopener noreferrer" className={cta({ tone: "outline", size: "lg" })}>
+                  <Camera aria-hidden className="size-5" strokeWidth={1.75} />
+                  DM us on Instagram
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </>
+            }
           />
           <nav aria-label="Card types" className="hero-in mt-9 flex flex-wrap gap-3.5" style={{ ["--d" as string]: 380 }}>
             {CATEGORIES.map((c) => (
@@ -175,7 +210,33 @@ export default function WhatWeCanFixPage() {
             ))}
           </nav>
           </div>
-          {/* The Mantle's cracking, up close, as a print */}
+          {/* Phones: the Mantle before and after, as a print */}
+          <div className="min-w-0 md:hidden">
+            <Print
+              src={mantlePair}
+              alt="A cracked Mickey Mantle card in a black glove next to the same card after restoration in a blue glove"
+              aspect="1446/902"
+              tilt={2}
+              border="lg"
+              enterDelay={160}
+              priority
+              caption={
+                mantle && (
+                  <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                    <span>{mantle.card}</span>
+                    <span className="font-sans text-[12px] font-bold tracking-[0.08em] text-cobalt">{mantle.detail}</span>
+                  </span>
+                )
+              }
+              sizes="92vw"
+              className="mx-auto w-full"
+            >
+              <span className="ba-label left-3">Before</span>
+              <span className="ba-label right-3" style={{ background: "var(--sun)", color: "var(--ink)" }}>After</span>
+            </Print>
+          </div>
+          {/* Tablet and up: the Mantle's cracking, up close, as a print */}
+          <div className="hidden min-w-0 md:block">
           <Print
             src={mantleDetail}
             alt="A close-up of the cracking across the Mickey Mantle card's cap, face and jersey"
@@ -184,7 +245,6 @@ export default function WhatWeCanFixPage() {
             tilt={3.5}
             border="lg"
             enterDelay={160}
-            priority
             caption={
               mantle && (
                 <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -196,6 +256,7 @@ export default function WhatWeCanFixPage() {
             sizes="(min-width: 1024px) 400px, 80vw"
             className="mx-auto w-full max-w-[min(100%,19rem,calc((46vh-4rem)*1.16))] md:max-w-[22rem] lg:max-w-none"
           />
+          </div>
         </div>
       </section>
 
@@ -276,9 +337,13 @@ export default function WhatWeCanFixPage() {
             </div>
           </div>
 
-          <div className="mt-8 flex md:mt-10 md:justify-end">
+          <div className="mt-8 flex flex-wrap gap-3.5 md:mt-10 md:justify-end md:gap-4">
             <Link href="/tier-selection" className={cta({ size: "lg" })}>
               Book Restoration
+              <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+            </Link>
+            <Link href="/prep" className={cta({ tone: "outline-light", size: "lg" })}>
+              PSA Prep Pricing
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
           </div>
@@ -336,11 +401,39 @@ export default function WhatWeCanFixPage() {
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
                 </Link>
+                <Link href="/prep" className={cta({ tone: "outline-light", size: "lg" })}>
+                  PSA Prep Pricing
+                  <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+                </Link>
                 <a href={INSTAGRAM} target="_blank" rel="noopener noreferrer" className={cta({ tone: "outline-light", size: "lg" })}>
                   <Camera aria-hidden className="size-5" strokeWidth={1.75} />
                   DM us on Instagram
                   <span className="sr-only">(opens in a new tab)</span>
                 </a>
+                {/* Related guides: each guide's own title (lib/guides.ts) */}
+                <nav aria-labelledby="fix-guides-heading" className="basis-full pt-2">
+                  <h2 id="fix-guides-heading" className="label-caps text-[13px] text-on-dark-muted">Related guides</h2>
+                  <ul className="mt-1 flex flex-wrap gap-x-6">
+                    {[
+                      "/guides/card-restoration",
+                      "/guides/can-a-creased-card-be-fixed",
+                      "/guides/card-dents-and-corner-lifts",
+                      "/guides/pokemon-card-restoration",
+                      "/guides/sports-card-restoration",
+                    ]
+                      .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                      .map((g) => (
+                        <li key={g.href}>
+                          <Link
+                            href={g.href}
+                            className="inline-flex min-h-11 items-center text-[15px] font-semibold text-white underline decoration-sun decoration-2 underline-offset-4 hover:text-white"
+                          >
+                            {g.title}
+                          </Link>
+                        </li>
+                      ))}
+                  </ul>
+                </nav>
               </>
             }
           />

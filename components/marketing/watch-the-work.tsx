@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import Image from "next/image";
-import { Camera, Play } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Camera, Play } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { REELS, embedUrl, type Reel } from "@/lib/reels";
+import { REELS, embedUrl, watchPath, type Reel } from "@/lib/reels";
 
 /** The sun play button with its white die-cut edge. */
 function PlayBadge() {
@@ -87,7 +88,8 @@ function Tile({ reel, index, onPlay }: { reel: Reel; index: number; onPlay: (ree
  * "Watch the work": three videos as portrait prints with their cover, the
  * platform and the view count. Each plays in a dialog (YouTube's or
  * Instagram's own player, loaded only on open), with a link out to the
- * original. Phones get a sideways swipe row. Videos come from lib/reels.ts.
+ * original. Under each, a link to its own watch page (/videos/<slug>) when
+ * it has one. Phones get a sideways swipe row. Videos come from lib/reels.ts.
  */
 export function WatchTheWork() {
   const [playing, setPlaying] = useState<{ reel: Reel; src: string } | null>(null);
@@ -101,11 +103,23 @@ export function WatchTheWork() {
         tabIndex={0}
         className="no-scrollbar focus-visible:outline-offset-[-3px] -mx-[var(--gut)] flex snap-x snap-mandatory gap-5 overflow-x-auto px-[var(--gut)] pt-3 pb-8 md:mx-auto md:grid md:max-w-[60rem] md:grid-cols-3 md:gap-7 md:overflow-visible md:px-0 lg:gap-9"
       >
-        {REELS.map((reel, i) => (
-          <li key={reel.id} className="w-[62%] max-w-[260px] shrink-0 snap-center md:w-auto md:max-w-none">
-            <Tile reel={reel} index={i} onPlay={(r, src) => setPlaying({ reel: r, src })} />
-          </li>
-        ))}
+        {REELS.map((reel, i) => {
+          const page = watchPath(reel);
+          return (
+            <li key={reel.id} className="w-[62%] max-w-[260px] shrink-0 snap-center md:w-auto md:max-w-none">
+              <Tile reel={reel} index={i} onPlay={(r, src) => setPlaying({ reel: r, src })} />
+              {page && (
+                <Link
+                  href={page}
+                  className="tlink mt-2 ml-1 inline-flex min-h-11 items-center gap-1.5 text-sm font-bold text-ink"
+                >
+                  <span className="sr-only">{reel.title} </span>Video page
+                  <ArrowRight aria-hidden className="size-4" strokeWidth={2} />
+                </Link>
+              )}
+            </li>
+          );
+        })}
       </ul>
 
       <Dialog open={playing !== null} onOpenChange={(open) => { if (!open) setPlaying(null); }}>

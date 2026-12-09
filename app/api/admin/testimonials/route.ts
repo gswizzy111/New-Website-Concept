@@ -1,3 +1,4 @@
+import { revalidatePath } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getTestimonials, saveTestimonials } from "@/lib/testimonials";
 import type { TestimonialImage } from "@/lib/testimonials";
@@ -5,6 +6,12 @@ import { isAdmin } from "@/lib/admin-auth";
 
 async function auth() {
   return isAdmin();
+}
+
+// The cached pages that show these reviews (liveReceipts)
+function revalidateReviewPages() {
+  revalidatePath("/");
+  revalidatePath("/prep");
 }
 
 export async function GET() {
@@ -18,6 +25,7 @@ export async function POST(request: Request) {
   const { images } = await request.json() as { images: TestimonialImage[] };
   if (!Array.isArray(images)) return Response.json({ error: "Invalid payload" }, { status: 400 });
   await saveTestimonials(images);
+  revalidateReviewPages();
   return Response.json({ ok: true });
 }
 
@@ -39,5 +47,6 @@ export async function DELETE(request: Request) {
   }
 
   await saveTestimonials(images.filter((img) => img.id !== id));
+  revalidateReviewPages();
   return Response.json({ ok: true });
 }

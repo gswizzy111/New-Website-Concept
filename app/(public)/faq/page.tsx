@@ -8,13 +8,14 @@ import { Print, cta } from "@/components/brand";
 import charmanderAfter from "@/public/home/charmander-after.jpg";
 import mantleBeforeHeld from "@/public/home/mantle-before-held.jpg";
 import charmanderPair from "@/public/home/charmander-pair.jpg";
+import { GUIDES } from "@/lib/guides";
 import { FAQ_SECTIONS } from "./faq-data";
 import { FaqSearch } from "./faq-search";
 
 export const metadata: Metadata = withOg("/faq", {
   alternates: canonical("/faq"),
   title: "Card Restoration & PSA Prep FAQ | The Card Doc",
-  description: "Answers about restoration and prep: tiers, declared value, slabs, grading, shipping, drop-off and the cards we work on.",
+  description: "Card restoration and PSA prep FAQ: answers about tiers, declared value, slabs, grading, shipping, drop-off and the cards we work on at The Card Doc.",
 });
 
 const INSTAGRAM = "https://www.instagram.com/the_card_doc";
@@ -53,9 +54,13 @@ function FreePhotoReview({ id }: { id: string }) {
       <p className="mt-4 text-[15px] leading-relaxed text-on-dark-muted">
         Message @the_card_doc with the front, back, and close-ups of any damage, and we&apos;ll give you an honest read on what&apos;s possible before you spend anything.
       </p>
-      <div className="mt-5 flex flex-col gap-3 sm:flex-row lg:flex-col">
+      <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap lg:flex-col">
         <Link href="/tier-selection" className={cta({ size: "md", className: "justify-center" })}>
           Book a Restoration
+          <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+        </Link>
+        <Link href="/prep" className={cta({ tone: "outline-light", size: "md", className: "justify-center" })}>
+          PSA Prep Pricing
           <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
         </Link>
         <a href={INSTAGRAM} target="_blank" rel="noopener noreferrer" className={cta({ tone: "outline-light", size: "md", className: "justify-center" })}>
@@ -111,6 +116,21 @@ export default function FAQPage() {
       <section className="surface-chalk pb-20 md:pb-28">
         <div className="wrap">
           <FaqSearch sections={FAQ_SECTIONS} aside={<FreePhotoReview id="photo-review-heading" />} asideWide={<FreePhotoReview id="photo-review-heading-wide" />} />
+          {/* Related guides: each guide's own title (lib/guides.ts) */}
+          <nav aria-labelledby="faq-guides-heading" className="mt-14 border-t border-line pt-8 md:mt-16">
+            <h2 id="faq-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {["/guides/how-to-choose-a-card-restoration-service"]
+                .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                .map((g) => (
+                  <li key={g.href}>
+                    <Link href={g.href} className="tlink min-h-11 text-[15px] font-semibold text-ink-soft hover:text-cobalt">
+                      {g.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          </nav>
         </div>
       </section>
 

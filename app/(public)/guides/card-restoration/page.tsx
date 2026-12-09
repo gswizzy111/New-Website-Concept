@@ -15,6 +15,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Card Restoration Guide: Creases, Dents & More | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: mantlePair,
+  alt: "A cracked Mickey Mantle baseball card in a black glove next to the same card after restoration in a blue glove",
 });
 
 const FAQ: GuideFaq[] = [
@@ -23,8 +26,8 @@ const FAQ: GuideFaq[] = [
     a: "No. On TCG cards, light to moderate creases can be reduced or eliminated, and deep creases can only be reduced. Creases that run fully through the card can't be fixed.",
   },
   {
-    q: "Will PSA know my card was restored?",
-    a: "There is always a risk, low but not zero, that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides under its own rules.",
+    q: "Will PSA grade a restored card?",
+    a: "Graders decide for themselves what counts as an alteration. PSA, CGC and BGS each have their own rules, and a restored card can be returned as altered or not graded. The Card Doc adds no material and only works with what's already on the card.",
   },
   {
     q: "Can you guarantee a grade or a PSA 10?",
@@ -60,6 +63,8 @@ export default function CardRestorationGuide() {
         { src: charmanderPair, alt: "A Base Set Charmander Pokémon card before restoration, worn and bent, beside the same card after restoration" },
       ]}
       faq={FAQ}
+      datePublished="2026-12-08T22:31:43-05:00"
+      dateModified="2026-12-08T22:38:08-05:00"
       ctaHref="/tier-selection"
       ctaLabel="See restoration tiers"
     >
@@ -95,7 +100,7 @@ export default function CardRestorationGuide() {
       <p>Restoration is not one technique. Methods are chosen card by card, and not every card needs every one:</p>
       <ul>
         <li><strong>Surface cleaning:</strong> lifting dirt, grime and residue from the surface.</li>
-        <li><strong>Crease reduction:</strong> reducing the look of creases and dents.</li>
+        <li><strong>Crease reduction:</strong> reducing the look of <Link href="/what-we-can-fix">creases and dents</Link>.</li>
         <li><strong>Controlled humidity treatment:</strong> measured moisture that helps the card&apos;s fibers settle back into place.</li>
         <li><strong>Precision heat pressing:</strong> heat and pressure, applied with care, to flatten and settle the card.</li>
         <li><strong>Precision tool work:</strong> fine hand tools for dents, and for edge and corner lifts.</li>
@@ -109,15 +114,15 @@ export default function CardRestorationGuide() {
       <h2>Restoration and grading: the honest part</h2>
       <p>If you plan to grade the card, know this going in:</p>
       <ul>
-        <li><strong>Graders can detect restoration.</strong> There is always a risk, low but not zero, that a grader such as PSA detects the work or returns the card as altered. Graders make their own call under their own rules.</li>
+        <li><strong>Graders set the rules.</strong> Each grader decides for itself what counts as an alteration. PSA, CGC and BGS each have their own policies, and a restored card can be returned as altered or not graded.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. If a card&apos;s original graded status matters more to you than how it looks, restoration may not be the right call.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card&apos;s original graded status matters more to you than how it looks, restoration may not be the right call.</p>
       <p>If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>How restoration works at The Card Doc</h2>
-      <p>The Card Doc is a mail-in restoration and grading-prep shop in Ridgewood, New Jersey, started by two collectors, Owen and Gavin, who still work on customer cards. Orders come from the US and Puerto Rico.</p>
+      <p>The Card Doc is a mail-in restoration and grading-prep shop in New Jersey, started by two collectors, Owen and Gavin, who still work on customer cards. Orders come from the US and Puerto Rico.</p>
       <ol>
         <li><strong>Ask first, free.</strong> DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for an honest read before you spend anything.</li>
         <li><strong>Pick a tier.</strong> Pricing is based on the card&apos;s declared value (what it&apos;s worth today, in its current condition) and the tier&apos;s turnaround, never on how damaged it is. Every tier gets the same work. You only pay for speed and the card value each tier accepts.</li>
@@ -125,7 +130,7 @@ export default function CardRestorationGuide() {
         <li><strong>Evaluation.</strong> Every card is inspected on arrival. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways). If a card only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</li>
         <li><strong>Return.</strong> Cards come back in fresh penny sleeves and Card Savers, ready for you to submit to the grader of your choice.</li>
       </ol>
-      <p>Not sure your card qualifies? Check the full breakdown on <Link href="/what-we-can-fix">What We Can Fix</Link>, then see current tiers and availability on the <Link href="/tier-selection">card restoration page</Link>. Just need a clean before grading? See <Link href="/prep">PSA prep</Link>.</p>
+      <p>Not sure your card qualifies? Check the full breakdown on <Link href="/what-we-can-fix">What We Can Fix</Link>, then see current tiers and availability on the <Link href="/tier-selection">card restoration page</Link>. Just need a clean before grading? See <Link href="/prep">PSA prep</Link> and <Link href="/guides/why-prep-cards-before-psa-grading">why prep matters before grading</Link>.</p>
     </GuidePage>
   );
 }

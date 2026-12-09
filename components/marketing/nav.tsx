@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { ArrowRight, ChevronDown, CircleUserRound, Menu, ShoppingCart, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, LazyMotion, m } from "motion/react";
 import { usePrefersReducedMotion } from "@/components/motion/use-reduced-motion";
 import { useCart } from "@/lib/cart-context";
 import { BrandLogo } from "@/components/brand/brand-logo";
@@ -33,7 +33,9 @@ const FIX_PAGE = { href: "/what-we-can-fix", label: "What We Can Fix" };
 const LEARN_LINKS = [
   FIX_PAGE,
   { href: "/how-it-works", label: "How It Works" },
+  { href: "/start", label: "What are you sending?" },
   { href: "/faq", label: "FAQ" },
+  { href: "/guides", label: "Guides" },
   { href: "/about", label: "About Us" },
 ];
 
@@ -60,6 +62,9 @@ const TAB_HINTS: Record<string, string> = {
 };
 
 const EASE = [0.16, 1, 0.3, 1] as const;
+
+// Motion's domMax, split into its own chunk (module scope: one stable loader).
+const loadMotionFeatures = () => import("@/components/motion/features").then((r) => r.default);
 
 /**
  * The site header: the framed logo and wordmark, three service tabs and
@@ -110,7 +115,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
   // A soft chalk pill that slides between the hovered tabs.
   const hoverPill = (key: string) =>
     pillOn === key && (
-      <motion.span
+      <m.span
         layoutId="nav-hover-pill"
         aria-hidden
         className="absolute inset-0 -z-10 rounded-full bg-chalk"
@@ -133,7 +138,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
     </Link>
   );
 
+  // m.* in LazyMotion. domMax, not domAnimation: the hover pill slides with
+  // layoutId, a layout animation. The portaled sheet keeps this context.
+  // Features load after mount from their own chunk (the nav is on every
+  // page); until then the pill and sheet show and hide without animating.
   return (
+    <LazyMotion features={loadMotionFeatures} strict>
     <header className="relative border-b border-line bg-white/[0.94] backdrop-blur-md backdrop-saturate-150">
       <nav aria-label="Main" className="wrap flex h-16 items-center gap-2 md:h-[74px] lg:grid lg:grid-cols-[1fr_auto_1fr] lg:gap-6">
         <Link href="/" aria-label="The Card Doc, home" className="mr-auto flex min-h-11 shrink-0 items-center rounded-xl justify-self-start lg:mr-0">
@@ -224,7 +234,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                               closeOnClick
                               render={<Link href={l.href} />}
                               aria-current={current ? "page" : undefined}
-                              className="flex min-h-11 flex-col justify-center rounded-[12px] px-3 py-2 outline-hidden transition-colors duration-150 data-[highlighted]:bg-chalk"
+                              className="flex min-h-11 flex-col justify-center rounded-[12px] px-3 py-2 outline-hidden transition-colors duration-150 data-[highlighted]:bg-chalk data-[highlighted]:outline-3 data-[highlighted]:outline-cobalt data-[highlighted]:-outline-offset-2"
                             >
                               <span className={`text-[15px] font-bold ${current ? "text-cobalt" : "text-ink"}`}>{l.label}</span>
                               {TAB_HINTS[l.href] && (
@@ -244,7 +254,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                         closeOnClick
                         render={<Link href={l.href} />}
                         aria-current={isCurrent(l.href) ? "page" : undefined}
-                        className="inline-flex min-h-10 items-center text-[13px] font-semibold text-ink-soft outline-hidden transition-colors duration-150 data-[highlighted]:text-ink data-[highlighted]:underline"
+                        className="inline-flex min-h-10 items-center text-[13px] font-semibold text-ink-soft rounded-[4px] outline-hidden transition-colors duration-150 data-[highlighted]:text-ink data-[highlighted]:underline data-[highlighted]:outline-3 data-[highlighted]:outline-cobalt data-[highlighted]:outline-offset-2"
                       >
                         {l.label}
                       </MenuPrimitive.LinkItem>
@@ -293,7 +303,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
       {mounted && createPortal(
       <AnimatePresence>
         {open && (
-          <motion.div
+          <m.div
             key="sheet"
             role="dialog"
             aria-modal="true"
@@ -324,7 +334,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                 {TABS.map((tab, i) => {
                   const active = isTabActive(tab);
                   return (
-                    <motion.li
+                    <m.li
                       key={tab.href}
                       initial={reduce ? false : { opacity: 0, y: 14 }}
                       animate={{ opacity: 1, y: 0 }}
@@ -345,12 +355,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                         </span>
                         <ArrowRight aria-hidden className="h-6 w-6 shrink-0 text-sun transition-transform duration-200 group-active:translate-x-1" strokeWidth={1.75} />
                       </Link>
-                    </motion.li>
+                    </m.li>
                   );
                 })}
               </ul>
 
-              <motion.div
+              <m.div
                 initial={reduce ? false : { opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.45, ease: EASE, delay: 0.2 }}
@@ -374,9 +384,9 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                     );
                   })}
                 </ul>
-              </motion.div>
+              </m.div>
 
-              <motion.div
+              <m.div
                 initial={reduce ? false : { opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.45, ease: EASE, delay: 0.26 }}
@@ -399,10 +409,10 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                   Book a Restoration
                   <ArrowRight className="h-5 w-5" strokeWidth={2} aria-hidden />
                 </Link>
-              </motion.div>
+              </m.div>
             </nav>
 
-            <motion.div
+            <m.div
               initial={reduce ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.4, ease: EASE, delay: 0.34 }}
@@ -420,11 +430,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                   </Link>
                 ))}
               </div>
-            </motion.div>
-          </motion.div>
+            </m.div>
+          </m.div>
         )}
       </AnimatePresence>,
       document.body)}
     </header>
+    </LazyMotion>
   );
 }

@@ -1,3 +1,4 @@
+import { revalidatePath } from "next/cache";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isAdmin } from "@/lib/admin-auth";
 
@@ -68,5 +69,6 @@ export async function POST(request: Request) {
     if (error) return Response.json({ error: error.message }, { status: 500 });
   }
 
+  revalidatePath("/prep");
   return Response.json({ ok: true });
 }

@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Why Prep Cards Before PSA Grading | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: prepBulbasaur,
+  alt: "A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it",
 });
 
 const FAQ: GuideFaq[] = [
@@ -56,6 +59,8 @@ export default function WhyPrepGuide() {
         { src: prepMicroscope, alt: "Cleaning the back of a Pokémon card under a digital microscope during PSA prep" },
       ]}
       faq={FAQ}
+      datePublished="2026-12-08T22:31:43-05:00"
+      dateModified="2026-12-08T22:43:26-05:00"
       ctaHref="/prep"
       ctaLabel="See PSA prep pricing"
     >
@@ -73,7 +78,7 @@ export default function WhyPrepGuide() {
       </ul>
 
       <h2>A slab is permanent</h2>
-      <p>Once a card is graded, that grade is on the label. If dirt or a fingerprint pulled it down, the only way to try again is to crack the slab and pay to grade it again, with another wait. Fixing it before you submit is the cheap, easy moment. After the slab is sealed, it isn&apos;t.</p>
+      <p>Once a card is graded, that grade is on the label. If dirt or a fingerprint pulled it down, trying again usually means cracking the slab and paying to grade it again, with another wait. Fixing it before you submit is the cheap, easy moment. After the slab is sealed, it isn&apos;t.</p>
 
       <h2>A small step for what you&apos;re already spending</h2>
       <p>Grading fees, shipping and weeks of waiting all go into every submission. Prep makes sure the card you send is clean, inspected and ready, so dirt and residue aren&apos;t the reason it falls short. Prep also catches damage you may have missed, before you pay to grade it.</p>

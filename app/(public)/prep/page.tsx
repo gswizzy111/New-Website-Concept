@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, ClipboardCheck, Clock, Hammer, X } from "lucide-react";
+import { ArrowRight, ClipboardCheck, Clock, Hammer, Plus, X } from "lucide-react";
 import type { Metadata } from "next";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { PixelViewContent } from "@/components/pixel-view-content";
@@ -10,16 +10,36 @@ import { JsonLd } from "@/components/seo/json-ld";
 import { ORG_ID, SITE, breadcrumbs, canonical, withOg } from "@/lib/seo";
 import { BulkSwitch } from "@/app/(public)/tier-selection/bulk-switch";
 import { BULK_PLANS, bulkPriceCents } from "@/lib/bulk-pricing";
-import { Print, cta } from "@/components/brand";
+import { Print, SectionHead, cta } from "@/components/brand";
+import { GUIDES } from "@/lib/guides";
 import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
+import { FAQ_SECTIONS, type FaqItem } from "../faq/faq-data";
+
+// Prep questions shown at the bottom, taken word for word from the FAQ
+// (by question, so an FAQ edit shows here too).
+const PREP_QUESTIONS = [
+  "What's the difference between prep and restoration?",
+  "What if you find damage while prepping my card?",
+  "I'm not sure if I need restoration — what should I book?",
+  "How will my cards be shipped back?",
+  "Can I cancel my order?",
+];
+const PREP_FAQ: FaqItem[] = PREP_QUESTIONS.flatMap((q) =>
+  FAQ_SECTIONS.flatMap((s) => s.items).filter((it) => it.q === q)
+);
 
 
-export const dynamic = "force-dynamic";
+// Static, refreshed every minute; prep settings and testimonial saves in this
+// site's admin refresh it at once (revalidatePath in their admin routes).
+export const revalidate = 60;
 
 export const metadata: Metadata = withOg("/prep", {
   title: "PSA Prep: Grading Prep for PSA, BGS & CGC | The Card Doc",
   description: "Card grading prep before you submit to PSA, BGS or CGC: surface cleaning and submission-ready packing. $25/card under $1,500; 2% of declared value above.",
   alternates: canonical("/prep"),
+}, {
+  src: bulbasaurDelta,
+  alt: "A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it",
 });
 
 async function getPrepPrices() {
@@ -99,9 +119,13 @@ export default async function PrepPage() {
       )}
 
       <section aria-labelledby="prep-pricing-heading" className="surface-chalk">
-        <div className="wrap pt-6 pb-16 md:pt-10 md:pb-24">
+        {/* Phones: one flex column (both grids below are display: contents), so the
+            pricing card comes right after the hero and the warning photo follows it
+            (order-1). The warning holds nothing focusable, so tab order is unchanged.
+            From md up the grids are back and nothing moves. */}
+        <div className="wrap pt-6 pb-16 md:pt-10 md:pb-24 max-md:flex max-md:flex-col max-md:gap-10">
           {/* Header, with the cleaning warning and the Bulbasaur Delta Species photo */}
-          <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-x-16 gap-y-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)]">
+          <div className="contents grid-cols-[minmax(0,1fr)] items-center gap-x-16 gap-y-7 md:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)]">
             <div>
               <PageHero
                 eyebrow="Prep Service"
@@ -113,7 +137,7 @@ export default async function PrepPage() {
             </div>
             {/* The warning, then the Ditto (Bulbasaur, EX Delta Species) photo. */}
             {/* Side by side and compact, so the prices start in the first screen. */}
-            <figure className="hero-in m-0 grid w-full grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-5 sm:grid-cols-[minmax(0,1fr)_9.5rem] lg:grid-cols-[minmax(0,1fr)_15.5rem]">
+            <figure className="hero-in m-0 grid w-full max-md:order-1 grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-5 sm:grid-cols-[minmax(0,1fr)_9.5rem] lg:grid-cols-[minmax(0,1fr)_15.5rem]">
               <h2 className="caps font-display text-[clamp(1.5rem,6vw,2.125rem)] font-black leading-[0.95] tracking-[0.005em] text-ink [text-wrap:balance]">
                 <span className="mb-3 block h-1.5 w-14 rounded-full bg-sun" aria-hidden />
                 DONT LEAVE <span className="text-cobalt">DIRT or RESIDUE</span> on your card before Grading!
@@ -131,7 +155,7 @@ export default async function PrepPage() {
             </figure>
           </div>
 
-          <div className="mt-8 grid gap-10 md:mt-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-start lg:gap-12">
+          <div className="contents gap-10 md:mt-10 md:grid lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-start lg:gap-12">
             {/* Pricing, per number of cards (bulk pricing, lib/bulk-pricing.ts), as on the Restorations page */}
             <BulkSwitch stacked note="Bulk pricing is applied automatically at checkout to every card. Add-ons and shipping aren't discounted.">
               <div className="overflow-hidden rounded-2xl bg-white shadow-[0_0_0_1px_var(--line),var(--panel-shadow)]">
@@ -211,7 +235,7 @@ export default async function PrepPage() {
               </div>
             </BulkSwitch>
 
-            <div className="flex flex-col gap-8">
+            <div className="flex flex-col gap-8 max-md:order-1">
               {/* Not included */}
               <div className="rounded-2xl bg-white p-6 shadow-[0_0_0_1px_var(--line)] md:p-8">
                 <p className="eyebrow text-cobalt">Prep does not include:</p>
@@ -230,6 +254,19 @@ export default async function PrepPage() {
                   <Link href="/tier-selection" className="tlink font-bold text-cobalt">
                     See our Restoration tiers
                   </Link>
+                </p>
+                <p className="mt-3 text-sm text-ink-soft">
+                  <Link href="/guides/why-prep-cards-before-psa-grading" className="tlink font-semibold text-ink-soft hover:text-cobalt">
+                    Why prep before PSA grading
+                  </Link>
+                </p>
+              </div>
+
+              {/* From the FAQ (faq-data.ts), the owner's words: who submits to the grader */}
+              <div className="rounded-2xl bg-white p-6 shadow-[0_0_0_1px_var(--line)] md:p-8">
+                <h2 className="font-display text-[24px] font-extrabold leading-tight text-ink">Do you submit my card to PSA for me?</h2>
+                <p className="mt-2 text-[15px] leading-relaxed text-ink-soft">
+                  No. We ship your card back to you in a fresh penny sleeve and Card Saver, and you submit to PSA, BGS, CGC, or any grader yourself.
                 </p>
               </div>
 
@@ -269,12 +306,64 @@ export default async function PrepPage() {
               </div>
             </div>
           </div>
+          {/* Related guides: each guide's own title (lib/guides.ts); the prep
+              guide is already linked in the "Prep does not include" panel. */}
+          <nav aria-labelledby="prep-guides-heading" className="max-md:order-1 md:mt-12">
+            <h2 id="prep-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {["/guides/prep-vs-restoration"]
+                .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                .map((g) => (
+                  <li key={g.href}>
+                    <Link href={g.href} className="tlink min-h-11 text-[15px] font-semibold text-ink-soft hover:text-cobalt">
+                      {g.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          </nav>
           {/* Phones: the trust facts follow the prices, as on the Restorations page. */}
-          <TrustPills align="start" className="mt-10 md:hidden" />
+          <TrustPills align="start" className="max-md:order-1 md:hidden" />
         </div>
       </section>
 
       <ReviewsBand title="What Our Customers Say" compact id="prep-reviews-heading" />
+
+      {/* Prep questions, word for word from the FAQ */}
+      <section aria-labelledby="prep-faq-heading" className="surface-chalk">
+        <div className="wrap section-y">
+          <SectionHead
+            id="prep-faq-heading"
+            title="Questions about prep"
+            size="md"
+            actions={
+              <Link href="/faq" className={cta({ tone: "outline", size: "md" })}>
+                All questions
+                <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+              </Link>
+            }
+          />
+          <div className="mt-8 flex max-w-4xl flex-col gap-2.5 md:mt-10">
+            {PREP_FAQ.map((item) => (
+              <details
+                key={item.q}
+                className="group rounded-[18px] bg-white shadow-[0_0_0_1px_var(--line)] transition-shadow duration-200 open:shadow-[0_0_0_1.5px_var(--ink),var(--panel-shadow)] motion-reduce:transition-none"
+              >
+                <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-4 rounded-[18px] px-5 py-4 text-[17px] leading-snug font-bold text-ink select-none focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-cobalt md:px-6 md:text-[18px] [&::-webkit-details-marker]:hidden">
+                  <span className="flex-1">{item.q}</span>
+                  <span
+                    aria-hidden
+                    className="grid size-9 shrink-0 place-items-center rounded-full bg-chalk text-ink transition-[rotate,background-color] duration-300 ease-[var(--ease-out)] group-hover:bg-cobalt-wash group-open:rotate-45 group-open:bg-sun motion-reduce:transition-none"
+                  >
+                    <Plus className="size-4" strokeWidth={2.5} />
+                  </span>
+                </summary>
+                <p className="max-w-[65ch] px-5 pb-6 text-[16px] leading-relaxed text-ink-soft md:px-6 md:text-[17px]">{item.a}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
