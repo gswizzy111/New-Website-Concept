@@ -67,7 +67,7 @@ export function Footer(_props: { sprite?: React.ReactNode } = {}) {
             <p className="flex flex-wrap items-center gap-x-4 text-[15px] text-on-dark-muted">
               <span>Guides:</span>
               <Link href="/guides/card-restoration" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">Card restoration</Link>
-              <Link href="/guides/how-to-prep-cards-for-psa-grading" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">How to prep cards for PSA</Link>
+              <Link href="/guides/why-prep-cards-before-psa-grading" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">Why prep before PSA grading</Link>
             </p>
           </div>
         </div>

@@ -18,9 +18,9 @@ const GUIDES = [
     blurb: "Creases, dents, corner lifts and cleaning: what restoration can and can't do, and the grading risks.",
   },
   {
-    href: "/guides/how-to-prep-cards-for-psa-grading",
-    title: "How to Prep Cards for PSA Grading",
-    blurb: "Safe handling, conservative cleaning, sleeving and packing, and when a prep service makes sense.",
+    href: "/guides/why-prep-cards-before-psa-grading",
+    title: "Why Prep Cards Before PSA Grading",
+    blurb: "Fingerprints, oils, dirt and grime can all cost you points. Why prep matters before you submit.",
   },
 ];
 

@@ -78,7 +78,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/what-we-can-fix`, changeFrequency: "monthly", priority: 0.8, images: FIX_IMAGES },
     { url: `${BASE}/guides`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/card-restoration`, changeFrequency: "monthly", priority: 0.8, images: RESTORATION_GUIDE_IMAGES },
-    { url: `${BASE}/guides/how-to-prep-cards-for-psa-grading`, changeFrequency: "monthly", priority: 0.8, images: PREP_GUIDE_IMAGES },
+    { url: `${BASE}/guides/why-prep-cards-before-psa-grading`, changeFrequency: "monthly", priority: 0.8, images: PREP_GUIDE_IMAGES },
     { url: `${BASE}/subscribe`, changeFrequency: "monthly", priority: 0.5 },
     { url: `${BASE}/about`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/gift-cards`, changeFrequency: "monthly", priority: 0.6 },
