@@ -132,4 +132,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "How to Tell If a Card Was Restored or Pressed",
     blurb: "What buyers should look for and ask before buying a card that may have been restored.",
   },
+  {
+    href: "/guides/how-to-store-trading-cards",
+    title: "How to Store Trading Cards",
+    blurb: "Sleeves, toploaders, binders, humidity and light: how to keep cards from picking up damage.",
+  },
 ];
