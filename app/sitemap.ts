@@ -1,6 +1,7 @@
 import type { MetadataRoute } from "next";
 import type { StaticImageData } from "next/image";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { REELS } from "@/lib/reels";
 
 // Pages import their photos statically, so Next serves them at
 // /_next/static/media/<name>.<hash>.<ext>; importing the same files here gives
@@ -52,6 +53,7 @@ const SHOP_IMAGES = [charizardPsa].map(img);
 const PREP_IMAGES = [prepBulbasaurDelta].map(img);
 const RESTORATION_GUIDE_IMAGES = [mantlePair, specimenGyaradosBefore, specimenGyaradosAfter, charmanderPair].map(img);
 const PREP_GUIDE_IMAGES = [prepBulbasaurDelta, prepMicroscope].map(img);
+const GALLERY_IMAGES = [specimenGyaradosBefore, specimenGyaradosAfter, gyaradosProcessBefore, gyaradosProcessAfter, mantlePair, charmanderPair, garchomp].map(img);
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   let products: { slug: string }[] = [];
@@ -76,10 +78,26 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/guides`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/card-restoration`, changeFrequency: "monthly", priority: 0.8, images: RESTORATION_GUIDE_IMAGES },
     { url: `${BASE}/guides/why-prep-cards-before-psa-grading`, changeFrequency: "monthly", priority: 0.8, images: PREP_GUIDE_IMAGES },
+    { url: `${BASE}/guides/can-a-creased-card-be-fixed`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/card-dents-and-corner-lifts`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/pokemon-card-restoration`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/sports-card-restoration`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/card-restoration-cost`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/how-long-does-card-restoration-take`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/prep-vs-restoration`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/is-it-ok-to-clean-cards-before-grading`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/psa-altered-cards`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
+    { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
+    ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({
+      url: `${BASE}/videos/${r.slug}`,
+      changeFrequency: "monthly" as const,
+      priority: 0.6,
+    })),
     { url: `${BASE}/subscribe`, changeFrequency: "monthly", priority: 0.5 },
     { url: `${BASE}/about`, changeFrequency: "monthly", priority: 0.6, images: ABOUT_IMAGES },
     { url: `${BASE}/gift-cards`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/track`, changeFrequency: "monthly", priority: 0.5 },
-    ...products.map((p) => ({ url: `${BASE}/shop/${p.slug}`, changeFrequency: "weekly" as const, priority: 0.7 })),
+    ...products.map((p) => ({ url: `${BASE}/shop/${p.slug}`, changeFrequency: "weekly" as const, priority: 0.5 })),
   ];
 }
