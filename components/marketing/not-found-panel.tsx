@@ -4,10 +4,23 @@ import { cta } from "@/components/brand/button-class";
 import { Print } from "@/components/brand/print";
 import garchomp from "@/public/home/garchomp.jpg";
 
+/** Where a lost visitor most likely meant to go. Labels match the footer's Services links. */
+const POPULAR_LINKS = [
+  { href: "/card-restoration", label: "Card restoration" },
+  { href: "/psa-card-prep", label: "PSA prep" },
+  { href: "/tier-selection", label: "Restoration prices" },
+  { href: "/prep", label: "Prep prices" },
+  { href: "/what-we-can-fix", label: "What we can fix" },
+  { href: "/guides", label: "Guides" },
+  { href: "/before-and-after", label: "Before and after" },
+  { href: "/shop", label: "Kits" },
+];
+
 /**
  * The 404 message: Next's default words under an oversized 404, then the
  * way home and the way to the prices, beside one real print (the Garchomp
- * corner). Stacked on phones, the print first. `sprite` is accepted for older
+ * corner), and under them a compact list of popular pages. Stacked on
+ * phones, the print first. `sprite` is accepted for older
  * callers and no longer drawn.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -37,6 +50,23 @@ export function NotFoundPanel(_props: { sprite?: React.ReactNode } = {}) {
           Restoration Pricing
         </Link>
       </div>
+      <nav aria-labelledby="not-found-popular" className="mt-12 border-t border-ink/15 pt-5">
+        <p id="not-found-popular" className="label-caps text-[15px] text-ink-soft">
+          Popular pages
+        </p>
+        <ul className="mt-1 grid grid-cols-2 gap-x-6 sm:grid-cols-3 lg:grid-cols-4">
+          {POPULAR_LINKS.map((l) => (
+            <li key={l.href}>
+              <Link
+                href={l.href}
+                className="inline-flex min-h-11 items-center rounded-md py-1.5 text-[16px] leading-snug font-semibold text-ink underline decoration-cobalt/30 underline-offset-4 transition-colors duration-150 hover:text-cobalt hover:decoration-cobalt"
+              >
+                {l.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
       </div>
     </div>
   );
