@@ -62,4 +62,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "Does PSA Detect Restoration? What Graders Call Altered",
     blurb: "What PSA, CGC and Beckett publish about altered cards, pressing and cleaning.",
   },
+  {
+    href: "/guides/how-to-choose-a-card-restoration-service",
+    title: "How to Choose a Card Restoration Service",
+    blurb: "Questions to ask any restorer, red flags to watch for, and how The Card Doc answers them.",
+  },
 ];

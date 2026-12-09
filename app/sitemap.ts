@@ -87,6 +87,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/guides/prep-vs-restoration`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/guides/is-it-ok-to-clean-cards-before-grading`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/guides/psa-altered-cards`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/how-to-choose-a-card-restoration-service`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({
