@@ -48,7 +48,7 @@ export const REELS: Reel[] = [
     cover: charizard,
     coverPath: "/reels/charizard.jpg",
     alt: "A Charizard Gold Star Pokémon card after restoration, in a PSA slab, held in a blue glove",
-    description: "A PSA 4 Charizard Gold Star restored by The Card Doc and sent back to PSA for a new grade.",
+    description: "A Charizard Gold Star card restored by The Card Doc.",
     service: "restoration",
     // YouTube's video details (publish date; length_seconds 49), checked Dec 8, 2026
     uploadDate: "2026-11-09T15:02:58-08:00",
@@ -64,7 +64,7 @@ export const REELS: Reel[] = [
     cover: messi,
     coverPath: "/reels/messi.jpg",
     alt: "A Lionel Messi card after restoration, in a Beckett slab, held over a steel bench",
-    description: "A BGS 8 Lionel Messi rookie card restored by The Card Doc.",
+    description: "A Lionel Messi card restored by The Card Doc.",
     service: "restoration",
     // Instagram's post data (taken_at 1791733786; video duration_s 41), checked Dec 8, 2026
     uploadDate: "2026-10-11T11:49:46-04:00",
@@ -80,7 +80,7 @@ export const REELS: Reel[] = [
     cover: brady,
     coverPath: "/reels/brady.jpg",
     alt: "A 2000 Bowman Tom Brady rookie card after restoration, in a PSA slab, held in black gloves",
-    description: "A 2000 Bowman Tom Brady rookie card restored by The Card Doc, back from PSA with its grade.",
+    description: "A 2000 Bowman Tom Brady rookie card restored by The Card Doc.",
     service: "restoration",
     // Instagram's post data (taken_at 1791317026; video duration_s 32), checked Dec 8, 2026
     uploadDate: "2026-10-06T16:03:46-04:00",

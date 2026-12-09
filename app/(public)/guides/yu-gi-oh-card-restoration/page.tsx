@@ -105,7 +105,7 @@ export default function YuGiOhCardRestorationGuide() {
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes. If it only needs a clean before grading, <Link href="/prep">PSA prep</Link> is the service for it.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes. If it only needs a clean before grading, <Link href="/prep">PSA prep</Link> is the service for it.</p>
 
       <h2>How to send your Yu-Gi-Oh! cards</h2>
       <ol>

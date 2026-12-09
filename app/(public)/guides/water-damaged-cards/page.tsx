@@ -7,7 +7,7 @@ import mantlePair from "@/public/home/mantle-pair.jpg";
 
 const PATH = "/guides/water-damaged-cards";
 const DESCRIPTION =
-  "Can water-damaged or warped cards be fixed? Water damage and warping are on The Card Doc's can list. Delamination, fading and tears are not.";
+  "Can water-damaged or warped cards be fixed? Water damage and warping are on The Card Doc's can list. On TCG cards, delamination, fading and tears are not.";
 
 export const metadata: Metadata = withOg(PATH, {
   title: "Can Water-Damaged or Warped Cards Be Fixed? | The Card Doc",

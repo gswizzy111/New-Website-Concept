@@ -8,7 +8,7 @@ import prepMicroscope from "@/public/home/prep-microscope.jpg";
 
 const PATH = "/guides/card-scratches";
 const DESCRIPTION =
-  "Can scratches be removed from a card? Deep scratches can't be fixed. Restoration can reduce scuffs and scratches, and holo polishing is on the TCG list.";
+  "Can scratches be removed from a card? Deep scratches can't be fixed. On TCG cards, holo polishing is on the can list.";
 
 export const metadata: Metadata = withOg(PATH, {
   title: "Can Scratches Be Removed from a Card? Holo & Surface | The Card Doc",
@@ -43,7 +43,7 @@ export default function CardScratchesGuide() {
       title="Can Scratches Be Removed from a Card?"
       headline="Can Scratches Be Removed from a Card? Surface and Holo Scratches"
       description={DESCRIPTION}
-      lead="It depends on how deep they are. Deep scratches are on The Card Doc's can't-fix list for sports cards and TCG cards. Restoration can reduce scuffs and scratches that aren't deep, and on TCG cards holo polishing is on the list of things we can work on. Reduce is the honest word: results vary card by card."
+      lead="It depends on how deep they are. Deep scratches are on The Card Doc's can't-fix list for sports cards and TCG cards. On TCG cards, holo polishing is on the list of things we can work on. Results vary card by card."
       photos={[
         {
           src: gyaradosProcessBefore,

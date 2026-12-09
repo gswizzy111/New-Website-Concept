@@ -39,7 +39,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader accept a card that was restored after cracking?",
-    a: "Each grader decides under its own rules. There is always a risk, low but not zero, that the work is detected or the card comes back altered.",
+    a: "Each grader decides under its own rules. There is always a risk that the work is detected or the card comes back altered.",
   },
 ];
 
@@ -79,7 +79,7 @@ export default function CrackingASlabGuide() {
       <p>The card can be partly or completely destroyed and lose much of its value. A $7 fee is not insurance.</p>
 
       <h2>Restoring a card that came out of a slab</h2>
-      <p>If the card is being restored, the grading question doesn&apos;t end when the slab opens. Graders decide for themselves what counts as altered, restored or acceptable, under their own rules, for any work done after the card leaves the holder. There is always a risk, low but not zero, that the work is detected or the card comes back altered. Nobody can honestly give you odds or promise a grade.</p>
+      <p>If the card is being restored, the grading question doesn&apos;t end when the slab opens. Graders decide for themselves what counts as altered, restored or acceptable, under their own rules, for any work done after the card leaves the holder. There is always a risk that the work is detected or the card comes back altered. Nobody can honestly give you odds or promise a grade.</p>
       <p>If a card&apos;s graded status matters more to you than how it looks, leave it in the slab. If a restored card does come back altered, the fallback is to crack it out and sell it raw. See the <Link href="/guides/card-restoration">card restoration guide</Link> for what restoration can and can&apos;t fix.</p>
 
       <h2>How slab cracking works at The Card Doc</h2>

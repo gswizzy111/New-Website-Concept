@@ -88,7 +88,7 @@ export default function ChooseRestorationServiceGuide() {
         <li><strong>Written terms:</strong> our <Link href="/terms">Terms of Service</Link> are public, and you sign them at checkout.</li>
         <li><strong>Photos:</strong> when we open your package, we log every card and take &ldquo;before&rdquo; photos. Our Terms don&apos;t promise before-and-after photos of every card, so keep your own too.</li>
         <li><strong>Turnaround:</strong> estimates start when your order reaches Cards Received (or on arrival for Fast Pass) and don&apos;t include shipping time. They are estimates, not deadlines.</li>
-        <li><strong>Grading:</strong> there is always a risk, low but not zero, that a grader detects restoration or returns a card as altered. We never guarantee a grade. We don&apos;t submit cards to graders for you; they come back in a fresh penny sleeve and Card Saver for you to submit yourself.</li>
+        <li><strong>Grading:</strong> there is always a risk that a grader detects restoration or returns a card as altered. We never guarantee a grade. We don&apos;t submit cards to graders for you; they come back in a fresh penny sleeve and Card Saver for you to submit yourself.</li>
         <li><strong>Asking first:</strong> DM photos of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for a free, honest read before you spend anything.</li>
       </ul>
       <p>For what restoration can and can&apos;t fix, read the <Link href="/guides/card-restoration">card restoration guide</Link>. When you&apos;re ready, see current tiers and availability on the <Link href="/tier-selection">card restoration page</Link>.</p>

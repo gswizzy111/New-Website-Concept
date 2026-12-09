@@ -189,7 +189,7 @@ export default async function PsaCardPrepPage() {
               <li className="rounded-2xl bg-sun-tint p-5">
                 <p className="font-display text-[26px] font-extrabold leading-none text-ink">A slab is permanent</p>
                 <p className="mt-2 text-[15px] leading-relaxed text-ink">
-                  Once a card is graded, that grade is on the label. Fixing it before you submit is the cheap, easy moment.
+                  Once a card is graded, that grade is on the label. Cleaning it before you submit is the cheap, easy moment.
                 </p>
               </li>
             </ul>

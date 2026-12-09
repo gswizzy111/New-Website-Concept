@@ -96,7 +96,7 @@ export default function PsaGradeLowerGuide() {
       <h2>Option 4: Restoration</h2>
       <p>If the grade came down because of a crease, a dent or dirt, restoration can improve how the card looks. Go in with clear eyes:</p>
       <ul>
-        <li><strong>Graders decide what counts as altered.</strong> <Ext href={PSA_FAQ}>PSA&apos;s FAQ</Ext> lists trimming, restoration, recoloration, altered stock and cleaning among the reasons it returns a card without a grade, and the full grading price is still charged. There is always a risk, low but not zero, that a grader detects restoration or returns a card as altered.</li>
+        <li><strong>Graders decide what counts as altered.</strong> <Ext href={PSA_FAQ}>PSA&apos;s FAQ</Ext> lists trimming, restoration, recoloration, altered stock and cleaning among the reasons it returns a card without a grade, and the full grading price is still charged. There is always a risk that a grader detects restoration or returns a card as altered.</li>
         <li><strong>Disclose it when you sell.</strong> If a card has been restored, tell the buyer.</li>
       </ul>
       <p>Read more in our guide to <Link href="/guides/psa-altered-cards">altered cards at PSA</Link>, and see what restoration involves in the <Link href="/guides/card-restoration">card restoration guide</Link>.</p>

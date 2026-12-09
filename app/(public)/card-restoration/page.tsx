@@ -158,7 +158,7 @@ const STEPS: { title: string; note: string; body: string }[] = [
   },
   {
     title: "Arrival, Check-In, and Evaluation",
-    note: "(Allow 1–3 business days after carrier delivery for check-in)",
+    note: "(Allow 1 to 3 business days after carrier delivery for check-in)",
     body: "If we can't improve a restoration card, we refund the service cost and ship it back untouched (you only cover round-trip shipping).",
   },
   {
@@ -737,7 +737,7 @@ export default async function CardRestorationPage() {
                 ))}
               </ul>
               <div className="mt-8 max-w-[68ch] space-y-2 text-[15px] leading-relaxed text-ink-soft md:text-base">
-                {PRICE_BASIS && <p>{PRICE_BASIS.a}</p>}
+                {PRICE_BASIS && <p>{PRICE_BASIS.a.replace(/^No\. /, "")}</p>}
                 {bulk10 && bulk20 && (
                   <p>
                     <span className="font-bold text-ink">Bulk pricing:</span> {bulk10.percent}% off orders of {bulk10.minCards} or more cards,{" "}

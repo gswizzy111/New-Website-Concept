@@ -98,11 +98,11 @@ export default async function IsCardRestorationWorthItGuide() {
       <h2>The grading reality</h2>
       <p>The Card Doc adds no material and only works with what&apos;s already on the card. That doesn&apos;t decide how a grader sees it. Each grader makes its own call under its own rules:</p>
       <ul>
-        <li>There is always a risk, low but not zero, that a grader detects the work or returns the card as altered.</li>
+        <li>There is always a risk that a grader detects the work or returns the card as altered.</li>
         <li>A restored card can also come back downgraded or not graded at all.</li>
         <li>No grade is guaranteed, and nobody can honestly tell you the odds for your card.</li>
       </ul>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. Our <Link href="/terms">Terms of Service</Link> also spell out that restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. Our <Link href="/terms">Terms of Service</Link> also spell out that restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</p>
 
       <h2>When it does work out</h2>
       <p>
@@ -120,7 +120,7 @@ export default async function IsCardRestorationWorthItGuide() {
       <ul>
         {tiers.map((t) => (
           <li key={t.id}>
-            <strong>{t.name}:</strong> {tierPrice(t)}. Card value: {tierValueRange(t)}. Turnaround: {tierTurnaround(t)} (est.).
+            <strong>{t.name}:</strong> {tierPrice(t)}. Card value: {tierValueRange(t)}. Turnaround: {tierTurnaround(t).replace(/\u2013/g, " to ")} (est.).
           </li>
         ))}
       </ul>

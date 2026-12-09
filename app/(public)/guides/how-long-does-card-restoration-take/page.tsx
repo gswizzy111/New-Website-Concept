@@ -78,7 +78,7 @@ export default async function HowLongRestorationGuide() {
       <ul>
         {tiers.map((t) => (
           <li key={t.id}>
-            <strong>{t.name}:</strong> {tierTurnaround(t)} (est.)
+            <strong>{t.name}:</strong> {tierTurnaround(t).replace(/\u2013/g, " to ")} (est.)
           </li>
         ))}
       </ul>
@@ -88,7 +88,7 @@ export default async function HowLongRestorationGuide() {
 
       <h2>When the clock starts</h2>
       <p>Turnaround estimates start when your order status changes to Cards Received (for Fast Pass, on arrival). They don&apos;t include shipping time in either direction.</p>
-      <p>We collect from our PO Box once a day. When carrier tracking says Delivered, your package has reached the PO Box. Allow 1–3 business days after delivery for check-in: we open your box, log every card and take before photos, and then your status switches to Cards Received.</p>
+      <p>We collect from our PO Box once a day. When carrier tracking says Delivered, your package has reached the PO Box. Allow 1 to 3 business days after delivery for check-in: we open your box, log every card and take before photos, and then your status switches to Cards Received.</p>
 
       <h2>Shipping both ways</h2>
       <p>Shipping sits on top of the tier estimate, once on the way in and once on the way back. Checkout quotes live rates from your ZIP code and shows an estimated number of business days for each option. With our prepaid label, the price covers the trip to us and the trip back. If you ship the cards yourself, you pay only for the return.</p>
@@ -98,7 +98,7 @@ export default async function HowLongRestorationGuide() {
       <h2>What happens while your cards are here</h2>
       <p>Every card is inspected on arrival. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched. If a card only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</p>
       <p>The work itself is gentle rounds of humidity, tool work, pressing and resting in clamps. Multiple rounds are normal and already built into your turnaround estimate. Every restoration finishes with full prep.</p>
-      <p>Your order page follows each step: Awaiting Cards, Cards Received, In Progress, Completed, Shipped Back and Delivered. Return tracking shows on your order once it ships. Want a check-in? Hit Request an Update on your order page, and the technician working on your card replies within 1–2 business days.</p>
+      <p>Your order page follows each step: Awaiting Cards, Cards Received, In Progress, Completed, Shipped Back and Delivered. Return tracking shows on your order once it ships. Want a check-in? Hit Request an Update on your order page, and the technician working on your card replies within 1 to 2 business days.</p>
 
       <h2>Slots, sold-out tiers and the waitlist</h2>
       <p>Each tier takes a limited number of orders at a time. One slot is one order, however many cards are in it. The restoration page shows how many slots each tier has left, and a tier that runs out shows Sold Out.</p>
@@ -106,7 +106,7 @@ export default async function HowLongRestorationGuide() {
       <p>When restorations are closed, the restoration page still shows every tier and lets you join the waitlist. We&apos;ll notify you the moment we start accepting new restoration orders.</p>
 
       <h2>Putting it together</h2>
-      <p>To estimate the whole trip, add four pieces: shipping to us, 1–3 business days for check-in, your tier&apos;s estimate, and shipping back. The tier is the part you control, so pick the one whose turnaround fits your timeline and your card&apos;s value.</p>
+      <p>To estimate the whole trip, add four pieces: shipping to us, 1 to 3 business days for check-in, your tier&apos;s estimate, and shipping back. The tier is the part you control, so pick the one whose turnaround fits your timeline and your card&apos;s value.</p>
       <p>
         Not sure a card is worth restoring? DM photos to{" "}
         <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for a free, honest read first. Read the <Link href="/guides/card-restoration">card restoration guide</Link> and <Link href="/how-it-works">how it works</Link>. Just need a clean before grading? See <Link href="/prep">PSA prep</Link>. When you&apos;re ready, current turnaround and open slots are on the <Link href="/tier-selection">restoration page</Link>.
