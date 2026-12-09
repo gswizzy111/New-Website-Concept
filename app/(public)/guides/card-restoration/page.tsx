@@ -23,8 +23,8 @@ const FAQ: GuideFaq[] = [
     a: "No. On TCG cards, light to moderate creases can be reduced or eliminated, and deep creases can only be reduced. Creases that run fully through the card can't be fixed.",
   },
   {
-    q: "Will PSA know my card was restored?",
-    a: "There is always a risk, low but not zero, that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides under its own rules.",
+    q: "Will PSA grade a restored card?",
+    a: "Graders decide for themselves what counts as an alteration. PSA, CGC and BGS each have their own rules, and a restored card can be returned as altered or not graded. The Card Doc adds no material and only works with what's already on the card.",
   },
   {
     q: "Can you guarantee a grade or a PSA 10?",
@@ -95,7 +95,7 @@ export default function CardRestorationGuide() {
       <p>Restoration is not one technique. Methods are chosen card by card, and not every card needs every one:</p>
       <ul>
         <li><strong>Surface cleaning:</strong> lifting dirt, grime and residue from the surface.</li>
-        <li><strong>Crease reduction:</strong> reducing the look of creases and dents.</li>
+        <li><strong>Crease reduction:</strong> reducing the look of <Link href="/what-we-can-fix">creases and dents</Link>.</li>
         <li><strong>Controlled humidity treatment:</strong> measured moisture that helps the card&apos;s fibers settle back into place.</li>
         <li><strong>Precision heat pressing:</strong> heat and pressure, applied with care, to flatten and settle the card.</li>
         <li><strong>Precision tool work:</strong> fine hand tools for dents, and for edge and corner lifts.</li>
@@ -109,7 +109,7 @@ export default function CardRestorationGuide() {
       <h2>Restoration and grading: the honest part</h2>
       <p>If you plan to grade the card, know this going in:</p>
       <ul>
-        <li><strong>Graders can detect restoration.</strong> There is always a risk, low but not zero, that a grader such as PSA detects the work or returns the card as altered. Graders make their own call under their own rules.</li>
+        <li><strong>Graders set the rules.</strong> Each grader decides for itself what counts as an alteration. PSA, CGC and BGS each have their own policies, and a restored card can be returned as altered or not graded.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
@@ -125,7 +125,7 @@ export default function CardRestorationGuide() {
         <li><strong>Evaluation.</strong> Every card is inspected on arrival. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways). If a card only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</li>
         <li><strong>Return.</strong> Cards come back in fresh penny sleeves and Card Savers, ready for you to submit to the grader of your choice.</li>
       </ol>
-      <p>Not sure your card qualifies? Check the full breakdown on <Link href="/what-we-can-fix">What We Can Fix</Link>, then see current tiers and availability on the <Link href="/tier-selection">card restoration page</Link>. Just need a clean before grading? See <Link href="/prep">PSA prep</Link>.</p>
+      <p>Not sure your card qualifies? Check the full breakdown on <Link href="/what-we-can-fix">What We Can Fix</Link>, then see current tiers and availability on the <Link href="/tier-selection">card restoration page</Link>. Just need a clean before grading? See <Link href="/prep">PSA prep</Link> and <Link href="/guides/why-prep-cards-before-psa-grading">why prep matters before grading</Link>.</p>
     </GuidePage>
   );
 }
