@@ -231,6 +231,19 @@ export default async function PrepPage() {
                     See our Restoration tiers
                   </Link>
                 </p>
+                <p className="mt-3 text-sm text-ink-soft">
+                  <Link href="/guides/why-prep-cards-before-psa-grading" className="tlink font-semibold text-ink-soft hover:text-cobalt">
+                    Why prep before PSA grading
+                  </Link>
+                </p>
+              </div>
+
+              {/* From the FAQ (faq-data.ts), the owner's words: who submits to the grader */}
+              <div className="rounded-2xl bg-white p-6 shadow-[0_0_0_1px_var(--line)] md:p-8">
+                <h2 className="font-display text-[24px] font-extrabold leading-tight text-ink">Do you submit my card to PSA for me?</h2>
+                <p className="mt-2 text-[15px] leading-relaxed text-ink-soft">
+                  No. We ship your card back to you in a fresh penny sleeve and Card Saver, and you submit to PSA, BGS, CGC, or any grader yourself.
+                </p>
               </div>
 
               {/* Add-ons */}

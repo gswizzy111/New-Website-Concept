@@ -444,6 +444,11 @@ export default async function TierSelectionPage() {
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
           </div>
+          <p className="mt-6 text-[15px] text-on-dark-muted">
+            <Link href="/guides/card-restoration" className="tlink font-semibold text-on-dark-muted hover:text-sun">
+              Card restoration guide
+            </Link>
+          </p>
         </div>
       </section>
 
