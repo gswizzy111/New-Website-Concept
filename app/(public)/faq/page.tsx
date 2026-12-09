@@ -8,6 +8,7 @@ import { Print, cta } from "@/components/brand";
 import charmanderAfter from "@/public/home/charmander-after.jpg";
 import mantleBeforeHeld from "@/public/home/mantle-before-held.jpg";
 import charmanderPair from "@/public/home/charmander-pair.jpg";
+import { GUIDES } from "@/lib/guides";
 import { FAQ_SECTIONS } from "./faq-data";
 import { FaqSearch } from "./faq-search";
 
@@ -115,6 +116,21 @@ export default function FAQPage() {
       <section className="surface-chalk pb-20 md:pb-28">
         <div className="wrap">
           <FaqSearch sections={FAQ_SECTIONS} aside={<FreePhotoReview id="photo-review-heading" />} asideWide={<FreePhotoReview id="photo-review-heading-wide" />} />
+          {/* Related guides: each guide's own title (lib/guides.ts) */}
+          <nav aria-labelledby="faq-guides-heading" className="mt-14 border-t border-line pt-8 md:mt-16">
+            <h2 id="faq-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {["/guides/how-to-choose-a-card-restoration-service", "/guides/psa-altered-cards"]
+                .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                .map((g) => (
+                  <li key={g.href}>
+                    <Link href={g.href} className="tlink min-h-11 text-[15px] font-semibold text-ink-soft hover:text-cobalt">
+                      {g.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          </nav>
         </div>
       </section>
 

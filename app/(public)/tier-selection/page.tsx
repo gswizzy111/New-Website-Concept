@@ -21,6 +21,7 @@ import { PixelViewContent } from "@/components/pixel-view-content";
 import { PageHero } from "@/components/marketing/page-hero";
 import { SectionHead, cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
+import { GUIDES } from "@/lib/guides";
 import { InAppBrowserNotice } from "@/components/checkout/in-app-browser-notice";
 import charmanderPair from "@/public/home/charmander-pair.jpg";
 import { FAQ_SECTIONS, type FaqItem } from "../faq/faq-data";
@@ -500,11 +501,27 @@ export default async function TierSelectionPage() {
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
           </div>
-          <p className="mt-6 text-[15px] text-on-dark-muted">
-            <Link href="/guides/card-restoration" className="tlink font-semibold text-on-dark-muted hover:text-sun">
-              Card restoration guide
-            </Link>
-          </p>
+          {/* Related guides: each guide's own title (lib/guides.ts) */}
+          <nav aria-labelledby="tier-guides-heading" className="mt-8">
+            <h2 id="tier-guides-heading" className="label-caps text-[13px] text-on-dark-muted">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {[
+                "/guides/card-restoration",
+                "/guides/card-restoration-cost",
+                "/guides/how-long-does-card-restoration-take",
+                "/guides/psa-altered-cards",
+                "/guides/is-card-restoration-worth-it",
+              ]
+                .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                .map((g) => (
+                  <li key={g.href}>
+                    <Link href={g.href} className="tlink min-h-11 text-[15px] font-semibold text-on-dark-muted hover:text-sun">
+                      {g.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          </nav>
         </div>
       </section>
 

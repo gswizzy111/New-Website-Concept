@@ -7,6 +7,7 @@ import { INSTAGRAM_URL, breadcrumbs, canonical, withOg } from "@/lib/seo";
 import { SERVICE_CARDS } from "@/lib/service-cards";
 import { Print, cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
+import { GUIDES } from "@/lib/guides";
 import mantleInHand from "@/public/about/mantle-in-hand.jpg";
 import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
 import garchomp from "@/public/home/garchomp.jpg";
@@ -178,6 +179,21 @@ export default function StartPage() {
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
           </div>
+          {/* Related guides: the guide's own title (lib/guides.ts) */}
+          <nav aria-labelledby="start-guides-heading" className="mt-8">
+            <h2 id="start-guides-heading" className="label-caps text-[13px] text-on-dark-muted">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {["/guides/prep-vs-restoration"]
+                .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                .map((g) => (
+                  <li key={g.href}>
+                    <Link href={g.href} className="tlink min-h-11 text-[15px] font-semibold text-on-dark-muted hover:text-sun">
+                      {g.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          </nav>
         </div>
       </section>
     </div>
