@@ -99,6 +99,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/guides/card-scratches`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/water-damaged-cards`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/card-surface-dirt-and-stains`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${BASE}/guides/psa-vs-bgs-vs-cgc-vs-tag`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({

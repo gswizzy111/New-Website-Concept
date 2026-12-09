@@ -102,4 +102,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "Can Dirt and Stains Be Cleaned Off a Card?",
     blurb: "Surface dirt, wax residue and stains: what cleaning can remove and when prep is enough.",
   },
+  {
+    href: "/guides/psa-vs-bgs-vs-cgc-vs-tag",
+    title: "PSA vs BGS vs CGC vs TAG: Grading Companies Compared",
+    blurb: "Grading scales, top labels, altered-card policies and where each grader is popular.",
+  },
 ];
