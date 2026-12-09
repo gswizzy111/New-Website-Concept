@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { ArrowRight, ChevronDown, CircleUserRound, Menu, ShoppingCart, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import { AnimatePresence, LazyMotion, domMax, m } from "motion/react";
+import { AnimatePresence, LazyMotion, m } from "motion/react";
 import { usePrefersReducedMotion } from "@/components/motion/use-reduced-motion";
 import { useCart } from "@/lib/cart-context";
 import { BrandLogo } from "@/components/brand/brand-logo";
@@ -62,6 +62,9 @@ const TAB_HINTS: Record<string, string> = {
 };
 
 const EASE = [0.16, 1, 0.3, 1] as const;
+
+// Motion's domMax, split into its own chunk (module scope: one stable loader).
+const loadMotionFeatures = () => import("@/components/motion/features").then((r) => r.default);
 
 /**
  * The site header: the framed logo and wordmark, three service tabs and
@@ -137,8 +140,10 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
 
   // m.* in LazyMotion. domMax, not domAnimation: the hover pill slides with
   // layoutId, a layout animation. The portaled sheet keeps this context.
+  // Features load after mount from their own chunk (the nav is on every
+  // page); until then the pill and sheet show and hide without animating.
   return (
-    <LazyMotion features={domMax} strict>
+    <LazyMotion features={loadMotionFeatures} strict>
     <header className="relative border-b border-line bg-white/[0.94] backdrop-blur-md backdrop-saturate-150">
       <nav aria-label="Main" className="wrap flex h-16 items-center gap-2 md:h-[74px] lg:grid lg:grid-cols-[1fr_auto_1fr] lg:gap-6">
         <Link href="/" aria-label="The Card Doc, home" className="mr-auto flex min-h-11 shrink-0 items-center rounded-xl justify-self-start lg:mr-0">
