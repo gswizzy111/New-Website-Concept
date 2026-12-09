@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
-import { OG_IMAGE as SHARE_IMAGE, canonical } from "@/lib/seo";
+import { OG_IMAGE as SHARE_IMAGE, ORG_ID, SITE as CANONICAL_SITE, breadcrumbs, canonical } from "@/lib/seo";
+import { JsonLd } from "@/components/seo/json-ld";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -30,8 +31,8 @@ import { BeforeAfter } from "@/components/motion/before-after";
 // The finished-cards figure is read from the database; refresh it hourly.
 export const revalidate = 3600;
 
-// The site's own address (set in Netlify), so the share image and structured
-// data point at the domain the page is served from.
+// The site's own address (set in Netlify), so the share tags point at the
+// domain the page is served from.
 const SITE = siteUrl();
 // The root layout has no metadataBase, so the share image needs a full URL.
 const OG_IMAGE = { ...SHARE_IMAGE, url: `${SITE}${SHARE_IMAGE.url}` };
@@ -57,26 +58,32 @@ export const metadata: Metadata = {
   },
 };
 
-// Only what's true: the two founders by first name, the shop's town (as on
-// How It Works), the US service area and the Instagram the site points to.
+// The page itself. The business is defined once, as ORGANIZATION in
+// lib/seo.ts (emitted by the root layout); this only points at it by @id.
+// The one addition is what's true here: the two founders by first name.
+// URLs use the canonical origin, as ORG_ID and the canonical link do.
+const PAGE_URL = `${CANONICAL_SITE}/about`;
 const JSON_LD = {
   "@context": "https://schema.org",
-  "@type": "AboutPage",
-  name: "About The Card Doc",
-  url: `${SITE}/about`,
-  description: DESCRIPTION,
-  mainEntity: {
-    "@type": "Organization",
-    "@id": `${SITE}/#organization`,
-    name: "The Card Doc",
-    url: SITE,
-    description: "Trading card restoration and grading prep, done by hand.",
-    founder: FOUNDERS.map((f) => ({ "@type": "Person", name: f.name })),
-    address: { "@type": "PostalAddress", addressLocality: "Ridgewood", addressRegion: "NJ", addressCountry: "US" },
-    areaServed: { "@type": "Country", name: "United States" },
-    sameAs: [INSTAGRAM],
-  },
+  "@graph": [
+    {
+      "@type": "AboutPage",
+      "@id": `${PAGE_URL}#webpage`,
+      url: PAGE_URL,
+      name: "About The Card Doc",
+      description: DESCRIPTION,
+      isPartOf: { "@id": `${CANONICAL_SITE}/#website` },
+      about: { "@id": ORG_ID },
+      mainEntity: { "@id": ORG_ID },
+    },
+    ...FOUNDERS.map((f) => ({
+      "@type": "Person",
+      name: f.name,
+      worksFor: { "@id": ORG_ID },
+    })),
+  ],
 };
+const BREADCRUMBS = breadcrumbs([{ name: "About", path: "/about" }]);
 
 const REASON_ICONS: LucideIcon[] = [UserRound, Star, ScanSearch, BadgeCheck];
 const METHOD_ICONS: LucideIcon[] = [Sparkles, Waves, Droplets, Flame, Wrench];
@@ -379,7 +386,8 @@ export default function AboutPage() {
         </div>
       </section>
 
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD).replace(/</g, "\\u003c") }} />
+      <JsonLd data={JSON_LD} />
+      <JsonLd data={BREADCRUMBS} />
     </div>
   );
 }
