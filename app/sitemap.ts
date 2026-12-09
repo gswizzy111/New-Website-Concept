@@ -2,6 +2,7 @@ import type { MetadataRoute } from "next";
 import type { StaticImageData } from "next/image";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { REELS } from "@/lib/reels";
+import { CASE_STUDIES } from "@/lib/case-studies";
 
 // Pages import their photos statically, so Next serves them at
 // /_next/static/media/<name>.<hash>.<ext>; importing the same files here gives
@@ -109,6 +110,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/guides/how-to-store-trading-cards`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/psa-grade-lower-than-expected`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/cracking-a-graded-card-slab`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${BASE}/case-studies`, changeFrequency: "monthly", priority: 0.7 },
+    ...CASE_STUDIES.map((c) => ({ url: `${BASE}/case-studies/${c.slug}`, changeFrequency: "monthly" as const, priority: 0.6 })),
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({
