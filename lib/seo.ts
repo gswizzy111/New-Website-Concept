@@ -4,6 +4,10 @@ import { SITE_URL_FALLBACK } from "@/lib/site-url";
 export const SITE = SITE_URL_FALLBACK;
 export const ORG_ID = `${SITE}/#organization`;
 export const INSTAGRAM_URL = "https://www.instagram.com/the_card_doc";
+export const YOUTUBE_URL = "https://www.youtube.com/@Thecarddoc";
+export const TIKTOK_URL = "https://www.tiktok.com/@thecarddoc";
+/** Every profile that is ours, so search engines tie them to the site. */
+export const SOCIAL_PROFILES = [INSTAGRAM_URL, YOUTUBE_URL, TIKTOK_URL];
 
 export function canonical(path: string) {
   return { canonical: `${SITE}${path}` };
@@ -73,14 +77,29 @@ export const ORGANIZATION = {
   "@context": "https://schema.org",
   "@graph": [
     {
-      "@type": "Organization",
+      // A business with a shop: search shows it for "card restoration near me"
+      // and ties the Instagram, YouTube and TikTok profiles to this site
+      "@type": ["Organization", "ProfessionalService"],
       "@id": ORG_ID,
       name: "The Card Doc",
+      alternateName: ["The Card Doc LLC", "thecarddoc1"],
       url: `${SITE}/`,
       logo: `${SITE}/card-doctor.jpg`,
       image: `${SITE}/og-image.jpg`,
       description: "Expert card restoration & PSA prep — every card treated like it's worth a fortune.",
-      sameAs: [INSTAGRAM_URL],
+      address: { "@type": "PostalAddress", addressLocality: "Ridgewood", addressRegion: "NJ", addressCountry: "US" },
+      areaServed: [{ "@type": "Country", name: "United States" }, { "@type": "Place", name: "Puerto Rico" }],
+      knowsAbout: [
+        "Trading card restoration",
+        "Pokémon card restoration",
+        "Sports card restoration",
+        "Card crease repair",
+        "Card dent repair",
+        "Card cleaning",
+        "PSA grading prep",
+        "Card grading submission prep",
+      ],
+      sameAs: SOCIAL_PROFILES,
     },
     {
       "@type": "WebSite",

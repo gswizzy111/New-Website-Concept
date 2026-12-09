@@ -11,7 +11,7 @@ export function EmptyCart() {
         <div className="mx-auto flex max-w-xl flex-col items-center text-center">
           <Print
             src={charmanderAfter}
-            alt="A restored Base Set Charmander card"
+            alt="A Base Set Charmander Pokémon card after restoration"
             aspect="364/503"
             tilt={-5}
             border="sm"
