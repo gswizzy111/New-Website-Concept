@@ -8,6 +8,7 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { CtaPanel, Print, Seamless, cta } from "@/components/brand";
 import { RESULTS } from "@/lib/about";
 import { cn } from "@/lib/utils";
+import { GUIDES } from "@/lib/guides";
 import mantlePair from "@/public/home/mantle-pair.jpg";
 import mantleDetail from "@/public/about/mantle-detail-before.jpg";
 import garchomp from "@/public/home/garchomp.jpg";
@@ -25,7 +26,11 @@ export const metadata: Metadata = withOg("/what-we-can-fix", {
 
 const INSTAGRAM = "https://www.instagram.com/the_card_doc";
 
-type Item = { text: string; strong?: boolean };
+// link: the item's opening word(s), linked to a guide; the wording is unchanged.
+type Item = { text: string; strong?: boolean; link?: { words: string; href: string } };
+
+const CREASE_GUIDE = { words: "Creases", href: "/guides/can-a-creased-card-be-fixed" };
+const DENT_GUIDE = { words: "Dents", href: "/guides/card-dents-and-corner-lifts" };
 
 // The owner's lists, word for word.
 const CATEGORIES: {
@@ -40,8 +45,8 @@ const CATEGORIES: {
     title: "Sports cards",
     can: [
       { text: "Edge lifts and corner lifts (not wear)" },
-      { text: "Dents/dimples" },
-      { text: "Creases" },
+      { text: "Dents/dimples", link: DENT_GUIDE },
+      { text: "Creases", link: CREASE_GUIDE },
       { text: "Surface dirt, fingerprints, film/residue — cleaned off/improved" },
       { text: "Minor stains — only if the stain is on the surface" },
       { text: "Minor bends — reduced with humidity work" },
@@ -63,9 +68,9 @@ const CATEGORIES: {
     subtitle: "(Pokémon, One Piece, Magic, Yu-Gi-Oh!, etc.)",
     can: [
       { text: "Edge lifts and corner lifts" },
-      { text: "Dents, dimples, dings" },
+      { text: "Dents, dimples, dings", link: DENT_GUIDE },
       { text: "Surface cleaning — dirt, dust, grime, fingerprints, residue" },
-      { text: "Creases — light/moderate reduced or eliminated; deep only reduced" },
+      { text: "Creases — light/moderate reduced or eliminated; deep only reduced", link: CREASE_GUIDE },
       { text: "Holo lifting/blistering" },
       { text: "Holo polishing" },
       { text: "Water damage/warping" },
@@ -85,9 +90,22 @@ const CATEGORIES: {
 // "Main point — detail": the detail after the dash reads one step quieter.
 function ItemText({ item, dark = false }: { item: Item; dark?: boolean }) {
   const [main, ...rest] = item.text.split(" — ");
+  const link = item.link && main.startsWith(item.link.words) ? item.link : null;
   return (
     <span className={item.strong ? "font-extrabold" : undefined}>
-      {main}
+      {link ? (
+        <>
+          <Link
+            href={link.href}
+            className="font-semibold underline decoration-cobalt/40 decoration-2 underline-offset-4 transition-colors hover:text-cobalt hover:decoration-cobalt motion-reduce:transition-none"
+          >
+            {link.words}
+          </Link>
+          {main.slice(link.words.length)}
+        </>
+      ) : (
+        main
+      )}
       {rest.length > 0 && <span className={dark ? "text-on-dark-muted" : "text-ink-soft"}> — {rest.join(" — ")}</span>}
     </span>
   );
@@ -393,11 +411,30 @@ export default function WhatWeCanFixPage() {
                   DM us on Instagram
                   <span className="sr-only">(opens in a new tab)</span>
                 </a>
-                <p className="basis-full text-[15px] text-on-dark-muted">
-                  <Link href="/guides/card-restoration" className="font-semibold underline decoration-sun decoration-2 underline-offset-4 hover:text-white">
-                    Card restoration guide
-                  </Link>
-                </p>
+                {/* Related guides: each guide's own title (lib/guides.ts) */}
+                <nav aria-labelledby="fix-guides-heading" className="basis-full pt-2">
+                  <h2 id="fix-guides-heading" className="label-caps text-[13px] text-on-dark-muted">Related guides</h2>
+                  <ul className="mt-1 flex flex-wrap gap-x-6">
+                    {[
+                      "/guides/card-restoration",
+                      "/guides/can-a-creased-card-be-fixed",
+                      "/guides/card-dents-and-corner-lifts",
+                      "/guides/pokemon-card-restoration",
+                      "/guides/sports-card-restoration",
+                    ]
+                      .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                      .map((g) => (
+                        <li key={g.href}>
+                          <Link
+                            href={g.href}
+                            className="inline-flex min-h-11 items-center text-[15px] font-semibold text-on-dark-muted underline decoration-sun decoration-2 underline-offset-4 hover:text-white"
+                          >
+                            {g.title}
+                          </Link>
+                        </li>
+                      ))}
+                  </ul>
+                </nav>
               </>
             }
           />

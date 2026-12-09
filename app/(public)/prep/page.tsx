@@ -11,6 +11,7 @@ import { ORG_ID, SITE, breadcrumbs, canonical, withOg } from "@/lib/seo";
 import { BulkSwitch } from "@/app/(public)/tier-selection/bulk-switch";
 import { BULK_PLANS, bulkPriceCents } from "@/lib/bulk-pricing";
 import { Print, cta } from "@/components/brand";
+import { GUIDES } from "@/lib/guides";
 import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
 
 
@@ -291,6 +292,22 @@ export default async function PrepPage() {
               </div>
             </div>
           </div>
+          {/* Related guides: each guide's own title (lib/guides.ts); the prep
+              guide is already linked in the "Prep does not include" panel. */}
+          <nav aria-labelledby="prep-guides-heading" className="max-md:order-1 md:mt-12">
+            <h2 id="prep-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {["/guides/is-it-ok-to-clean-cards-before-grading", "/guides/prep-vs-restoration"]
+                .flatMap((href) => GUIDES.filter((g) => g.href === href))
+                .map((g) => (
+                  <li key={g.href}>
+                    <Link href={g.href} className="tlink min-h-11 text-[15px] font-semibold text-ink-soft hover:text-cobalt">
+                      {g.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
+          </nav>
           {/* Phones: the trust facts follow the prices, as on the Restorations page. */}
           <TrustPills align="start" className="max-md:order-1 md:hidden" />
         </div>
