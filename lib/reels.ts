@@ -26,7 +26,7 @@ export const REELS: Reel[] = [
     platform: "YouTube",
     views: "8M Views",
     cover: charizard,
-    alt: "A Charizard Gold Star Pokémon card after restoration, in a PSA slab, held in a blue glove",
+    alt: "A Charizard Gold Star card in a PSA slab, held in a blue glove",
   },
   {
     id: "messi",
@@ -35,7 +35,7 @@ export const REELS: Reel[] = [
     platform: "Instagram",
     views: "400K Views",
     cover: messi,
-    alt: "A Lionel Messi card after restoration, in a Beckett slab, held over a steel bench",
+    alt: "A Lionel Messi card in a Beckett slab, held in a hand over a steel bench",
   },
   {
     id: "brady",
@@ -44,7 +44,7 @@ export const REELS: Reel[] = [
     platform: "Instagram",
     views: "100K Views",
     cover: brady,
-    alt: "A 2000 Bowman Tom Brady rookie card after restoration, in a PSA slab, held in black gloves",
+    alt: "A 2000 Bowman Tom Brady rookie card in a PSA slab, held in black gloves",
   },
 ];
 

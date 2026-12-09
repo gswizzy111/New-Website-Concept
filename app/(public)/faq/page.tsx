@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
-import { breadcrumbs, canonical, withOg } from "@/lib/seo";
-import { JsonLd } from "@/components/seo/json-ld";
+import { canonical, withOg } from "@/lib/seo";
 import { PageHero } from "@/components/marketing/page-hero";
 import { Print, cta } from "@/components/brand";
 import charmanderAfter from "@/public/home/charmander-after.jpg";
@@ -13,7 +12,7 @@ import { FaqSearch } from "./faq-search";
 
 export const metadata: Metadata = withOg("/faq", {
   alternates: canonical("/faq"),
-  title: "Card Restoration & PSA Prep FAQ | The Card Doc",
+  title: "FAQ | The Card Doc",
   description: "Answers about restoration and prep: tiers, declared value, slabs, grading, shipping, drop-off and the cards we work on.",
 });
 
@@ -35,7 +34,7 @@ function FreePhotoReview({ id }: { id: string }) {
       <div className="flex items-start gap-4">
         <Print
           src={charmanderPair}
-          alt="A Base Set Charmander Pokémon card before and after restoration, side by side"
+          alt="A Charmander card before and after restoration, side by side"
           aspect="576/513"
           surface="dark"
           border="sm"
@@ -71,7 +70,6 @@ function FreePhotoReview({ id }: { id: string }) {
 export default function FAQPage() {
   return (
     <div className="overflow-x-clip">
-      <JsonLd data={breadcrumbs([{ name: "FAQ", path: "/faq" }])} />
       {/* Hero: the question, with two real cards at the edge on wide screens */}
       <section className="surface-chalk relative">
         <div className="wrap relative pt-14 pb-12 md:pt-24 md:pb-16">

@@ -258,7 +258,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
 
         <div className="flex shrink-0 items-center gap-1 justify-self-end">
           <Link
-            href="/tier-selection"
+            href="/restoration"
             aria-label="Book a Restoration"
             className={cta({ size: "sm", className: "order-first mr-1 min-h-11 px-4 text-[14px] max-[379px]:mr-0 max-[379px]:px-3 sm:hidden" })}
           >
@@ -273,7 +273,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
           >
             <CircleUserRound className="h-[22px] w-[22px]" strokeWidth={1.75} />
           </Link>
-          <Link href="/tier-selection" className={cta({ size: "sm", className: "ml-2 hidden sm:inline-flex" })}>
+          <Link href="/restoration" className={cta({ size: "sm", className: "ml-2 hidden sm:inline-flex" })}>
             Book a Restoration
           </Link>
           <button
@@ -395,7 +395,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                     )}
                   </Link>
                 ))}
-                <Link href="/tier-selection" onClick={() => setOpen(false)} className={cta({ size: "lg", className: "col-span-2 mt-2" })}>
+                <Link href="/restoration" onClick={() => setOpen(false)} className={cta({ size: "lg", className: "col-span-2 mt-2" })}>
                   Book a Restoration
                   <ArrowRight className="h-5 w-5" strokeWidth={2} aria-hidden />
                 </Link>

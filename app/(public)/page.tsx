@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { BeforeAfter } from "@/components/motion/before-after";
 import { TrustedBy } from "@/components/marketing/trusted-by";
-import { ORG_ID, SITE, INSTAGRAM_URL, canonical, withOg } from "@/lib/seo";
+import { ORG_ID, SITE, INSTAGRAM_URL, canonical } from "@/lib/seo";
 import { JsonLd } from "@/components/seo/json-ld";
 import { FeaturedReview, ReviewBubbles } from "@/components/marketing/comic-reviews";
 import { ProcessSteps } from "@/components/marketing/process-steps";
@@ -42,12 +42,9 @@ import gyaradosAfter from "@/public/specimen-gyarados-after.jpg";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = withOg("/", {
-  title: { absolute: "Card Restoration & PSA Prep Service | The Card Doc" },
-  description:
-    "Trading card restoration and PSA prep for Pokémon and sports cards: creases, dents, corners and surface cleaning, by hand. Mail in from anywhere in the US.",
+export const metadata: Metadata = {
   alternates: canonical("/"),
-});
+};
 
 const TAGLINE = "Expert card restoration & PSA prep — every card treated like it's worth a fortune.";
 const INSTAGRAM = INSTAGRAM_URL;
@@ -142,7 +139,6 @@ function structuredData() {
     "@graph": [
       {
         "@type": "Service",
-        "@id": `${SITE}/tier-selection#service`,
         name: "Card Restoration",
         serviceType: "Trading card restoration",
         description: SERVICES[0].line,
@@ -156,7 +152,6 @@ function structuredData() {
       },
       {
         "@type": "Service",
-        "@id": `${SITE}/prep#service`,
         name: "PSA Prep",
         serviceType: "Trading card grading submission prep",
         description: SERVICES[1].line,
@@ -167,6 +162,15 @@ function structuredData() {
           "@type": "Offer",
           priceSpecification: { "@type": "UnitPriceSpecification", minPrice: 25, priceCurrency: "USD", unitText: "card" },
         },
+      },
+      {
+        "@type": "FAQPage",
+        "@id": `${SITE}/#faq`,
+        mainEntity: FAQ.map(({ q, a }) => ({
+          "@type": "Question",
+          name: q,
+          acceptedAnswer: { "@type": "Answer", text: a },
+        })),
       },
     ],
   };
@@ -375,7 +379,7 @@ export default function HomePage() {
                 <span className="col-start-2 row-span-2 row-start-1 grid place-items-center">
                   <Print
                     src={prepMicroscope}
-                    alt="Cleaning the back of a Pokémon card under a digital microscope during PSA prep"
+                    alt="Cleaning the back of a Pokémon card under a digital microscope"
                     aspect="840/1512"
                     tilt={-3}
                     sizes="(min-width: 640px) 144px, 112px"
@@ -486,7 +490,7 @@ export default function HomePage() {
               photos={{
                 list: [
                   { src: gyaradosProcessBefore, alt: "A Gold Star Gyarados card before restoration, creased along the top and dull across the holo", aspect: "1200/796" },
-                  { src: gyaradosProcessAfter, alt: "The same Gold Star Gyarados Pokémon card after restoration, with the crease gone and the holo bright", aspect: "1200/796" },
+                  { src: gyaradosProcessAfter, alt: "The same Gold Star Gyarados card after restoration", aspect: "1200/796" },
                 ],
                 forStep: [0, 0, 0, 0, 1, 1],
               }}

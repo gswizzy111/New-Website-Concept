@@ -43,6 +43,7 @@ export function CardStack({ cards, className }: { cards: StackCard[]; className?
           <figure
             key={card.alt}
             tabIndex={0}
+            aria-label={card.alt}
             onPointerEnter={() => setActive(i)}
             onClick={() => setActive(i)}
             onFocus={() => setActive(i)}
@@ -67,7 +68,7 @@ export function CardStack({ cards, className }: { cards: StackCard[]; className?
           >
             <Image
               src={card.src}
-              alt={card.alt}
+              alt=""
               sizes="(min-width: 1280px) 270px, (min-width: 1024px) 22vw, 42vw"
               draggable={false}
               className="block h-auto w-full select-none"
