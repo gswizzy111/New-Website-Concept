@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, ClipboardCheck, Clock, Hammer, X } from "lucide-react";
+import { ArrowRight, ClipboardCheck, Clock, Hammer, Plus, X } from "lucide-react";
 import type { Metadata } from "next";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { PixelViewContent } from "@/components/pixel-view-content";
@@ -10,9 +10,23 @@ import { JsonLd } from "@/components/seo/json-ld";
 import { ORG_ID, SITE, breadcrumbs, canonical, withOg } from "@/lib/seo";
 import { BulkSwitch } from "@/app/(public)/tier-selection/bulk-switch";
 import { BULK_PLANS, bulkPriceCents } from "@/lib/bulk-pricing";
-import { Print, cta } from "@/components/brand";
+import { Print, SectionHead, cta } from "@/components/brand";
 import { GUIDES } from "@/lib/guides";
 import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
+import { FAQ_SECTIONS, type FaqItem } from "../faq/faq-data";
+
+// Prep questions shown at the bottom, taken word for word from the FAQ
+// (by question, so an FAQ edit shows here too).
+const PREP_QUESTIONS = [
+  "What's the difference between prep and restoration?",
+  "What if you find damage while prepping my card?",
+  "I'm not sure if I need restoration — what should I book?",
+  "How will my cards be shipped back?",
+  "Can I cancel my order?",
+];
+const PREP_FAQ: FaqItem[] = PREP_QUESTIONS.flatMap((q) =>
+  FAQ_SECTIONS.flatMap((s) => s.items).filter((it) => it.q === q)
+);
 
 
 // Static, refreshed every minute; prep settings and testimonial saves in this
@@ -314,6 +328,42 @@ export default async function PrepPage() {
       </section>
 
       <ReviewsBand title="What Our Customers Say" compact id="prep-reviews-heading" />
+
+      {/* Prep questions, word for word from the FAQ */}
+      <section aria-labelledby="prep-faq-heading" className="surface-chalk">
+        <div className="wrap section-y">
+          <SectionHead
+            id="prep-faq-heading"
+            title="Questions about prep"
+            size="md"
+            actions={
+              <Link href="/faq" className={cta({ tone: "outline", size: "md" })}>
+                All questions
+                <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+              </Link>
+            }
+          />
+          <div className="mt-8 flex max-w-4xl flex-col gap-2.5 md:mt-10">
+            {PREP_FAQ.map((item) => (
+              <details
+                key={item.q}
+                className="group rounded-[18px] bg-white shadow-[0_0_0_1px_var(--line)] transition-shadow duration-200 open:shadow-[0_0_0_1.5px_var(--ink),var(--panel-shadow)] motion-reduce:transition-none"
+              >
+                <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-4 rounded-[18px] px-5 py-4 text-[17px] leading-snug font-bold text-ink select-none focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-cobalt md:px-6 md:text-[18px] [&::-webkit-details-marker]:hidden">
+                  <span className="flex-1">{item.q}</span>
+                  <span
+                    aria-hidden
+                    className="grid size-9 shrink-0 place-items-center rounded-full bg-chalk text-ink transition-[rotate,background-color] duration-300 ease-[var(--ease-out)] group-hover:bg-cobalt-wash group-open:rotate-45 group-open:bg-sun motion-reduce:transition-none"
+                  >
+                    <Plus className="size-4" strokeWidth={2.5} />
+                  </span>
+                </summary>
+                <p className="max-w-[65ch] px-5 pb-6 text-[16px] leading-relaxed text-ink-soft md:px-6 md:text-[17px]">{item.a}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
