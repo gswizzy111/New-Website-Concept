@@ -66,7 +66,11 @@ export function GuidePage({
 }) {
   const updated = dateModified ?? datePublished;
   const [firstPhoto] = photos;
-  const moreGuides = GUIDES.filter((g) => g.href !== path);
+  // Six others, starting after this guide in the list so each page links to a
+  // different set (every guide still gets links from the hub and its neighbours)
+  const others = GUIDES.filter((g) => g.href !== path);
+  const at = Math.max(0, GUIDES.findIndex((g) => g.href === path));
+  const moreGuides = [...others.slice(at), ...others.slice(0, at)].slice(0, 6);
   const ctaLink = (size: "md" | "lg") => (
     <Link href={ctaHref} className={cta({ size })}>
       {ctaLabel}
@@ -138,7 +142,7 @@ export function GuidePage({
               "[&_h2]:mt-12 [&_h2]:mb-4 [&_h2]:font-display [&_h2]:text-[2rem] [&_h2]:leading-[1] [&_h2]:font-extrabold [&_h2]:text-ink md:[&_h2]:text-[2.4rem]",
               "[&_h2:first-child]:mt-0 [&_p]:mb-4 [&_strong]:font-bold",
               "[&_ul]:mb-5 [&_ul]:list-disc [&_ul]:space-y-2 [&_ul]:pl-6 [&_ol]:mb-5 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-6",
-              "[&_a]:font-semibold [&_a]:text-cobalt [&_a]:underline [&_a]:underline-offset-4",
+              "[&_a:not(.btn)]:font-semibold [&_a:not(.btn)]:text-cobalt [&_a:not(.btn)]:underline [&_a:not(.btn)]:underline-offset-4",
             ].join(" ")}
           >
             {children}

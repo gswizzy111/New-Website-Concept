@@ -3,7 +3,6 @@ import Link from "next/link";
 import { GuidePage, type GuideFaq } from "@/components/marketing/guide";
 import { canonical, withOg } from "@/lib/seo";
 import charmanderPair from "@/public/home/charmander-pair.jpg";
-import gyaradosProcessBefore from "@/public/home/gyarados-process-before.jpg";
 import gyaradosProcessAfter from "@/public/home/gyarados-process-after.jpg";
 import mantlePair from "@/public/home/mantle-pair.jpg";
 
@@ -55,7 +54,6 @@ export default function CardRestorationNewJersey() {
       lead="The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. If you collect in North Jersey or New York City and want Pokémon or sports card restoration close to home, here's what we work on, how to get your cards to us, and what to expect when you grade them."
       photos={[
         { src: charmanderPair, alt: "A Base Set Charmander Pokémon card before restoration, worn and bent, beside the same card after restoration", caption: "Charmander, before and after restoration" },
-        { src: gyaradosProcessBefore, alt: "A Gold Star Gyarados card before restoration, creased along the top and dull across the holo" },
         { src: gyaradosProcessAfter, alt: "The same Gold Star Gyarados Pokémon card after restoration, with the crease gone and the holo bright" },
         { src: mantlePair, alt: "A cracked Mickey Mantle baseball card in a black glove next to the same card after restoration in a blue glove", caption: "Mickey Mantle, before and after restoration" },
       ]}
