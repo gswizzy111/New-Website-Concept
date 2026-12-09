@@ -40,6 +40,10 @@ const SECTIONS: { id: SectionId; title: string; intro?: string }[] = [
  * listed here lands in "More guides", so it always shows on the page.
  */
 const SECTION_BY_HREF: Record<string, SectionId> = {
+  "/guides/how-to-store-trading-cards": "shipping",
+  "/guides/how-to-ship-trading-cards": "shipping",
+  "/guides/psa-grade-lower-than-expected": "grading",
+  "/guides/cracking-a-graded-card-slab": "grading",
   // Restoration
   "/guides/card-restoration": "restoration",
   "/guides/can-a-creased-card-be-fixed": "restoration",

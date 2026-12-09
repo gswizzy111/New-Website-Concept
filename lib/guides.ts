@@ -137,4 +137,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "How to Store Trading Cards",
     blurb: "Sleeves, toploaders, binders, humidity and light: how to keep cards from picking up damage.",
   },
+  {
+    href: "/guides/psa-grade-lower-than-expected",
+    title: "PSA Grade Lower Than Expected? Your Options",
+    blurb: "PSA Review, keeping or selling, cracking and resubmitting, and what to do differently next time.",
+  },
 ];
