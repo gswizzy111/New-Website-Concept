@@ -51,6 +51,21 @@ const METAL: Record<string, string> = {
   fast_pass:     "metal-rx",
 };
 
+type SettingsMap = Record<string, { is_open?: boolean; max_slots?: number | null; display_slots_remaining?: number | null }>;
+
+/** Slots left for a tier, or null when unknown / unlimited. */
+function tierSlotsLeft(id: string, settingsMap: SettingsMap, slotCounts: Record<string, number> | null): number | null {
+  // DB max_slots takes priority; fall back to site-config TIER_MAX_SLOTS constant
+  const maxSlots = (settingsMap[id]?.max_slots ?? null) ?? TIER_MAX_SLOTS[id] ?? null;
+  return maxSlots !== null && slotCounts ? Math.max(0, maxSlots - (slotCounts[id] ?? 0)) : null;
+}
+
+/** The one sold-out rule: the cards, the chips and the display order all read it. */
+function tierSoldOut(id: string, settingsMap: SettingsMap, slotCounts: Record<string, number> | null): boolean {
+  const slotsLeft = tierSlotsLeft(id, settingsMap, slotCounts);
+  return settingsMap[id]?.is_open === false || (slotsLeft !== null && slotsLeft === 0);
+}
+
 function formatTurnaround(tier: RestorationTier): string {
   if (tier.turnaround_label) return tier.turnaround_label;
   return `${tier.turnaround_min_days}–${tier.turnaround_max_days} days`;
@@ -64,7 +79,7 @@ function TierCard({
   label,
 }: {
   tier: RestorationTier;
-  settingsMap: Record<string, { is_open?: boolean; max_slots?: number | null; display_slots_remaining?: number | null }>;
+  settingsMap: SettingsMap;
   /** null: the count couldn't be read, so slots left are unknown */
   slotCounts: Record<string, number> | null;
   restorationsOpen: boolean;
@@ -72,11 +87,8 @@ function TierCard({
 }) {
   const metal = METAL[tier.id] ?? METAL.regular;
 
-  const s = settingsMap[tier.id];
-  // DB max_slots takes priority; fall back to site-config TIER_MAX_SLOTS constant
-  const maxSlots = (s?.max_slots ?? null) ?? TIER_MAX_SLOTS[tier.id] ?? null;
-  const slotsLeft = maxSlots !== null && slotCounts ? Math.max(0, maxSlots - (slotCounts[tier.id] ?? 0)) : null;
-  const isSoldOut = s?.is_open === false || (slotsLeft !== null && slotsLeft === 0);
+  const slotsLeft = tierSlotsLeft(tier.id, settingsMap, slotCounts);
+  const isSoldOut = tierSoldOut(tier.id, settingsMap, slotCounts);
 
   // Corner chip: sold out, else the owner's badge (or the card's own label).
   // Slots left sit in the facts beside the action, the same row on every card.
@@ -262,9 +274,8 @@ export default async function TierSelectionPage() {
   const sharedProps = { settingsMap, slotCounts, restorationsOpen };
 
   // Diamond slot info for client component
-  const eliteMaxSlots = (settingsMap["elite"]?.max_slots ?? null) ?? TIER_MAX_SLOTS["elite"] ?? null;
-  const eliteSlotsLeft = eliteMaxSlots !== null && slotCounts ? Math.max(0, eliteMaxSlots - (slotCounts["elite"] ?? 0)) : null;
-  const eliteIsSoldOut = settingsMap["elite"]?.is_open === false || (eliteSlotsLeft !== null && eliteSlotsLeft === 0);
+  const eliteSlotsLeft = tierSlotsLeft("elite", settingsMap, slotCounts);
+  const eliteIsSoldOut = tierSoldOut("elite", settingsMap, slotCounts);
 
   const offerTiers = [...topTiers, ...midTiers, ...(fastPass ? [fastPass] : [])].filter((t) => t.pricing_type !== "percentage");
   const structured = [
@@ -300,8 +311,40 @@ export default async function TierSelectionPage() {
   const slot = "rx-reveal flex flex-col md:[&>article]:flex-1";
   const deck = [...topTiers, ...midTiers];
 
-  // The chip row: every tier's name and price, as on its card.
-  const chipTiers = [...deck, ...(fastPass ? [fastPass] : []), ...(eliteTier ? [eliteTier] : [])];
+  // Display order only: while restorations are open, tiers that can be booked
+  // come first and sold-out ones after, each group in its usual order. Which
+  // tiers are bookable is unchanged (TierCard / DiamondCard decide that).
+  const isSoldOut = (id: string) => tierSoldOut(id, settingsMap, slotCounts);
+  const openFirst = <T extends { id: string }>(items: T[]): T[] =>
+    restorationsOpen
+      ? [...items.filter((t) => !isSoldOut(t.id)), ...items.filter((t) => isSoldOut(t.id))]
+      : items;
+
+  // The grid, in its usual order: the deck, Fast Pass, then Diamond.
+  const cards = openFirst([
+    ...deck.map((tier) => ({ id: tier.id, node: <TierCard tier={tier} {...sharedProps} /> })),
+    ...(fastPass
+      ? [{
+          id: fastPass.id,
+          node: (
+            <TierCard
+              tier={fastPass}
+              {...sharedProps}
+              label={<><Zap className="size-3.5" strokeWidth={2.25} aria-hidden />Express Option</>}
+            />
+          ),
+        }]
+      : []),
+    ...(eliteTier
+      ? [{
+          id: eliteTier.id,
+          node: <DiamondCard slotsLeft={eliteSlotsLeft} isSoldOut={eliteIsSoldOut} restorationsOpen={restorationsOpen} />,
+        }]
+      : []),
+  ]);
+
+  // The chip row: every tier's name and price, as on its card, in the grid's order.
+  const chipTiers = openFirst([...deck, ...(fastPass ? [fastPass] : []), ...(eliteTier ? [eliteTier] : [])]);
   const chipPrice = (t: RestorationTier) =>
     t.pricing_type === "percentage"
       ? <span>{`${((t.pricing_rate ?? 0) * 100).toFixed(0)}%`}</span>
@@ -350,6 +393,8 @@ export default async function TierSelectionPage() {
                   ? "Select the tier that best fits your cards' needs."
                   : "We're temporarily closed. Browse our pricing below and join the waitlist to be notified when we reopen."}
               />
+              {/* From md the trust facts sit under the lead, as on the prep page */}
+              <TrustPills align="start" className="hero-in mt-8 hidden md:block" />
               </div>
 
           </div>
@@ -366,46 +411,38 @@ export default async function TierSelectionPage() {
                 className="sticky top-[var(--header-h)] z-20 -mx-5 mb-4 bg-chalk/95 py-2.5 shadow-[0_1px_0_var(--line)] backdrop-blur-sm md:hidden"
               >
                 <ul className="flex gap-2 overflow-x-auto py-0.5 pr-10 pl-5 [mask-image:linear-gradient(to_right,black_calc(100%-40px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                  {chipTiers.map((t) => (
-                    <li key={t.id} className="shrink-0">
-                      <a
-                        href={`#tier-${t.id}`}
-                        className="group inline-flex min-h-11 items-center gap-1.5 rounded-full bg-white px-3.5 text-[14px] font-extrabold whitespace-nowrap text-ink shadow-[0_0_0_1px_var(--line)] transition-colors hover:bg-ink hover:text-white focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-cobalt motion-reduce:transition-none"
-                      >
-                        {t.name}
-                        <span className="text-cobalt group-hover:text-sun">{chipPrice(t)}</span>
-                      </a>
-                    </li>
-                  ))}
+                  {chipTiers.map((t) => {
+                    // Sold out: muted like the card's SOLD OUT chip, so open tiers stand out
+                    const muted = isSoldOut(t.id);
+                    return (
+                      <li key={t.id} className="shrink-0">
+                        <a
+                          href={`#tier-${t.id}`}
+                          className={cn(
+                            "group inline-flex min-h-11 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-extrabold whitespace-nowrap transition-colors hover:bg-ink hover:text-white focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-cobalt motion-reduce:transition-none",
+                            muted
+                              ? "bg-chalk font-bold text-ink-soft shadow-[0_0_0_1px_var(--line)]"
+                              : "bg-white text-ink shadow-[0_0_0_1px_var(--line)]"
+                          )}
+                        >
+                          {t.name}
+                          <span className={cn(muted ? "text-ink-soft" : "text-cobalt", "group-hover:text-sun")}>{chipPrice(t)}</span>
+                          {muted && <span className="sr-only"> (Sold Out)</span>}
+                        </a>
+                      </li>
+                    );
+                  })}
                 </ul>
               </nav>
               <div className="flex flex-col gap-5 md:grid md:grid-cols-2 md:gap-7 min-[67rem]:grid-cols-3 min-[67rem]:gap-8">
-                {deck.map((tier, i) => (
-                  <div key={tier.id} className={slot} style={{ ["--i" as string]: i }}>
-                    <TierCard tier={tier} {...sharedProps} />
+                {cards.map(({ id, node }, i) => (
+                  <div key={id} className={slot} style={{ ["--i" as string]: i }}>
+                    {node}
                   </div>
                 ))}
-                {fastPass && (
-                  <div className={slot} style={{ ["--i" as string]: deck.length }}>
-                    <TierCard
-                      tier={fastPass}
-                      {...sharedProps}
-                      label={<><Zap className="size-3.5" strokeWidth={2.25} aria-hidden />Express Option</>}
-                    />
-                  </div>
-                )}
-                {eliteTier && (
-                  <div className={slot} style={{ ["--i" as string]: deck.length + 1 }}>
-                    <DiamondCard
-                      slotsLeft={eliteSlotsLeft}
-                      isSoldOut={eliteIsSoldOut}
-                      restorationsOpen={restorationsOpen}
-                    />
-                  </div>
-                )}
               </div>
             </BulkSwitch>
-            <TrustPills align="start" className="mt-10 md:mt-12" />
+            <TrustPills align="start" className="mt-10 md:hidden" />
           </div>
 
           {/* Turnaround disclaimer: the fine print, folded */}
