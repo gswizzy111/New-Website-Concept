@@ -42,6 +42,10 @@ export const metadata: Metadata = {
   // a page's address (which can hold an email or a one-time link). Also sent
   // as a header (next.config.ts).
   referrer: "strict-origin",
+  // Lets Google show large image previews. Pages that set their own robots
+  // (noindex on private pages) replace this whole object: Next merges
+  // metadata shallowly, so their noindex is never dropped.
+  robots: { googleBot: { "max-image-preview": "large" } },
   title: "Card Restoration & PSA Prep | The Card Doc",
   description:
     "Trading card restoration and PSA grading prep for Pokémon and sports cards: creases, dents, corners, edges and surface cleaning, done by hand in Ridgewood, NJ.",

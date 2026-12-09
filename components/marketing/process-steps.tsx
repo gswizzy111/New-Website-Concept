@@ -86,7 +86,7 @@ export function ProcessSteps({
                 <Image
                   key={p.src.src}
                   src={p.src}
-                  alt={i === current ? p.alt : ""}
+                  alt={p.alt}
                   aria-hidden={i !== current}
                   fill
                   sizes="(min-width: 1280px) 432px, 384px"
