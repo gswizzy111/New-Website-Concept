@@ -10,6 +10,54 @@ const BASE = "https://thecarddoc1.com";
 // date that is always "now" teaches search engines to ignore it.
 export const revalidate = 86400;
 
+const img = (path: string) => `${BASE}${path}`;
+
+// Real before/after and work photos from /public (owner's photos)
+const HOME_IMAGES = [
+  "/specimen-gyarados-before.jpg",
+  "/specimen-gyarados-after.jpg",
+  "/specimen-mantle-before.jpg",
+  "/specimen-mantle-after.jpg",
+  "/before-after-hero.png",
+  "/before-after-mickey-mantle.png",
+  "/before-after-garchomp.png",
+  "/home/gyarados-process-before.jpg",
+  "/home/gyarados-process-after.jpg",
+  "/home/charmander-pair.jpg",
+  "/home/mantle-pair.jpg",
+  "/home/charizard-psa.jpg",
+].map(img);
+const RESTORATION_IMAGES = [
+  "/specimen-gyarados-before.jpg",
+  "/specimen-gyarados-after.jpg",
+  "/before-after-mickey-mantle.png",
+  "/before-after-garchomp.png",
+  "/home/charmander-after.jpg",
+].map(img);
+const PREP_IMAGES = ["/home/prep-microscope.jpg", "/home/prep-bulbasaur-delta.jpg"].map(img);
+
+// The "Watch the work" videos on the home page (lib/reels.ts), with our own covers
+const HOME_VIDEOS: NonNullable<MetadataRoute.Sitemap[number]["videos"]> = [
+  {
+    title: "Charizard Gold Star card restoration",
+    description: "A Charizard Gold Star Pokémon card restored by The Card Doc.",
+    thumbnail_loc: img("/reels/charizard.jpg"),
+    player_loc: "https://www.youtube.com/embed/UzuPoCmcv8k",
+  },
+  {
+    title: "Lionel Messi card restoration",
+    description: "A Lionel Messi card restored by The Card Doc.",
+    thumbnail_loc: img("/reels/messi.jpg"),
+    player_loc: "https://www.instagram.com/reel/DeXAmOXRtIQ/embed",
+  },
+  {
+    title: "Tom Brady rookie card restoration",
+    description: "A 2000 Bowman Tom Brady rookie card restored by The Card Doc.",
+    thumbnail_loc: img("/reels/brady.jpg"),
+    player_loc: "https://www.instagram.com/reel/DeKl_T2yC-8/embed",
+  },
+];
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   let products: { slug: string }[] = [];
   try {
@@ -19,12 +67,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     products = [];
   }
   return [
-    { url: `${BASE}/`, changeFrequency: "weekly", priority: 1.0 },
+    { url: `${BASE}/`, changeFrequency: "weekly", priority: 1.0, images: HOME_IMAGES, videos: HOME_VIDEOS },
     { url: `${BASE}/privacy`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/sms-terms`, changeFrequency: "yearly", priority: 0.3 },
-    { url: `${BASE}/tier-selection`, changeFrequency: "weekly", priority: 0.9 },
+    { url: `${BASE}/tier-selection`, changeFrequency: "weekly", priority: 0.95, images: RESTORATION_IMAGES },
     { url: `${BASE}/shop`, changeFrequency: "weekly", priority: 0.8 },
-    { url: `${BASE}/prep`, changeFrequency: "monthly", priority: 0.8 },
+    { url: `${BASE}/prep`, changeFrequency: "weekly", priority: 0.95, images: PREP_IMAGES },
     { url: `${BASE}/start`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/how-it-works`, changeFrequency: "monthly", priority: 0.8 },
     { url: `${BASE}/terms`, changeFrequency: "monthly", priority: 0.6 },

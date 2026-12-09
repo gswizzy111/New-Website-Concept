@@ -26,8 +26,8 @@ import { InAppBrowserNotice } from "@/components/checkout/in-app-browser-notice"
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/tier-selection", {
-  title: "Restoration Pricing | The Card Doc",
-  description: "Surfaces, corners & edges — cleaned and restored to their best. From $75 / card.",
+  title: "Card Restoration Service: Crease, Dent & Corner Repair | The Card Doc",
+  description: "Professional card restoration for Pokémon, TCG and sports cards: creases, dents, corner and edge lifts and surface cleaning, done by hand. Mail-in from anywhere in the US. From $75 / card.",
   alternates: canonical("/tier-selection"),
 });
 

@@ -17,8 +17,8 @@ import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/prep", {
-  title: "PSA Prep Pricing | The Card Doc",
-  description: "Professional card submission prep. $25/card for cards under $1,500. 2% of declared value for high-value cards.",
+  title: "PSA Prep Service: Card Grading Prep for PSA, BGS & CGC | The Card Doc",
+  description: "Professional card grading prep before you submit to PSA, BGS or CGC: surface cleaning and submission-ready packing. $25/card for cards under $1,500. 2% of declared value for high-value cards.",
   alternates: canonical("/prep"),
 });
 

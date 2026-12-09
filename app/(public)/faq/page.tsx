@@ -12,7 +12,7 @@ import { FaqSearch } from "./faq-search";
 
 export const metadata: Metadata = withOg("/faq", {
   alternates: canonical("/faq"),
-  title: "FAQ | The Card Doc",
+  title: "Card Restoration & PSA Prep FAQ | The Card Doc",
   description: "Answers about restoration and prep: tiers, declared value, slabs, grading, shipping, drop-off and the cards we work on.",
 });
 

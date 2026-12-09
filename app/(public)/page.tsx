@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { BeforeAfter } from "@/components/motion/before-after";
 import { TrustedBy } from "@/components/marketing/trusted-by";
-import { ORG_ID, SITE, INSTAGRAM_URL, canonical } from "@/lib/seo";
+import { ORG_ID, SITE, INSTAGRAM_URL, canonical, withOg } from "@/lib/seo";
 import { JsonLd } from "@/components/seo/json-ld";
 import { FeaturedReview, ReviewBubbles } from "@/components/marketing/comic-reviews";
 import { ProcessSteps } from "@/components/marketing/process-steps";
@@ -42,9 +42,12 @@ import gyaradosAfter from "@/public/specimen-gyarados-after.jpg";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = withOg("/", {
+  title: { absolute: "Card Restoration & PSA Prep Service | The Card Doc" },
+  description:
+    "Professional trading card restoration and PSA grading prep for Pokémon and sports cards. Creases, dents, corner and edge lifts, surface cleaning, done by hand. Mail in from anywhere in the US.",
   alternates: canonical("/"),
-};
+});
 
 const TAGLINE = "Expert card restoration & PSA prep — every card treated like it's worth a fortune.";
 const INSTAGRAM = INSTAGRAM_URL;
