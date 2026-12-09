@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { StaticImageData } from "next/image";
 import { SITE_URL_FALLBACK } from "@/lib/site-url";
 
 export const SITE = SITE_URL_FALLBACK;
@@ -16,13 +17,21 @@ export function canonical(path: string) {
 /** The share image: the site badge, 1080px square, as an optimized JPEG. */
 export const OG_IMAGE = { url: "/og-image.jpg", width: 1080, height: 1080 };
 
+/** A page's own share photo: a static import (hashed URL, real size) and its alt text. */
+export type OgPhoto = { src: StaticImageData; alt: string };
+
 /**
  * A page's metadata with matching share-preview tags. Next does not copy a
  * page's title or description into openGraph, so without this every page
  * shares with the site-wide title and description. og:url stays relative so
  * metadataBase (siteUrl()) supplies the domain.
+ *
+ * Pass `photo` to share a real customer photo instead of the badge; those
+ * pages also get a large Twitter/X card. The photo's hashed /_next/static path
+ * is made absolute by metadataBase as well, so it always points at the build
+ * serving the page (the old site's build has no such file).
  */
-export function withOg(path: string, meta: Metadata): Metadata {
+export function withOg(path: string, meta: Metadata, photo?: OgPhoto): Metadata {
   const t = meta.title;
   const title =
     typeof t === "string" ? t
@@ -33,15 +42,30 @@ export function withOg(path: string, meta: Metadata): Metadata {
   // its own keeps the root's share tags.
   if (!title) return meta;
   const description = typeof meta.description === "string" ? meta.description : undefined;
+  const image = photo
+    ? { url: photo.src.src, width: photo.src.width, height: photo.src.height, alt: photo.alt }
+    : OG_IMAGE;
   return {
     ...meta,
     openGraph: {
       title,
       ...(description ? { description } : {}),
       url: path,
-      images: [OG_IMAGE],
+      images: [image],
       ...meta.openGraph,
     },
+    // Without a photo the root layout's small "summary" card (the badge) applies.
+    ...(photo
+      ? {
+          twitter: {
+            card: "summary_large_image" as const,
+            title,
+            ...(description ? { description } : {}),
+            images: [{ url: image.url, alt: photo.alt }],
+            ...meta.twitter,
+          },
+        }
+      : {}),
   };
 }
 

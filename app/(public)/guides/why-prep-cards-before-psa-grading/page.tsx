@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Why Prep Cards Before PSA Grading | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: prepBulbasaur,
+  alt: "A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it",
 });
 
 const FAQ: GuideFaq[] = [
