@@ -8,7 +8,7 @@ import { SERVICE_CARDS } from "@/lib/service-cards";
 import { Print, cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
 import mantleInHand from "@/public/about/mantle-in-hand.jpg";
-import charmanderPair from "@/public/home/charmander-pair.jpg";
+import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
 import garchomp from "@/public/home/garchomp.jpg";
 
 export const dynamic = "force-dynamic";
@@ -87,10 +87,9 @@ export default function StartPage() {
                     <span className="mt-4 block text-[16px] leading-relaxed text-ink-soft md:text-[17px]">{prep.line}</span>
                   </span>
                   <Print
-                    src={charmanderPair}
-                    alt="A Base Set Charmander Pokémon card before and after restoration"
+                    src={bulbasaurDelta}
+                    alt="A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it"
                     aspect="3/4"
-                    position="100% 50%"
                     border="sm"
                     tilt={-4}
                     sizes="160px"
@@ -107,6 +106,23 @@ export default function StartPage() {
               </Link>
             </li>
           </ul>
+
+          {/* Free Photo Review: reassurance right under the two services */}
+          <div className={cn("mt-6 flex flex-col gap-6 rounded-2xl bg-white p-7 shadow-[0_0_0_1px_var(--line),var(--panel-shadow)] sm:flex-row sm:items-center sm:justify-between md:mt-7 md:p-10")}>
+            <div className="flex items-center gap-5">
+              <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-2xl bg-cobalt text-white">
+                <Camera className="size-6" strokeWidth={1.75} />
+              </span>
+              <div>
+                <p className="caps font-display text-[34px] font-black leading-none text-ink md:text-[44px]">Free Photo Review</p>
+                <p className="mt-2 text-[15px] font-medium text-ink-soft">We reply within 1 business day.</p>
+              </div>
+            </div>
+            <a href={INSTAGRAM_URL} target="_blank" rel="noopener noreferrer" className={cta({ size: "lg", className: "w-full justify-center text-center sm:w-auto sm:self-auto sm:whitespace-nowrap" })}>
+              DM us on @the_card_doc
+              <span className="sr-only">on Instagram (opens in a new tab)</span>
+            </a>
+          </div>
 
           {/* DIY Kits: a slim sun row */}
           <Link
@@ -161,27 +177,6 @@ export default function StartPage() {
               How It Works
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* Free Photo Review */}
-      <section className="surface-white">
-        <div className="wrap py-14 md:py-20">
-          <div className={cn("flex flex-col gap-6 rounded-2xl bg-chalk p-7 sm:flex-row sm:items-center sm:justify-between md:p-10")}>
-            <div className="flex items-center gap-5">
-              <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-2xl bg-cobalt text-white">
-                <Camera className="size-6" strokeWidth={1.75} />
-              </span>
-              <div>
-                <p className="caps font-display text-[34px] font-black leading-none text-ink md:text-[44px]">Free Photo Review</p>
-                <p className="mt-2 text-[15px] font-medium text-ink-soft">We reply within 1 business day.</p>
-              </div>
-            </div>
-            <a href={INSTAGRAM_URL} target="_blank" rel="noopener noreferrer" className={cta({ size: "lg", className: "w-full justify-center text-center sm:w-auto sm:self-auto sm:whitespace-nowrap" })}>
-              DM us on @the_card_doc
-              <span className="sr-only">on Instagram (opens in a new tab)</span>
-            </a>
           </div>
         </div>
       </section>
