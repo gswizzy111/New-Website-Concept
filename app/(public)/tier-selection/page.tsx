@@ -22,6 +22,7 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
 import { InAppBrowserNotice } from "@/components/checkout/in-app-browser-notice";
+import charmanderPair from "@/public/home/charmander-pair.jpg";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,9 @@ export const metadata: Metadata = withOg("/tier-selection", {
   title: "Card Restoration: Crease & Dent Repair | The Card Doc",
   description: "Restoration for Pokémon, TCG and sports cards: creases, dents, corner and edge lifts, surface cleaning, by hand. Mail in from anywhere in the US. From $75/card.",
   alternates: canonical("/tier-selection"),
+}, {
+  src: charmanderPair,
+  alt: "A Base Set Charmander Pokémon card before and after restoration, side by side",
 });
 
 // A tier fact on phones: label over value, two facts to a row. From md, the
