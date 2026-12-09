@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { SITE_URL_FALLBACK } from "@/lib/site-url";
+import { FOUNDERS } from "@/lib/about";
 
 export const SITE = SITE_URL_FALLBACK;
 export const ORG_ID = `${SITE}/#organization`;
@@ -8,6 +9,8 @@ export const YOUTUBE_URL = "https://www.youtube.com/@Thecarddoc";
 export const TIKTOK_URL = "https://www.tiktok.com/@thecarddoc";
 /** Every profile that is ours, so search engines tie them to the site. */
 export const SOCIAL_PROFILES = [INSTAGRAM_URL, YOUTUBE_URL, TIKTOK_URL];
+/** Public contact address (shown in the FAQ, footer and Terms). */
+export const CONTACT_EMAIL = "thecarddoc1@gmail.com";
 
 export function canonical(path: string) {
   return { canonical: `${SITE}${path}` };
@@ -82,7 +85,7 @@ export const ORGANIZATION = {
       "@type": ["Organization", "ProfessionalService"],
       "@id": ORG_ID,
       name: "The Card Doc",
-      alternateName: ["The Card Doc LLC", "thecarddoc1"],
+      alternateName: "The Card Doc LLC",
       url: `${SITE}/`,
       logo: `${SITE}/card-doctor.jpg`,
       image: `${SITE}/og-image.jpg`,
@@ -100,6 +103,15 @@ export const ORGANIZATION = {
         "Card grading submission prep",
       ],
       sameAs: SOCIAL_PROFILES,
+      email: CONTACT_EMAIL,
+      contactPoint: { "@type": "ContactPoint", contactType: "customer service", email: CONTACT_EMAIL },
+      founder: FOUNDERS.map((f) => ({ "@type": "Person", name: f.name })),
+      // Kits and other physical products are final sale (Terms v1.1, section 24.2).
+      hasMerchantReturnPolicy: {
+        "@type": "MerchantReturnPolicy",
+        applicableCountry: "US",
+        returnPolicyCategory: "https://schema.org/MerchantReturnNotPermitted",
+      },
     },
     {
       "@type": "WebSite",
