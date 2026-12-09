@@ -15,6 +15,7 @@ const DESCRIPTION =
 const PSA_STANDARDS = "https://www.psacard.com/resources/gradingstandards";
 const CGC_POLICIES = "https://www.cgccards.com/card-grading/cards-we-grade/";
 const BECKETT_FAQ = "https://www.beckett.com/grading/faq";
+const BECKETT_TRIMMING = "https://www.beckett.com/news/sports-card-trimming-how-to-spot-it-and-avoid-it/";
 
 export const metadata: Metadata = withOg(PATH, {
   title: "Does PSA Detect Restoration or Pressing? | The Card Doc",
@@ -82,6 +83,11 @@ export default function PsaAlteredCardsGuide() {
 
       <h2>Beckett (BGS)</h2>
       <p>Beckett&apos;s <a href={BECKETT_FAQ} target="_blank" rel="noopener noreferrer">grading FAQ</a> says cards showing evidence of counterfeiting, tampering or restoration are charged the full amount for the service chosen and are not cased in a graded holder. For a card sent in another company&apos;s holder, it says a card that appears altered or restored is charged the review fee and returned in its original holder with an explanation. The FAQ doesn&apos;t list pressing or cleaning separately.</p>
+
+      <h2>Trimming</h2>
+      <p>Trimming means cutting down a card&apos;s edges, for example to hide edge wear or improve centering. PSA&apos;s <a href={PSA_STANDARDS} target="_blank" rel="noopener noreferrer">grading standards</a> list it first among the codes: <strong>N1, Evidence of Trimming</strong>, when a card&apos;s edge appears to have been altered. PSA describes the signs as a hooked appearance along the edge, unusually sharp or uncommon edges for the issue, an inconsistent tone to the color of the edge, or a wavy, unnatural look to the edges. Like several other codes, N1 can qualify for Authentic Altered at the grader&apos;s discretion if you request it on the submission form. CGC Cards also lists trimming among its examples of tampering.</p>
+      <p>For buyers, Beckett&apos;s <a href={BECKETT_TRIMMING} target="_blank" rel="noopener noreferrer">article on trimming</a> says a ruler isn&apos;t enough, because a trimmed card doesn&apos;t have to be undersized. It suggests checking all four edges for consistency, watching for corners that stick out past the edge, and following each edge end to end with a 10x loupe, comparing against known good copies of the same issue.</p>
+      <p>Our <Link href="/about">About page</Link> lists what we never do: &ldquo;Recolor or repaint&rdquo;, &ldquo;Apply adhesives&rdquo;, &ldquo;Add or replace material&rdquo;.</p>
 
       <h2>Where restoration fits</h2>
       <p>At The Card Doc we add no material and only work with what&apos;s already on the card. We never recolor or repaint, apply adhesives, or add or replace material. Depending on the card, the work can include surface cleaning, controlled humidity, precision heat pressing and fine tool work.</p>
