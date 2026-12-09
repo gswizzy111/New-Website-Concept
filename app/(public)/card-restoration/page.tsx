@@ -896,6 +896,35 @@ export default async function CardRestorationPage() {
               ))}
             </ul>
           </nav>
+
+          {/* Related guides: each guide's own title (lib/guides.ts) */}
+          <nav aria-labelledby="pillar-guides-heading" className="mt-10">
+            <h2 id="pillar-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {[
+                { href: "/guides/card-restoration-cost", title: "How Much Does Card Restoration Cost?" },
+                { href: "/guides/how-long-does-card-restoration-take", title: "How Long Does Card Restoration Take?" },
+                { href: "/guides/is-card-restoration-worth-it", title: "Is Card Restoration Worth It?" },
+                { href: "/guides/can-a-creased-card-be-fixed", title: "Can a Creased Card Be Fixed?" },
+                { href: "/guides/card-dents-and-corner-lifts", title: "Card Dents and Corner Lifts: What Restoration Can Fix" },
+                { href: "/guides/pokemon-card-restoration", title: "Pokémon Card Restoration and Repair" },
+                { href: "/guides/sports-card-restoration", title: "Sports Card Restoration: Baseball, Vintage and Modern" },
+                { href: "/guides/psa-altered-cards", title: "Does PSA Detect Restoration? What Graders Call Altered" },
+                { href: "/guides/how-to-choose-a-card-restoration-service", title: "How to Choose a Card Restoration Service" },
+                { href: "/before-and-after", title: "Before and after" },
+                { href: "/videos", title: "Videos" },
+              ].map((g) => (
+                <li key={g.href}>
+                  <Link
+                    href={g.href}
+                    className="inline-flex min-h-11 items-center text-[15px] font-semibold text-ink-soft underline decoration-sun decoration-2 underline-offset-4 hover:text-cobalt"
+                  >
+                    {g.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
         </div>
       </section>
 

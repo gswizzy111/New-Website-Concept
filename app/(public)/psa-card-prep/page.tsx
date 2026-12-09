@@ -372,6 +372,30 @@ export default async function PsaCardPrepPage() {
               </div>
             ))}
           </dl>
+          {/* Related guides: each guide's own title (lib/guides.ts) */}
+          <nav aria-labelledby="prep-guides-heading" className="lg:col-span-2">
+            <h2 id="prep-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
+            <ul className="mt-1 flex flex-wrap gap-x-6">
+              {[
+                { href: "/guides/is-it-ok-to-clean-cards-before-grading", title: "Is It OK to Clean Cards Before Grading?" },
+                { href: "/guides/psa-grading-scale", title: "PSA Grading Scale Explained" },
+                { href: "/guides/psa-vs-bgs-vs-cgc-vs-tag", title: "PSA vs BGS vs CGC vs TAG: Which Grading Company Is Best?" },
+                { href: "/guides/prep-vs-restoration", title: "Card Prep vs Restoration: Which Do You Need?" },
+                { href: "/guides/psa-grade-lower-than-expected", title: "PSA Grade Lower Than Expected? Your Options" },
+                { href: "/tools/centering-checker", title: "Centering checker" },
+                { href: "/tools/grading-calculator", title: "Grading calculator" },
+              ].map((g) => (
+                <li key={g.href}>
+                  <Link
+                    href={g.href}
+                    className="inline-flex min-h-11 items-center text-[15px] font-semibold text-ink-soft underline decoration-sun decoration-2 underline-offset-4 hover:text-cobalt"
+                  >
+                    {g.title}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
         </div>
       </section>
 
