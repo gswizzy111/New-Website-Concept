@@ -88,7 +88,7 @@ export default function CardDentsAndCornerLiftsGuide() {
 
       <h2>Grading: the grader decides</h2>
       <p>If you plan to grade the card, the grader makes the call, not us. There is always a risk that a grader detects the work or returns the card as altered, and each grader decides what counts as altered under its own rules. No grade is guaranteed.</p>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>Before you send a dented card</h2>
       <ol>

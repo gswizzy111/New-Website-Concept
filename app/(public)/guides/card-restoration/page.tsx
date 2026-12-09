@@ -118,7 +118,7 @@ export default function CardRestorationGuide() {
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. If a card&apos;s original graded status matters more to you than how it looks, restoration may not be the right call.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card&apos;s original graded status matters more to you than how it looks, restoration may not be the right call.</p>
       <p>If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>How restoration works at The Card Doc</h2>

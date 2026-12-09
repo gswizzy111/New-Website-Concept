@@ -57,7 +57,7 @@ export default function PrepVsRestorationGuide() {
 
       <h2>What restoration is</h2>
       <p>Restoration is hands-on work on the card&apos;s condition: dents, creases, lifts, dirt and more. Cards go through gentle rounds of humidity, specialized tool work, pressing, and resting in clamps to coax the card&apos;s original fibers back into place.</p>
-      <p>Restoration includes prep. Every restoration finishes with full Prep, so you never need to add prep separately to a restoration order. Restoration also carries a risk, low but not zero, that a grader detects it or returns a card as altered. Prep is a surface clean, with nothing restorative.</p>
+      <p>Restoration includes prep. Every restoration finishes with full Prep, so you never need to add prep separately to a restoration order. Restoration also carries a risk that a grader treats it as an alteration and returns the card as altered or not graded. Prep is a surface clean, with nothing restorative.</p>
 
       <h2>Choose prep or restoration</h2>
       <p><strong>Choose prep if:</strong></p>
@@ -70,7 +70,7 @@ export default function PrepVsRestorationGuide() {
       <ul>
         <li>The card has a dent, crease, corner or edge lift, or other damage to its condition.</li>
         <li>You want the card itself improved, not just cleaned.</li>
-        <li>You accept the low but not zero risk that a grader detects restoration.</li>
+        <li>You accept the risk that a grader treats restoration as an alteration.</li>
       </ul>
 
       <h2>How declared value fits in</h2>
@@ -88,7 +88,7 @@ export default function PrepVsRestorationGuide() {
         <li><strong>No unnecessary work.</strong> If a card booked for restoration only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</li>
         <li><strong>No surprise charges.</strong> If we spot fixable damage during a Prep order, we always contact you for permission before doing restoration work.</li>
       </ul>
-      <p>You can also send photos first, free. Message @the_card_doc on Instagram with the front, back and close-ups of any damage for an honest read before you spend anything.</p>
+      <p>You can also send photos first, free. Message <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram with the front, back and close-ups of any damage for an honest read before you spend anything.</p>
       <p>Graders make their own call, so no grade is ever guaranteed with either service.</p>
 
       <h2>Ready to book?</h2>

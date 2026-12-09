@@ -103,7 +103,7 @@ export default async function CardRestorationCostGuide() {
       <ul>
         {tiers.map((t) => (
           <li key={t.id}>
-            <strong>{t.name}:</strong> {tierPrice(t)}. Card value: {tierValueRange(t)}. Turnaround: {tierTurnaround(t)} (est.).
+            <strong>{t.name}:</strong> {tierPrice(t)}. Card value: {tierValueRange(t)}. Turnaround: {tierTurnaround(t).replace(/\u2013/g, " to ")}{t.id === "fast_pass" ? "" : " (est.)"}.
           </li>
         ))}
       </ul>

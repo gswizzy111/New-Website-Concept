@@ -102,7 +102,7 @@ export default function PokemonCardRestorationGuide() {
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>Results vary</h2>
       <p>Every card responds differently, and restoration is never risk-free. Restoration reduces damage. It doesn&apos;t erase a card&apos;s history. That&apos;s why every card is inspected on arrival before work begins. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways).</p>

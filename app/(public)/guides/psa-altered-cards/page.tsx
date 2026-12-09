@@ -12,7 +12,7 @@ const DESCRIPTION =
 
 // Grader policies as published (checked December 2026). Re-check these pages
 // before changing any wording below that describes them.
-const PSA_STANDARDS = "https://www.psacard.com/gradingstandards";
+const PSA_STANDARDS = "https://www.psacard.com/resources/gradingstandards";
 const CGC_POLICIES = "https://www.cgccards.com/card-grading/cards-we-grade/";
 const BECKETT_FAQ = "https://www.beckett.com/grading/faq";
 
@@ -89,7 +89,7 @@ export default function PsaAlteredCardsGuide() {
       <p>If a card&apos;s graded status matters more to you than how it looks, restoration may not be the right call. Cards already in a slab need slab cracking, which takes a signed Slab Removal Authorization for each slab, and opening a slab ends that holder&apos;s certification.</p>
 
       <h2>Only need a clean? Start with prep</h2>
-      <p>If a card just needs a surface clean and full inspection before grading, with nothing restorative, look at <Link href="/prep">PSA prep</Link>. Not sure which one a card needs? Book prep and add a note saying &ldquo;review all for restoration.&rdquo; We&apos;ll evaluate every card when it arrives and contact you about any good restoration candidates. We never do extra work without asking you first.</p>
+      <p>If a card just needs a surface clean and full inspection before grading, with nothing restorative, look at <Link href="/prep">PSA prep</Link>. Not sure which one a card needs? Book prep and add a note saying &ldquo;review all for restoration.&rdquo; We&apos;ll evaluate every card when it arrives and contact you about any good restoration candidates. We never do extra work without asking you first. Graders also decide for themselves whether any cleaning is acceptable, so prep doesn&apos;t guarantee a grade either.</p>
 
       <h2>Selling a restored card: disclose it</h2>
       <p>If you sell a card that has been restored, say so in the listing and describe what was done. A buyer who knows can decide and price it fairly, and you aren&apos;t leaving them to find out from a grader. That goes for raw cards and for cards later graded as Authentic Altered.</p>

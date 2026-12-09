@@ -31,7 +31,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Should I try to get the crease out myself first?",
-    a: "We don't recommend it. Working on a card can cause new or increased creasing, surface changes or whitening, and some changes are irreversible. Send a photo for an honest read first.",
+    a: "Home attempts carry the same risks our Terms list for our own work: new or increased creasing, surface and gloss changes, whitening and warping, and some changes are irreversible. If you're unsure, send a photo for an honest read first.",
   },
   {
     q: "What if my crease can't be improved?",
@@ -47,7 +47,7 @@ export default function CreasedCardGuide() {
       title="Can a Creased Card Be Fixed?"
       headline="Can a Creased Pokémon Card Be Fixed? What Crease Repair Can and Can't Do"
       description={DESCRIPTION}
-      lead="Sometimes, and only up to a point. Many creases on Pokémon and sports cards can be reduced, and light ones can sometimes disappear. Deep creases can only be made less visible, and a crease that runs fully through the card can't be fixed. Here is the honest version."
+      lead="Sometimes, and only up to a point. Many creases on Pokémon and sports cards can be reduced, and light ones can sometimes disappear. On TCG cards, deep creases can only be made less visible, and a crease that runs fully through the card can't be fixed. Here is the honest version."
       photos={[
         { src: gyaradosProcessBefore, alt: "A Gold Star Gyarados card before restoration, creased along the top and dull across the holo", caption: "Gold Star Gyarados, before" },
         { src: gyaradosProcessAfter, alt: "The same Gold Star Gyarados Pokémon card after restoration, with the crease gone and the holo bright", caption: "The same card, after restoration" },
@@ -89,10 +89,10 @@ export default function CreasedCardGuide() {
         <li><strong>Graders decide for themselves.</strong> There is always a risk that a grader such as PSA detects the work or returns the card as altered. Each grader makes its own call under its own rules.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
       </ul>
-      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
+      <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>Why not fix it at home?</h2>
-      <p>It&apos;s tempting, and this guide won&apos;t walk you through it. The same Terms list what working on a card can cause: new or increased creasing, surface and gloss changes, whitening, warping, and in rare cases a card that is substantially worse. If you&apos;re unsure, ask before you touch it.</p>
+      <p>Home attempts carry the same risks. The Terms list what working on a card can cause: new or increased creasing, surface and gloss changes, whitening, warping, and in rare cases a card that is substantially worse. If you&apos;re unsure, ask before you touch it.</p>
 
       <h2>Ask first, free</h2>
       <p>DM a photo of the front, back and close-ups of the crease to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for an honest read before you spend anything. Pricing is based on the card&apos;s declared value and the tier&apos;s turnaround, never on how damaged it is. Every card is inspected on arrival, and if we can&apos;t improve it, we refund the service cost and ship it back (you cover shipping both ways).</p>
