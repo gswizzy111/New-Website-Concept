@@ -107,4 +107,29 @@ export const GUIDES: readonly GuideLink[] = [
     title: "PSA vs BGS vs CGC vs TAG: Which Grading Company Is Best?",
     blurb: "Grading scales, top labels, altered-card policies and where each grader is popular.",
   },
+  {
+    href: "/guides/one-piece-card-restoration",
+    title: "One Piece Card Restoration",
+    blurb: "Factory centering, print lines and condition on One Piece cards, and when prep fits better.",
+  },
+  {
+    href: "/guides/magic-the-gathering-card-restoration",
+    title: "Magic: The Gathering Card Restoration",
+    blurb: "Foil curl, black borders and old corners on Magic cards, and what restoration can do.",
+  },
+  {
+    href: "/guides/yu-gi-oh-card-restoration",
+    title: "Yu-Gi-Oh! Card Restoration",
+    blurb: "Smaller card size, foil rarities and 1st Edition condition on Yu-Gi-Oh! cards.",
+  },
+  {
+    href: "/guides/diy-card-restoration-kit-vs-professional",
+    title: "DIY Card Restoration Kit vs Professional Restoration",
+    blurb: "When a kit makes sense, when to send a card in, and the risks either way.",
+  },
+  {
+    href: "/guides/how-to-tell-if-a-card-was-restored",
+    title: "How to Tell If a Card Was Restored or Pressed",
+    blurb: "What buyers should look for and ask before buying a card that may have been restored.",
+  },
 ];
