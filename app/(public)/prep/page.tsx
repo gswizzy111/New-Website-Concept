@@ -102,9 +102,13 @@ export default async function PrepPage() {
       )}
 
       <section aria-labelledby="prep-pricing-heading" className="surface-chalk">
-        <div className="wrap pt-6 pb-16 md:pt-10 md:pb-24">
+        {/* Phones: one flex column (both grids below are display: contents), so the
+            pricing card comes right after the hero and the warning photo follows it
+            (order-1). The warning holds nothing focusable, so tab order is unchanged.
+            From md up the grids are back and nothing moves. */}
+        <div className="wrap pt-6 pb-16 md:pt-10 md:pb-24 max-md:flex max-md:flex-col max-md:gap-10">
           {/* Header, with the cleaning warning and the Bulbasaur Delta Species photo */}
-          <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-x-16 gap-y-7 lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)]">
+          <div className="contents grid-cols-[minmax(0,1fr)] items-center gap-x-16 gap-y-7 md:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)]">
             <div>
               <PageHero
                 eyebrow="Prep Service"
@@ -116,7 +120,7 @@ export default async function PrepPage() {
             </div>
             {/* The warning, then the Ditto (Bulbasaur, EX Delta Species) photo. */}
             {/* Side by side and compact, so the prices start in the first screen. */}
-            <figure className="hero-in m-0 grid w-full grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-5 sm:grid-cols-[minmax(0,1fr)_9.5rem] lg:grid-cols-[minmax(0,1fr)_15.5rem]">
+            <figure className="hero-in m-0 grid w-full max-md:order-1 grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-5 sm:grid-cols-[minmax(0,1fr)_9.5rem] lg:grid-cols-[minmax(0,1fr)_15.5rem]">
               <h2 className="caps font-display text-[clamp(1.5rem,6vw,2.125rem)] font-black leading-[0.95] tracking-[0.005em] text-ink [text-wrap:balance]">
                 <span className="mb-3 block h-1.5 w-14 rounded-full bg-sun" aria-hidden />
                 DONT LEAVE <span className="text-cobalt">DIRT or RESIDUE</span> on your card before Grading!
@@ -134,7 +138,7 @@ export default async function PrepPage() {
             </figure>
           </div>
 
-          <div className="mt-8 grid gap-10 md:mt-10 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-start lg:gap-12">
+          <div className="contents gap-10 md:mt-10 md:grid lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-start lg:gap-12">
             {/* Pricing, per number of cards (bulk pricing, lib/bulk-pricing.ts), as on the Restorations page */}
             <BulkSwitch stacked note="Bulk pricing is applied automatically at checkout to every card. Add-ons and shipping aren't discounted.">
               <div className="overflow-hidden rounded-2xl bg-white shadow-[0_0_0_1px_var(--line),var(--panel-shadow)]">
@@ -214,7 +218,7 @@ export default async function PrepPage() {
               </div>
             </BulkSwitch>
 
-            <div className="flex flex-col gap-8">
+            <div className="flex flex-col gap-8 max-md:order-1">
               {/* Not included */}
               <div className="rounded-2xl bg-white p-6 shadow-[0_0_0_1px_var(--line)] md:p-8">
                 <p className="eyebrow text-cobalt">Prep does not include:</p>
@@ -286,7 +290,7 @@ export default async function PrepPage() {
             </div>
           </div>
           {/* Phones: the trust facts follow the prices, as on the Restorations page. */}
-          <TrustPills align="start" className="mt-10 md:hidden" />
+          <TrustPills align="start" className="max-md:order-1 md:hidden" />
         </div>
       </section>
 
