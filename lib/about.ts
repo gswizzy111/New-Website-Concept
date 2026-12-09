@@ -61,7 +61,7 @@ export const HERO = {
    * above the drawn arrow. */
   photo: {
     src: mantleInHand,
-    alt: "A Mickey Mantle baseball card after restoration, held in a blue nitrile glove",
+    alt: "A restored Mickey Mantle card held in a blue nitrile glove",
     caption: "Mickey Mantle, after restoration",
   } satisfies Photo,
 };
@@ -206,7 +206,7 @@ export const RESULTS: ResultCase[] = [
     before: mantleBefore,
     after: mantleAfter,
     beforeAlt: "A Mickey Mantle card before restoration, cracked across the face and jersey",
-    afterAlt: "The same Mickey Mantle baseball card after restoration",
+    afterAlt: "The same Mickey Mantle card after restoration",
   },
   {
     kind: "composite",
@@ -215,6 +215,6 @@ export const RESULTS: ResultCase[] = [
     detail: "Base Set, 46/102",
     caption: "Before and after restoration, side by side.",
     image: charmander,
-    alt: "A Base Set Charmander Pokémon card before and after restoration",
+    alt: "A Charmander card before and after restoration",
   },
 ];

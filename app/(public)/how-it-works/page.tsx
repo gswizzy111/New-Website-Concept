@@ -1,8 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { ArrowRight, Clock, MessageCircle, Package, ShieldAlert, type LucideIcon } from "lucide-react";
-import { breadcrumbs, canonical, withOg } from "@/lib/seo";
-import { JsonLd } from "@/components/seo/json-ld";
+import { canonical, withOg } from "@/lib/seo";
 import { PageHero } from "@/components/marketing/page-hero";
 import { CtaPanel, Print, cta } from "@/components/brand";
 import mantleBeforeHeld from "@/public/home/mantle-before-held.jpg";
@@ -10,7 +9,7 @@ import charmanderAfter from "@/public/home/charmander-after.jpg";
 
 export const metadata: Metadata = withOg("/how-it-works", {
   alternates: canonical("/how-it-works"),
-  title: "How Mail-In Card Restoration & PSA Prep Works | The Card Doc",
+  title: "How It Works | The Card Doc",
   description:
     "The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection.",
 });
@@ -141,7 +140,6 @@ const POLICIES: { icon: LucideIcon; title: string; body: string }[] = [
 export default function HowItWorksPage() {
   return (
     <div className="min-h-screen overflow-x-clip">
-      <JsonLd data={breadcrumbs([{ name: "How It Works", path: "/how-it-works" }])} />
       {/* Header */}
       <section className="surface-chalk">
         <div className="wrap grid items-center gap-x-16 gap-y-10 pt-12 pb-16 md:pt-20 md:pb-24 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
@@ -151,7 +149,7 @@ export default function HowItWorksPage() {
             lead="The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection."
             actions={
               <>
-                <Link href="/tier-selection" className={cta({ size: "lg" })}>
+                <Link href="/restoration" className={cta({ size: "lg" })}>
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
                 </Link>
@@ -224,7 +222,7 @@ export default function HowItWorksPage() {
           </div>
 
           <div className="mt-12 flex flex-col gap-4 sm:flex-row sm:flex-wrap md:mt-14">
-            <Link href="/tier-selection" className={cta({ size: "lg" })}>
+            <Link href="/restoration" className={cta({ size: "lg" })}>
               Book Restoration
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
@@ -291,7 +289,7 @@ export default function HowItWorksPage() {
             lead="Submit your cards for restoration and see the difference professional care can make."
             actions={
               <>
-                <Link href="/tier-selection" className={cta({ tone: "ink", size: "lg" })}>
+                <Link href="/restoration" className={cta({ tone: "ink", size: "lg" })}>
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
                 </Link>
