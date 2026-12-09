@@ -53,9 +53,13 @@ function FreePhotoReview({ id }: { id: string }) {
       <p className="mt-4 text-[15px] leading-relaxed text-on-dark-muted">
         Message @the_card_doc with the front, back, and close-ups of any damage, and we&apos;ll give you an honest read on what&apos;s possible before you spend anything.
       </p>
-      <div className="mt-5 flex flex-col gap-3 sm:flex-row lg:flex-col">
+      <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap lg:flex-col">
         <Link href="/tier-selection" className={cta({ size: "md", className: "justify-center" })}>
           Book a Restoration
+          <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+        </Link>
+        <Link href="/prep" className={cta({ tone: "outline-light", size: "md", className: "justify-center" })}>
+          PSA Prep Pricing
           <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
         </Link>
         <a href={INSTAGRAM} target="_blank" rel="noopener noreferrer" className={cta({ tone: "outline-light", size: "md", className: "justify-center" })}>
