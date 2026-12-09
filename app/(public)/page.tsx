@@ -382,7 +382,7 @@ export default function HomePage() {
                 <span className="col-start-2 row-span-2 row-start-1 grid place-items-center">
                   <Print
                     src={prepMicroscope}
-                    alt="Cleaning the back of a Pokémon card under a digital microscope"
+                    alt="Cleaning the back of a Pokémon card under a digital microscope during PSA prep"
                     aspect="840/1512"
                     tilt={-3}
                     sizes="(min-width: 640px) 144px, 112px"
@@ -493,7 +493,7 @@ export default function HomePage() {
               photos={{
                 list: [
                   { src: gyaradosProcessBefore, alt: "A Gold Star Gyarados card before restoration, creased along the top and dull across the holo", aspect: "1200/796" },
-                  { src: gyaradosProcessAfter, alt: "The same Gold Star Gyarados card after restoration", aspect: "1200/796" },
+                  { src: gyaradosProcessAfter, alt: "The same Gold Star Gyarados Pokémon card after restoration, with the crease gone and the holo bright", aspect: "1200/796" },
                 ],
                 forStep: [0, 0, 0, 0, 1, 1],
               }}

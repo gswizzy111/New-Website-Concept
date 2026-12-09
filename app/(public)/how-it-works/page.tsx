@@ -149,7 +149,7 @@ export default function HowItWorksPage() {
             lead="The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection."
             actions={
               <>
-                <Link href="/restoration" className={cta({ size: "lg" })}>
+                <Link href="/tier-selection" className={cta({ size: "lg" })}>
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
                 </Link>
@@ -222,7 +222,7 @@ export default function HowItWorksPage() {
           </div>
 
           <div className="mt-12 flex flex-col gap-4 sm:flex-row sm:flex-wrap md:mt-14">
-            <Link href="/restoration" className={cta({ size: "lg" })}>
+            <Link href="/tier-selection" className={cta({ size: "lg" })}>
               Book Restoration
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
@@ -289,7 +289,7 @@ export default function HowItWorksPage() {
             lead="Submit your cards for restoration and see the difference professional care can make."
             actions={
               <>
-                <Link href="/restoration" className={cta({ tone: "ink", size: "lg" })}>
+                <Link href="/tier-selection" className={cta({ tone: "ink", size: "lg" })}>
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
                 </Link>

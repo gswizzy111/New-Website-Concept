@@ -236,7 +236,7 @@ export default function WhatWeCanFixPage() {
                   <div className="relative h-full w-full overflow-hidden rounded-[6px] bg-[#0e1330]">
                     <Image
                       src={charmanderPair}
-                      alt="A Charmander card before restoration, worn and bent, beside the same card after"
+                      alt="A Base Set Charmander Pokémon card before restoration, worn and bent, beside the same card after restoration"
                       fill
                       sizes="(min-width: 768px) 24vw, 60vw"
                       className="object-contain transition-transform duration-700 ease-[var(--ease-out)] group-hover/print:scale-[1.04] motion-reduce:transition-none"
@@ -257,7 +257,7 @@ export default function WhatWeCanFixPage() {
             <figure data-reveal style={{ transitionDelay: "140ms" }} className="relative m-0">
               <Seamless
                 src={garchomp}
-                alt="A Garchomp holo card corner, before and after"
+                alt="A Garchomp holo Pokémon card corner, before and after restoration"
                 aspect="16/10"
                 backdrop="chalk"
                 // The photo is a corner crop whose cards run off its left and

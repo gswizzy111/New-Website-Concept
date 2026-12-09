@@ -34,7 +34,7 @@ function FreePhotoReview({ id }: { id: string }) {
       <div className="flex items-start gap-4">
         <Print
           src={charmanderPair}
-          alt="A Charmander card before and after restoration, side by side"
+          alt="A Base Set Charmander Pokémon card before and after restoration, side by side"
           aspect="576/513"
           surface="dark"
           border="sm"

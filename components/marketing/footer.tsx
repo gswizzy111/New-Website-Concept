@@ -27,7 +27,7 @@ export function Footer(_props: { sprite?: React.ReactNode } = {}) {
               <BrandLogo size={56} surface="dark" wordmarkClassName="text-[30px] md:text-[36px]" />
             </Link>
             <p className="max-w-md text-[17px] leading-relaxed text-on-dark-muted">
-              Expert PSA prep and card restoration. Every card treated like it&apos;s worth a fortune.
+              Expert <Link href="/prep" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">PSA prep</Link> and <Link href="/tier-selection" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">card restoration</Link>. Every card treated like it&apos;s worth a fortune.
             </p>
           </div>
 

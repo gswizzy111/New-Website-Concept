@@ -438,7 +438,7 @@ export default async function TierSelectionPage() {
         <div className="wrap py-14 md:py-20">
           <div data-reveal className="flex flex-col items-start gap-x-10 gap-y-7 md:flex-row md:items-center md:justify-between">
             <h2 id="fit-heading" className="display-md text-white">Not sure which tier fits?</h2>
-            <Link href="/how-it-works" className={cta({ size: "lg", className: "shrink-0" })}>
+            <Link href="/what-we-can-fix" className={cta({ size: "lg", className: "shrink-0" })}>
               Learn what we can restore
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>

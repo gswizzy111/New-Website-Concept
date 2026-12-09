@@ -57,7 +57,7 @@ export default function StartPage() {
                   </span>
                   <Print
                     src={mantleInHand}
-                    alt="The restored Mickey Mantle card held in a blue glove"
+                    alt="A Mickey Mantle baseball card after restoration, held in a blue glove"
                     aspect="3/4"
                     position="60% 30%"
                     surface="dark"
@@ -88,7 +88,7 @@ export default function StartPage() {
                   </span>
                   <Print
                     src={charmanderPair}
-                    alt="A Charmander card before and after restoration"
+                    alt="A Base Set Charmander Pokémon card before and after restoration"
                     aspect="3/4"
                     position="100% 50%"
                     border="sm"

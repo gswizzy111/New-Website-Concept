@@ -83,7 +83,7 @@ export function RestorationBubble() {
           className="vt-dock md:hidden fixed right-3 bottom-0 z-50 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
         >
           <Link
-            href="/restoration"
+            href="/tier-selection"
             className="group flex min-h-14 items-center gap-3 rounded-full bg-ink py-1.5 pr-5 pl-1.5 text-white shadow-[0_0_0_2px_var(--white),0_14px_30px_-10px_rgba(8,12,40,0.6)] transition-transform duration-150 ease-out active:scale-[0.97]"
           >
             <span aria-hidden className="relative block size-11 shrink-0 overflow-hidden rounded-full bg-white">

@@ -119,7 +119,7 @@ export default async function PrepPage() {
               </h2>
               <Print
                 src={bulbasaurDelta}
-                alt="A Ditto card (Bulbasaur, EX Delta Species) held in a black glove, with a cotton swab and cloth beside it"
+                alt="A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it"
                 aspect="900/1200"
                 tilt={2.5}
                 lift
