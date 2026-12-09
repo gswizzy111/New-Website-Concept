@@ -59,13 +59,13 @@ export function Footer(_props: { sprite?: React.ReactNode } = {}) {
             </a>
             <p className="text-[15px] text-on-dark-muted">We reply within 1 business day.</p>
             {/* Our video channels: linked from every page so search engines tie them to the site */}
-            <p className="flex flex-wrap gap-x-4 gap-y-1 text-[15px] text-on-dark-muted">
-              Watch the work on
+            <p className="flex flex-wrap items-center gap-x-4 text-[15px] text-on-dark-muted">
+              <span>Watch the work on</span>
               <a href="https://www.youtube.com/@Thecarddoc" target="_blank" rel="noopener noreferrer me" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">YouTube</a>
               <a href="https://www.tiktok.com/@thecarddoc" target="_blank" rel="noopener noreferrer me" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">TikTok</a>
             </p>
-            <p className="flex flex-wrap gap-x-4 gap-y-1 text-[15px] text-on-dark-muted">
-              Guides:
+            <p className="flex flex-wrap items-center gap-x-4 text-[15px] text-on-dark-muted">
+              <span>Guides:</span>
               <Link href="/guides/card-restoration" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">Card restoration</Link>
               <Link href="/guides/how-to-prep-cards-for-psa-grading" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">How to prep cards for PSA</Link>
             </p>
