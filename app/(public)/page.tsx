@@ -51,7 +51,16 @@ export const metadata: Metadata = withOg("/", {
   alternates: canonical("/"),
 });
 
-const TAGLINE = "Expert card restoration & PSA prep — every card treated like it's worth a fortune.";
+/** Inline link on the cobalt hero: white text, a quiet sun underline. */
+const TAGLINE_LINK =
+  "text-white underline decoration-sun/60 underline-offset-4 transition-colors duration-150 hover:decoration-sun";
+
+const TAGLINE = (
+  <>
+    Expert <Link href="/card-restoration" className={TAGLINE_LINK}>card restoration</Link> &amp;{" "}
+    <Link href="/psa-card-prep" className={TAGLINE_LINK}>PSA prep</Link> — every card treated like it&apos;s worth a fortune.
+  </>
+);
 const INSTAGRAM = INSTAGRAM_URL;
 
 /** The card kinds the owner lists in the FAQ answer below, as labels,

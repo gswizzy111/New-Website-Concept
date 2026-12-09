@@ -12,8 +12,10 @@ const LINKS = [
 ];
 
 const SERVICE_LINKS = [
-  { href: "/tier-selection", label: "Card restoration" },
-  { href: "/prep", label: "PSA prep" },
+  { href: "/card-restoration", label: "Card restoration" },
+  { href: "/psa-card-prep", label: "PSA prep" },
+  { href: "/tier-selection", label: "Restoration prices" },
+  { href: "/prep", label: "Prep prices" },
   { href: "/shop", label: "Kits" },
   { href: "/what-we-can-fix", label: "What we can fix" },
   { href: "/before-and-after", label: "Before and after" },
@@ -46,7 +48,7 @@ export function Footer(_props: { sprite?: React.ReactNode } = {}) {
               <BrandLogo size={56} surface="dark" wordmarkClassName="text-[30px] md:text-[36px]" />
             </Link>
             <p className="max-w-md text-[17px] leading-relaxed text-on-dark-muted">
-              Expert <Link href="/prep" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">PSA prep</Link> and <Link href="/tier-selection" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">card restoration</Link>. Every card treated like it&apos;s worth a fortune.
+              Expert <Link href="/psa-card-prep" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">PSA prep</Link> and <Link href="/card-restoration" className="font-semibold text-white underline decoration-sun/60 underline-offset-4 hover:decoration-sun">card restoration</Link>. Every card treated like it&apos;s worth a fortune.
             </p>
           </div>
 
