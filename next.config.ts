@@ -28,10 +28,9 @@ const nextConfig: NextConfig = {
       // that described it (v1.0, Section 4).
       { source: "/agreements/high-value/:path*", destination: "/terms/v1.0", permanent: false },
       // Short, readable links for bios and video descriptions: each lands on the
-      // page that sells that service (restoration is /tier-selection)
-      { source: "/card-restoration", destination: "/tier-selection", permanent: true },
+      // page that sells that service (/card-restoration is a real page now)
       { source: "/restorations", destination: "/tier-selection", permanent: true },
-      { source: "/pokemon-card-restoration", destination: "/tier-selection", permanent: true },
+      { source: "/pokemon-card-restoration", destination: "/guides/pokemon-card-restoration", permanent: true },
       { source: "/psa-prep", destination: "/prep", permanent: true },
       { source: "/card-prep", destination: "/prep", permanent: true },
       { source: "/grading-prep", destination: "/prep", permanent: true },

@@ -67,6 +67,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/`, changeFrequency: "weekly", priority: 1.0, images: HOME_IMAGES },
     { url: `${BASE}/privacy`, changeFrequency: "yearly", priority: 0.3 },
     { url: `${BASE}/sms-terms`, changeFrequency: "yearly", priority: 0.3 },
+    { url: `${BASE}/card-restoration`, changeFrequency: "weekly", priority: 0.95 },
     { url: `${BASE}/tier-selection`, changeFrequency: "weekly", priority: 0.95 },
     { url: `${BASE}/shop`, changeFrequency: "weekly", priority: 0.8, images: SHOP_IMAGES },
     { url: `${BASE}/prep`, changeFrequency: "weekly", priority: 0.95, images: PREP_IMAGES },
@@ -90,6 +91,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/guides/how-to-choose-a-card-restoration-service`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/guides/is-card-restoration-worth-it`, changeFrequency: "monthly", priority: 0.7 },
     { url: `${BASE}/card-restoration-new-jersey`, changeFrequency: "monthly", priority: 0.8 },
+    { url: `${BASE}/guides/how-to-ship-trading-cards`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({

@@ -72,4 +72,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "Is Card Restoration Worth It?",
     blurb: "When restoration makes sense, when it doesn't, and what grading policy means for your card.",
   },
+  {
+    href: "/guides/how-to-ship-trading-cards",
+    title: "How to Ship Trading Cards Safely",
+    blurb: "How to pack cards so they arrive the way they left, plus shipping and insurance for orders.",
+  },
 ];
