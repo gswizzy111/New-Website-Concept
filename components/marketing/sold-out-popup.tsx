@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Check, Loader2 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -18,9 +18,53 @@ import { isValidEmail } from "@/lib/checkout-validation";
 
 const SEEN_KEY = "tcd-sold-out-popup-seen"; // sessionStorage: asked this visit
 const JOINED_KEY = "tcd-sold-out-waitlist-joined"; // localStorage: joined on this device
+const VIEWS_KEY = "tcd-sold-out-popup-views"; // sessionStorage: page views this visit
+const STATUS_KEY = "tcd-sold-out-status"; // sessionStorage: "on" / "off" from the API, this visit
 
-// Pages where a pop-up would get in the way
-const SKIP = [/^\/show-dropoffs/, /^\/checkout/, /\/success/, /^\/cart/, /^\/terms/, /^\/email\//, /^\/affiliates/, /^\/partner/, /^\/subscribe\/manage/];
+// Pages where a pop-up would get in the way (or, on search landing pages and
+// the restoration pages with their own waitlist, count as an interstitial)
+const SKIP = [
+  /^\/show-dropoffs/,
+  /^\/checkout/,
+  /\/success/,
+  /^\/cart/,
+  /^\/terms/,
+  /^\/email\//,
+  /^\/affiliates/,
+  /^\/partner/,
+  /^\/subscribe\/manage/,
+  /^\/tier-selection(\/|$)/,
+  /^\/prep(\/|$)/,
+  /^\/card-restoration(\/|$)/,
+  /^\/guides(\/|$)/,
+  /^\/videos(\/|$)/,
+];
+
+/** Counts this page view and returns the visit's total; 0 if storage fails. */
+function countPageView(): number {
+  try {
+    const n = (parseInt(sessionStorage.getItem(VIEWS_KEY) ?? "0", 10) || 0) + 1;
+    sessionStorage.setItem(VIEWS_KEY, String(n));
+    return n;
+  } catch {
+    return 0;
+  }
+}
+function readStatus(): "on" | "off" | null {
+  try {
+    const v = sessionStorage.getItem(STATUS_KEY);
+    return v === "on" || v === "off" ? v : null;
+  } catch {
+    return null;
+  }
+}
+function saveStatus(on: boolean) {
+  try {
+    sessionStorage.setItem(STATUS_KEY, on ? "on" : "off");
+  } catch {
+    // Storage blocked: nothing to cache
+  }
+}
 
 function readFlag(store: "session" | "local", key: string): boolean {
   try {
@@ -47,23 +91,44 @@ export function SoldOutPopup() {
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const countedPath = useRef<string | null>(null);
+  const viewsRef = useRef(0);
 
   useEffect(() => {
+    // Count each page view once (Strict Mode runs effects twice in dev)
+    let views = viewsRef.current;
+    if (countedPath.current !== pathname) {
+      countedPath.current = pathname;
+      views = viewsRef.current = countPageView();
+    }
     if (SKIP.some((re) => re.test(pathname))) return;
     if (readFlag("session", SEEN_KEY) || readFlag("local", JOINED_KEY)) return;
+    // Never on the visit's first page view; storage blocked (0) never opens
+    if (views < 2) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    fetch("/api/sold-out-waitlist")
-      .then((r) => (r.ok ? r.json() : { on: false }))
-      .then((d: { on?: boolean }) => {
-        if (cancelled || !d.on) return;
-        // Let the page draw first
-        timer = setTimeout(() => {
-          setFlag("session", SEEN_KEY);
-          setOpen(true);
-        }, 600);
-      })
-      .catch(() => {});
+    const show = () => {
+      if (cancelled) return;
+      // Let the page draw first
+      timer = setTimeout(() => {
+        setFlag("session", SEEN_KEY);
+        setOpen(true);
+      }, 600);
+    };
+    const cached = readStatus();
+    if (cached === "off") return;
+    if (cached === "on") {
+      show();
+    } else {
+      fetch("/api/sold-out-waitlist")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { on?: boolean } | null) => {
+          if (!d) return; // server error: don't cache, try again next page
+          saveStatus(!!d.on);
+          if (d.on) show();
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
