@@ -26,8 +26,8 @@ import { InAppBrowserNotice } from "@/components/checkout/in-app-browser-notice"
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/tier-selection", {
-  title: "Card Restoration Service: Crease, Dent & Corner Repair | The Card Doc",
-  description: "Professional card restoration for Pokémon, TCG and sports cards: creases, dents, corner and edge lifts and surface cleaning, done by hand. Mail-in from anywhere in the US. From $75 / card.",
+  title: "Card Restoration: Crease & Dent Repair | The Card Doc",
+  description: "Restoration for Pokémon, TCG and sports cards: creases, dents, corner and edge lifts, surface cleaning, by hand. Mail in from anywhere in the US. From $75/card.",
   alternates: canonical("/tier-selection"),
 });
 
@@ -267,6 +267,7 @@ export default async function TierSelectionPage() {
     {
       "@context": "https://schema.org",
       "@type": "Service",
+      "@id": `${SITE}/tier-selection#service`,
       name: "Card Restoration",
       serviceType: "Trading card restoration",
       description: "Surfaces, corners & edges — cleaned and restored to their best.",
@@ -286,7 +287,7 @@ export default async function TierSelectionPage() {
         })),
       },
     },
-    breadcrumbs([{ name: "Restoration Pricing", path: "/tier-selection" }]),
+    breadcrumbs([{ name: "Card Restoration", path: "/tier-selection" }]),
   ];
 
   // Phones: the tiers stack at their natural height (no equal-height stretch),

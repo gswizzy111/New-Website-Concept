@@ -14,8 +14,8 @@ import garchomp from "@/public/home/garchomp.jpg";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/start", {
-  title: "What Are You Sending? | The Card Doc",
-  description: "Expert card restoration & PSA prep — every card treated like it's worth a fortune.",
+  title: "Restoration or PSA Prep? Start Here | The Card Doc",
+  description: "Pick Restoration or Prep based on your card's current declared value, or shop DIY restoration kits. Mail-in from anywhere in the US.",
   alternates: canonical("/start"),
 });
 

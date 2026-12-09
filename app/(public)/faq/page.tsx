@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
-import { canonical, withOg } from "@/lib/seo";
+import { breadcrumbs, canonical, withOg } from "@/lib/seo";
+import { JsonLd } from "@/components/seo/json-ld";
 import { PageHero } from "@/components/marketing/page-hero";
 import { Print, cta } from "@/components/brand";
 import charmanderAfter from "@/public/home/charmander-after.jpg";
@@ -70,6 +71,7 @@ function FreePhotoReview({ id }: { id: string }) {
 export default function FAQPage() {
   return (
     <div className="overflow-x-clip">
+      <JsonLd data={breadcrumbs([{ name: "FAQ", path: "/faq" }])} />
       {/* Hero: the question, with two real cards at the edge on wide screens */}
       <section className="surface-chalk relative">
         <div className="wrap relative pt-14 pb-12 md:pt-24 md:pb-16">

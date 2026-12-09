@@ -64,6 +64,11 @@ export function Footer(_props: { sprite?: React.ReactNode } = {}) {
               <a href="https://www.youtube.com/@Thecarddoc" target="_blank" rel="noopener noreferrer me" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">YouTube</a>
               <a href="https://www.tiktok.com/@thecarddoc" target="_blank" rel="noopener noreferrer me" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">TikTok</a>
             </p>
+            <p className="flex flex-wrap gap-x-4 gap-y-1 text-[15px] text-on-dark-muted">
+              Guides:
+              <Link href="/guides/card-restoration" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">Card restoration</Link>
+              <Link href="/guides/how-to-prep-cards-for-psa-grading" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">How to prep cards for PSA</Link>
+            </p>
           </div>
         </div>
 

@@ -1,7 +1,8 @@
 import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
-import { canonical, withOg } from "@/lib/seo";
+import { breadcrumbs, canonical, withOg } from "@/lib/seo";
+import { JsonLd } from "@/components/seo/json-ld";
 import { ArrowDown, ArrowRight, Camera, Check, X } from "lucide-react";
 import { PageHero } from "@/components/marketing/page-hero";
 import { CtaPanel, Print, Seamless, cta } from "@/components/brand";
@@ -14,7 +15,7 @@ import charmanderPair from "@/public/home/charmander-pair.jpg";
 
 export const metadata: Metadata = withOg("/what-we-can-fix", {
   alternates: canonical("/what-we-can-fix"),
-  title: "Card Crease, Dent & Corner Repair: What We Can Fix | The Card Doc",
+  title: "What We Can Fix: Creases, Dents & Corners | The Card Doc",
   description:
     "What The Card Doc can and can't fix on sports cards and TCG cards like Pokémon, One Piece, Magic and Yu-Gi-Oh!.",
 });
@@ -154,6 +155,7 @@ export default function WhatWeCanFixPage() {
 
   return (
     <div className="min-h-screen overflow-x-clip">
+      <JsonLd data={breadcrumbs([{ name: "What We Can Fix", path: "/what-we-can-fix" }])} />
       {/* Header */}
       <section className="surface-chalk">
         <div className="wrap grid items-center gap-x-16 gap-y-12 pt-12 pb-14 md:pt-20 md:pb-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)]">

@@ -45,7 +45,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = withOg("/", {
   title: { absolute: "Card Restoration & PSA Prep Service | The Card Doc" },
   description:
-    "Professional trading card restoration and PSA grading prep for Pokémon and sports cards. Creases, dents, corner and edge lifts, surface cleaning, done by hand. Mail in from anywhere in the US.",
+    "Trading card restoration and PSA prep for Pokémon and sports cards: creases, dents, corners and surface cleaning, by hand. Mail in from anywhere in the US.",
   alternates: canonical("/"),
 });
 
@@ -142,6 +142,7 @@ function structuredData() {
     "@graph": [
       {
         "@type": "Service",
+        "@id": `${SITE}/tier-selection#service`,
         name: "Card Restoration",
         serviceType: "Trading card restoration",
         description: SERVICES[0].line,
@@ -155,6 +156,7 @@ function structuredData() {
       },
       {
         "@type": "Service",
+        "@id": `${SITE}/prep#service`,
         name: "PSA Prep",
         serviceType: "Trading card grading submission prep",
         description: SERVICES[1].line,
@@ -165,15 +167,6 @@ function structuredData() {
           "@type": "Offer",
           priceSpecification: { "@type": "UnitPriceSpecification", minPrice: 25, priceCurrency: "USD", unitText: "card" },
         },
-      },
-      {
-        "@type": "FAQPage",
-        "@id": `${SITE}/#faq`,
-        mainEntity: FAQ.map(({ q, a }) => ({
-          "@type": "Question",
-          name: q,
-          acceptedAnswer: { "@type": "Answer", text: a },
-        })),
       },
     ],
   };

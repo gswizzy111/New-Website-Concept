@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { getDropoffServices } from "@/lib/show-dropoff-services";
-import { canonical, withOg } from "@/lib/seo";
+import { withOg } from "@/lib/seo";
 import { ShowDropoffForm } from "./show-dropoff-form";
 import { ScanOption } from "./scan-option";
 
@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = withOg("/show-dropoffs", {
   title: "Show Dropoffs | The Card Doc",
   description: "Dropping off cards with The Card Doc at a card show? Fill in your details here. No online payment.",
-  alternates: canonical("/show-dropoffs"),
+  // In-person intake at card shows, not a page to find in search
+  robots: { index: false },
 });
 
 /**

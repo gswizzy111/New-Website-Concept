@@ -1,7 +1,8 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { ArrowRight, Clock, MessageCircle, Package, ShieldAlert, type LucideIcon } from "lucide-react";
-import { canonical, withOg } from "@/lib/seo";
+import { breadcrumbs, canonical, withOg } from "@/lib/seo";
+import { JsonLd } from "@/components/seo/json-ld";
 import { PageHero } from "@/components/marketing/page-hero";
 import { CtaPanel, Print, cta } from "@/components/brand";
 import mantleBeforeHeld from "@/public/home/mantle-before-held.jpg";
@@ -140,6 +141,7 @@ const POLICIES: { icon: LucideIcon; title: string; body: string }[] = [
 export default function HowItWorksPage() {
   return (
     <div className="min-h-screen overflow-x-clip">
+      <JsonLd data={breadcrumbs([{ name: "How It Works", path: "/how-it-works" }])} />
       {/* Header */}
       <section className="surface-chalk">
         <div className="wrap grid items-center gap-x-16 gap-y-10 pt-12 pb-16 md:pt-20 md:pb-24 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
