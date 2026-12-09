@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Can Card Whitening Be Fixed? | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: garchomp,
+  alt: "A Garchomp holo Pokémon card corner, before and after restoration",
 });
 
 const FAQ: GuideFaq[] = [

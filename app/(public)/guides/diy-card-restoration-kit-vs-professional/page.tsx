@@ -16,6 +16,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Card Restoration Kit vs Professional Restoration | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: restorationKit,
+  alt: "The Official Card Doc Restoration Kit laid out on a gray backdrop: clamps, swabs, tools, a roller, a cleaning spray and a tin in a clear tray",
 });
 
 const FAQ: GuideFaq[] = [

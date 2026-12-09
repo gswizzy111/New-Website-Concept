@@ -21,6 +21,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "PSA Grading Scale Explained: PSA 10 vs PSA 9 | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: charizardPsa,
+  alt: "A Charizard Gold Star card from Dragon Frontiers in a PSA slab graded VG-EX 4, held in a blue glove",
 });
 
 /** PSA's published centering tolerances (front / back, "or better"). Descriptions are plain summaries. */

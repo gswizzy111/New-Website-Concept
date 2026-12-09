@@ -46,6 +46,9 @@ export const metadata: Metadata = withOg(PATH, {
   description:
     "Card restoration for Pokémon, TCG and sports cards: creases, dents, corner and edge lifts and surface cleaning, by hand. Mail in from anywhere in the US.",
   alternates: canonical(PATH),
+}, {
+  src: charmanderPair,
+  alt: "A Base Set Charmander Pokémon card before restoration, worn and bent, beside the same card after restoration",
 });
 
 // ── The owner's words ────────────────────────────────────────────────────

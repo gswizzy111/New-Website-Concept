@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "PSA vs BGS vs CGC vs TAG: Which Grading Company Is Best? | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: charizardPsa,
+  alt: "A Charizard Gold Star card in a PSA slab, held in a blue glove",
 });
 
 /** An outside source, opened in a new tab. */

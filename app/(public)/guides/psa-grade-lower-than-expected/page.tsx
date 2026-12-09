@@ -17,6 +17,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "PSA Grade Lower Than Expected? Your Options | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: charizardPsa,
+  alt: "A Charizard Gold Star card in a PSA slab, held in a blue glove",
 });
 
 const FAQ: GuideFaq[] = [

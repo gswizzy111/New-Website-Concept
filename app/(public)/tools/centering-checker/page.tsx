@@ -6,6 +6,7 @@ import { JsonLd } from "@/components/seo/json-ld";
 import { CtaPanel, cta } from "@/components/brand";
 import { ORG_ID, SITE, breadcrumbs, canonical, withOg } from "@/lib/seo";
 import { CenteringChecker } from "./centering-checker";
+import mantleInHand from "@/public/about/mantle-in-hand.jpg";
 
 const PATH = "/tools/centering-checker";
 const DESCRIPTION =
@@ -20,6 +21,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Card Centering Checker: Free PSA Centering Calculator | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: mantleInHand,
+  alt: "A Mickey Mantle baseball card after restoration, held in a blue glove",
 });
 
 const DATA = {
