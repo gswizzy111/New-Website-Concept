@@ -14,7 +14,9 @@ import { Print, cta } from "@/components/brand";
 import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
 
 
-export const dynamic = "force-dynamic";
+// Static, refreshed every minute; prep settings and testimonial saves in this
+// site's admin refresh it at once (revalidatePath in their admin routes).
+export const revalidate = 60;
 
 export const metadata: Metadata = withOg("/prep", {
   title: "PSA Prep: Grading Prep for PSA, BGS & CGC | The Card Doc",

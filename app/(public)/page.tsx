@@ -40,7 +40,9 @@ import { CardStack, type StackCard } from "@/components/marketing/card-stack";
 import gyaradosBefore from "@/public/specimen-gyarados-before.jpg";
 import gyaradosAfter from "@/public/specimen-gyarados-after.jpg";
 
-export const dynamic = "force-dynamic";
+// Static, refreshed every 5 minutes; the admin's testimonial saves refresh it
+// at once (revalidatePath in /api/admin/testimonials).
+export const revalidate = 300;
 
 export const metadata: Metadata = withOg("/", {
   title: { absolute: "Card Restoration & PSA Prep Service | The Card Doc" },

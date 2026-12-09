@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { ArrowRight, ChevronDown, CircleUserRound, Menu, ShoppingCart, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, LazyMotion, domMax, m } from "motion/react";
 import { usePrefersReducedMotion } from "@/components/motion/use-reduced-motion";
 import { useCart } from "@/lib/cart-context";
 import { BrandLogo } from "@/components/brand/brand-logo";
@@ -110,7 +110,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
   // A soft chalk pill that slides between the hovered tabs.
   const hoverPill = (key: string) =>
     pillOn === key && (
-      <motion.span
+      <m.span
         layoutId="nav-hover-pill"
         aria-hidden
         className="absolute inset-0 -z-10 rounded-full bg-chalk"
@@ -133,7 +133,10 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
     </Link>
   );
 
+  // m.* in LazyMotion. domMax, not domAnimation: the hover pill slides with
+  // layoutId, a layout animation. The portaled sheet keeps this context.
   return (
+    <LazyMotion features={domMax} strict>
     <header className="relative border-b border-line bg-white/[0.94] backdrop-blur-md backdrop-saturate-150">
       <nav aria-label="Main" className="wrap flex h-16 items-center gap-2 md:h-[74px] lg:grid lg:grid-cols-[1fr_auto_1fr] lg:gap-6">
         <Link href="/" aria-label="The Card Doc, home" className="mr-auto flex min-h-11 shrink-0 items-center rounded-xl justify-self-start lg:mr-0">
@@ -293,7 +296,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
       {mounted && createPortal(
       <AnimatePresence>
         {open && (
-          <motion.div
+          <m.div
             key="sheet"
             role="dialog"
             aria-modal="true"
@@ -324,7 +327,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                 {TABS.map((tab, i) => {
                   const active = isTabActive(tab);
                   return (
-                    <motion.li
+                    <m.li
                       key={tab.href}
                       initial={reduce ? false : { opacity: 0, y: 14 }}
                       animate={{ opacity: 1, y: 0 }}
@@ -345,12 +348,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                         </span>
                         <ArrowRight aria-hidden className="h-6 w-6 shrink-0 text-sun transition-transform duration-200 group-active:translate-x-1" strokeWidth={1.75} />
                       </Link>
-                    </motion.li>
+                    </m.li>
                   );
                 })}
               </ul>
 
-              <motion.div
+              <m.div
                 initial={reduce ? false : { opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.45, ease: EASE, delay: 0.2 }}
@@ -374,9 +377,9 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                     );
                   })}
                 </ul>
-              </motion.div>
+              </m.div>
 
-              <motion.div
+              <m.div
                 initial={reduce ? false : { opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.45, ease: EASE, delay: 0.26 }}
@@ -399,10 +402,10 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                   Book a Restoration
                   <ArrowRight className="h-5 w-5" strokeWidth={2} aria-hidden />
                 </Link>
-              </motion.div>
+              </m.div>
             </nav>
 
-            <motion.div
+            <m.div
               initial={reduce ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.4, ease: EASE, delay: 0.34 }}
@@ -420,11 +423,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                   </Link>
                 ))}
               </div>
-            </motion.div>
-          </motion.div>
+            </m.div>
+          </m.div>
         )}
       </AnimatePresence>,
       document.body)}
     </header>
+    </LazyMotion>
   );
 }

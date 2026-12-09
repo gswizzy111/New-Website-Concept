@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import Image, { type StaticImageData } from "next/image";
-import { motion, useMotionTemplate, useMotionValue, useSpring, useTransform } from "motion/react";
+import { LazyMotion, domAnimation, m, useMotionTemplate, useMotionValue, useSpring, useTransform } from "motion/react";
 import { ChevronsLeftRight } from "lucide-react";
 import { usePrefersReducedMotion } from "@/components/motion/use-reduced-motion";
 
@@ -127,7 +127,10 @@ export function BeforeAfter({ before, after, beforeAlt, afterAlt, sizes, priorit
   }
 
   return (
-    <motion.div
+    // m.* in LazyMotion: only the DOM renderer and animations load, not
+    // drag or layout (none used here).
+    <LazyMotion features={domAnimation} strict>
+    <m.div
       ref={ref}
       data-live={isLive ? "" : undefined}
       data-dragging={isDragging ? "" : undefined}
@@ -149,12 +152,12 @@ export function BeforeAfter({ before, after, beforeAlt, afterAlt, sizes, priorit
       {/* Labels: one overlay above both layers, never clipped by them. Before
           the pointer takes over, the CSS sweep keeps both in view. */}
       <div aria-hidden className="pointer-events-none absolute inset-0 z-[3]">
-        <motion.span className="ba-label ba-label-before left-2.5" style={isLive ? { opacity: beforeOpacity } : undefined}>
+        <m.span className="ba-label ba-label-before left-2.5" style={isLive ? { opacity: beforeOpacity } : undefined}>
           Before
-        </motion.span>
-        <motion.span className="ba-label ba-label-after right-2.5" style={isLive ? { opacity: afterOpacity } : undefined}>
+        </m.span>
+        <m.span className="ba-label ba-label-after right-2.5" style={isLive ? { opacity: afterOpacity } : undefined}>
           After
-        </motion.span>
+        </m.span>
       </div>
 
       {/* Divider and handle */}
@@ -172,6 +175,7 @@ export function BeforeAfter({ before, after, beforeAlt, afterAlt, sizes, priorit
       >
         <ChevronsLeftRight aria-hidden className="size-6" strokeWidth={2.25} />
       </div>
-    </motion.div>
+    </m.div>
+    </LazyMotion>
   );
 }
