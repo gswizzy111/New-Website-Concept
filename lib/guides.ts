@@ -67,4 +67,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "How to Choose a Card Restoration Service",
     blurb: "Questions to ask any restorer, red flags to watch for, and how The Card Doc answers them.",
   },
+  {
+    href: "/guides/is-card-restoration-worth-it",
+    title: "Is Card Restoration Worth It?",
+    blurb: "When restoration makes sense, when it doesn't, and what grading policy means for your card.",
+  },
 ];
