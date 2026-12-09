@@ -111,10 +111,9 @@ export function WatchTheWork() {
               {page && (
                 <Link
                   href={page}
-                  aria-label={`${reel.title} video page`}
                   className="tlink mt-2 ml-1 inline-flex min-h-11 items-center gap-1.5 text-sm font-bold text-ink"
                 >
-                  Video page
+                  <span className="sr-only">{reel.title} </span>Video page
                   <ArrowRight aria-hidden className="size-4" strokeWidth={2} />
                 </Link>
               )}

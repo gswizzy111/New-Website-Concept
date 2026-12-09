@@ -245,7 +245,6 @@ export default function WhatWeCanFixPage() {
             tilt={3.5}
             border="lg"
             enterDelay={160}
-            priority
             caption={
               mantle && (
                 <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
@@ -427,7 +426,7 @@ export default function WhatWeCanFixPage() {
                         <li key={g.href}>
                           <Link
                             href={g.href}
-                            className="inline-flex min-h-11 items-center text-[15px] font-semibold text-on-dark-muted underline decoration-sun decoration-2 underline-offset-4 hover:text-white"
+                            className="inline-flex min-h-11 items-center text-[15px] font-semibold text-white underline decoration-sun decoration-2 underline-offset-4 hover:text-white"
                           >
                             {g.title}
                           </Link>

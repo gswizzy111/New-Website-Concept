@@ -212,9 +212,10 @@ export function SoldOutPopup() {
                   maxLength={120}
                   autoFocus
                   aria-invalid={touched && !nameOk}
+                  aria-describedby={touched && !nameOk ? "sow-name-err" : undefined}
                   onChange={(e) => setName(e.target.value)}
                 />
-                {touched && !nameOk && <p className="text-sm font-medium text-destructive">Enter your full name</p>}
+                {touched && !nameOk && <p id="sow-name-err" className="text-sm font-medium text-destructive">Enter your full name</p>}
               </div>
               <div className="flex flex-col gap-1.5">
                 <Label htmlFor="sow-email">Email</Label>
@@ -226,13 +227,14 @@ export function SoldOutPopup() {
                   value={email}
                   maxLength={200}
                   aria-invalid={touched && !emailOk}
+                  aria-describedby={touched && !emailOk ? "sow-email-err" : undefined}
                   onChange={(e) => setEmail(e.target.value)}
                 />
-                {touched && !emailOk && <p className="text-sm font-medium text-destructive">Enter a valid email</p>}
+                {touched && !emailOk && <p id="sow-email-err" className="text-sm font-medium text-destructive">Enter a valid email</p>}
               </div>
               {error && <p role="alert" className="text-sm font-medium text-destructive">{error}</p>}
               <button type="submit" disabled={saving} className={cta({ tone: "ink", size: "lg", className: "w-full justify-center disabled:opacity-70" })}>
-                {saving ? <><Loader2 className="size-5 animate-spin" aria-hidden /> Saving…</> : "Notify me when slots open"}
+                {saving ? <><Loader2 className="size-5 animate-spin motion-reduce:animate-none" aria-hidden /> Saving…</> : "Notify me when slots open"}
               </button>
             </form>
           )}
@@ -242,7 +244,7 @@ export function SoldOutPopup() {
               <span className="grid size-14 place-items-center rounded-full bg-success-tint text-success">
                 <Check className="size-7" strokeWidth={2.5} aria-hidden />
               </span>
-              <button type="button" onClick={() => setOpen(false)} className={cta({ tone: "outline", className: "w-full justify-center" })}>
+              <button type="button" autoFocus onClick={() => setOpen(false)} className={cta({ tone: "outline", className: "w-full justify-center" })}>
                 Keep browsing
               </button>
             </div>

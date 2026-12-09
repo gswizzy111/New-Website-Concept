@@ -145,7 +145,7 @@ export default async function VideoPage({ params }: { params: Promise<{ slug: st
                 {service.label}
                 <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
               </Link>
-              <a href={reel.href} target="_blank" rel="noopener noreferrer" className="tlink text-sm font-bold text-ink">
+              <a href={reel.href} target="_blank" rel="noopener noreferrer" className="tlink inline-flex min-h-11 items-center text-sm font-bold text-ink">
                 Open on {reel.platform}
                 <span className="sr-only"> (opens in a new tab)</span>
               </a>
