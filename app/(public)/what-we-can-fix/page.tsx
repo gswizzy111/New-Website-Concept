@@ -165,6 +165,20 @@ export default function WhatWeCanFixPage() {
             title="What we can (and can't) fix"
             lines={["What we can", "(and can't) fix"]}
             lead={<>Restoration has real limits. Here&apos;s an honest breakdown.</>}
+            actions={
+              <>
+                <Link href="/tier-selection" className={cta({ size: "lg" })}>
+                  Book Restoration
+                  <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+                </Link>
+                {/* outline (not outline-light): this hero sits on chalk */}
+                <a href={INSTAGRAM} target="_blank" rel="noopener noreferrer" className={cta({ tone: "outline", size: "lg" })}>
+                  <Camera aria-hidden className="size-5" strokeWidth={1.75} />
+                  DM us on Instagram
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
+              </>
+            }
           />
           <nav aria-label="Card types" className="hero-in mt-9 flex flex-wrap gap-3.5" style={{ ["--d" as string]: 380 }}>
             {CATEGORIES.map((c) => (
@@ -175,7 +189,33 @@ export default function WhatWeCanFixPage() {
             ))}
           </nav>
           </div>
-          {/* The Mantle's cracking, up close, as a print */}
+          {/* Phones: the Mantle before and after, as a print */}
+          <div className="min-w-0 md:hidden">
+            <Print
+              src={mantlePair}
+              alt="A cracked Mickey Mantle card in a black glove next to the same card after restoration in a blue glove"
+              aspect="1446/902"
+              tilt={2}
+              border="lg"
+              enterDelay={160}
+              priority
+              caption={
+                mantle && (
+                  <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+                    <span>{mantle.card}</span>
+                    <span className="font-sans text-[12px] font-bold tracking-[0.08em] text-cobalt">{mantle.detail}</span>
+                  </span>
+                )
+              }
+              sizes="92vw"
+              className="mx-auto w-full"
+            >
+              <span className="ba-label left-3">Before</span>
+              <span className="ba-label right-3" style={{ background: "var(--sun)", color: "var(--ink)" }}>After</span>
+            </Print>
+          </div>
+          {/* Tablet and up: the Mantle's cracking, up close, as a print */}
+          <div className="hidden min-w-0 md:block">
           <Print
             src={mantleDetail}
             alt="A close-up of the cracking across the Mickey Mantle card's cap, face and jersey"
@@ -196,6 +236,7 @@ export default function WhatWeCanFixPage() {
             sizes="(min-width: 1024px) 400px, 80vw"
             className="mx-auto w-full max-w-[min(100%,19rem,calc((46vh-4rem)*1.16))] md:max-w-[22rem] lg:max-w-none"
           />
+          </div>
         </div>
       </section>
 
