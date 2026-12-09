@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "One Piece Card Restoration: What It Can and Can't Fix | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: charmanderPair,
+  alt: "A Base Set Charmander Pokémon card before restoration, worn and bent, beside the same card after restoration",
 });
 
 const FAQ: GuideFaq[] = [

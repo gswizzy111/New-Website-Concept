@@ -22,6 +22,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Slab Cracking Service: Should You Crack Your PSA Slab? | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: charizardPsa,
+  alt: "A Charizard Gold Star card in a PSA slab, held in a blue glove",
 });
 
 const FAQ: GuideFaq[] = [

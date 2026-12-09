@@ -18,6 +18,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Is It OK to Clean Cards Before Grading? | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: prepMicroscope,
+  alt: "Cleaning the back of a Pokémon card under a digital microscope during PSA prep",
 });
 
 const FAQ: GuideFaq[] = [

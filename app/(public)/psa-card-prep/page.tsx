@@ -28,6 +28,9 @@ export const metadata: Metadata = withOg(PATH, {
   description:
     "PSA card prep for trading cards: a surface clean and inspection so your cards are submission-ready for PSA, BGS or CGC. You submit to the grader yourself.",
   alternates: canonical(PATH),
+}, {
+  src: prepBulbasaur,
+  alt: "A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it",
 });
 
 // Same query and fallbacks as app/(public)/prep/page.tsx

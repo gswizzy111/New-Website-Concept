@@ -27,6 +27,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: `${TITLE} Photos | The Card Doc`,
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: mantlePair,
+  alt: "A cracked Mickey Mantle card in a black glove next to the same card after restoration in a blue glove",
 });
 
 /**

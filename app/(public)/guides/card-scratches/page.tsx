@@ -14,6 +14,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Can Scratches Be Removed from a Card? Holo & Surface | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: gyaradosProcessAfter,
+  alt: "The same Gold Star Gyarados Pokémon card after restoration, with the crease gone and the holo bright",
 });
 
 const FAQ: GuideFaq[] = [

@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Yu-Gi-Oh! Card Restoration: Foils, Dents & Creases | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: gyaradosAfter,
+  alt: "The same Gold Star Gyarados Pokémon card after restoration, with the crease gone and the holo bright",
 });
 
 const FAQ: GuideFaq[] = [

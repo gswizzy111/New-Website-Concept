@@ -7,6 +7,7 @@ import { JsonLd } from "@/components/seo/json-ld";
 import { CtaPanel, cta } from "@/components/brand";
 import { ORG_ID, SITE, breadcrumbs, canonical, withOg } from "@/lib/seo";
 import { GradingCalculator } from "./calculator";
+import charizardPsa from "@/public/home/charizard-psa.jpg";
 
 // The prep price is read from the same store_config row the Prep page uses;
 // refresh it every 10 minutes.
@@ -21,6 +22,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: TITLE,
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: charizardPsa,
+  alt: "A Charizard Gold Star card in a PSA slab, held in a blue glove",
 });
 
 /** The PSA Prep per-card price for cards under $1,500 (as on /prep). */

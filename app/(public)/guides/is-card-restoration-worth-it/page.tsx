@@ -23,6 +23,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "Is Card Restoration Worth It? An Honest Guide | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: mantlePair,
+  alt: "A cracked Mickey Mantle baseball card in a black glove next to the same card after restoration in a blue glove",
 });
 
 const INSTAGRAM = "https://www.instagram.com/the_card_doc";

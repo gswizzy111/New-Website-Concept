@@ -13,6 +13,9 @@ export const metadata: Metadata = withOg(PATH, {
   title: "How to Choose a Card Restoration Service | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
+}, {
+  src: mantleInHand,
+  alt: "A Mickey Mantle baseball card after restoration, held in a blue nitrile glove",
 });
 
 const FAQ: GuideFaq[] = [
