@@ -19,9 +19,24 @@ import { BulkSwitch } from "./bulk-switch";
 import { BULK_PLANS, bulkPriceCents, isBulkEligible } from "@/lib/bulk-pricing";
 import { PixelViewContent } from "@/components/pixel-view-content";
 import { PageHero } from "@/components/marketing/page-hero";
-import { cta } from "@/components/brand";
+import { SectionHead, cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
 import { InAppBrowserNotice } from "@/components/checkout/in-app-browser-notice";
+import { FAQ_SECTIONS, type FaqItem } from "../faq/faq-data";
+
+// Restoration questions shown under the tiers, taken word for word from the
+// FAQ (by question, so an FAQ edit shows here too).
+const RESTORATION_QUESTIONS = [
+  "What kinds of cards do you work on?",
+  "Which tier should I pick?",
+  "How will my cards be shipped back?",
+  "Are my cards insured while you have them?",
+  "Can you guarantee a grade — or a PSA 10?",
+  "What if you can't fix my card?",
+];
+const RESTORATION_FAQ: FaqItem[] = RESTORATION_QUESTIONS.flatMap((q) =>
+  FAQ_SECTIONS.flatMap((s) => s.items).filter((it) => it.q === q)
+);
 
 export const dynamic = "force-dynamic";
 
@@ -448,6 +463,42 @@ export default async function TierSelectionPage() {
       </section>
 
       <ReviewsBand title="What Our Customers Say" compact id="tier-reviews-heading" />
+
+      {/* Restoration questions, word for word from the FAQ */}
+      <section aria-labelledby="restoration-faq-heading" className="surface-chalk">
+        <div className="wrap section-y">
+          <SectionHead
+            id="restoration-faq-heading"
+            title="Questions about restoration"
+            size="md"
+            actions={
+              <Link href="/faq" className={cta({ tone: "outline", size: "md" })}>
+                All questions
+                <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+              </Link>
+            }
+          />
+          <div className="mt-8 flex max-w-4xl flex-col gap-2.5 md:mt-10">
+            {RESTORATION_FAQ.map((item) => (
+              <details
+                key={item.q}
+                className="group rounded-[18px] bg-white shadow-[0_0_0_1px_var(--line)] transition-shadow duration-200 open:shadow-[0_0_0_1.5px_var(--ink),var(--panel-shadow)] motion-reduce:transition-none"
+              >
+                <summary className="flex min-h-16 cursor-pointer list-none items-center justify-between gap-4 rounded-[18px] px-5 py-4 text-[17px] leading-snug font-bold text-ink select-none focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-cobalt md:px-6 md:text-[18px] [&::-webkit-details-marker]:hidden">
+                  <span className="flex-1">{item.q}</span>
+                  <span
+                    aria-hidden
+                    className="grid size-9 shrink-0 place-items-center rounded-full bg-chalk text-ink transition-[rotate,background-color] duration-300 ease-[var(--ease-out)] group-hover:bg-cobalt-wash group-open:rotate-45 group-open:bg-sun motion-reduce:transition-none"
+                  >
+                    <Plus className="size-4" strokeWidth={2.5} />
+                  </span>
+                </summary>
+                <p className="max-w-[65ch] px-5 pb-6 text-[16px] leading-relaxed text-ink-soft md:px-6 md:text-[17px]">{item.a}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
