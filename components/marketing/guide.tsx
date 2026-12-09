@@ -118,9 +118,10 @@ export function GuidePage({
           </article>
 
           <aside aria-label="Photos" className="flex flex-col gap-6 lg:sticky lg:top-28 lg:self-start">
-            {photos.map((p) => (
+            {photos.map((p, i) => (
               <figure key={p.src.src} className="overflow-hidden rounded-[22px] bg-white shadow-[0_2px_4px_rgb(13_18_51/0.08),0_18px_40px_-16px_rgb(13_18_51/0.3)]">
-                <Image src={p.src} alt={p.alt} sizes="(min-width: 1024px) 30vw, 92vw" className="h-auto w-full" />
+                {/* The first photo is in the first screen on desktop: don't lazy-load it */}
+                <Image src={p.src} alt={p.alt} sizes="(min-width: 1024px) 30vw, 92vw" loading={i === 0 ? "eager" : "lazy"} className="h-auto w-full" />
                 {p.caption && <figcaption className="px-4 py-3 text-sm text-ink-soft">{p.caption}</figcaption>}
               </figure>
             ))}

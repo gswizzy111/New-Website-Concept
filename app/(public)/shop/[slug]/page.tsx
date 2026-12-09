@@ -83,18 +83,26 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
       "@type": "Product",
       name: product.name,
       description: typeof product.description === "string" ? product.description.replace(/\s+/g, " ").trim() : undefined,
-      image: product.images?.length ? product.images : undefined,
+      image: product.images?.length ? product.images.map((src: string) => new URL(src, SITE).href) : undefined,
       sku: String(product.id),
       category: product.category ?? undefined,
       brand: { "@type": "Brand", name: "The Card Doc" },
-      offers: {
+      // Google needs a price above zero; the return policy restates the page's
+      // own "All sales final" line (Terms 24.2)
+      offers: product.price_cents > 0 ? {
         "@type": "Offer",
         price: (product.price_cents / 100).toFixed(2),
         priceCurrency: "USD",
         availability: inStock ? "https://schema.org/InStock" : "https://schema.org/OutOfStock",
+        itemCondition: "https://schema.org/NewCondition",
         url: `${SITE}/shop/${product.slug}`,
         seller: { "@id": ORG_ID },
-      },
+        hasMerchantReturnPolicy: {
+          "@type": "MerchantReturnPolicy",
+          applicableCountry: "US",
+          returnPolicyCategory: "https://schema.org/MerchantReturnNotPermitted",
+        },
+      } : undefined,
     },
     breadcrumbs([
       { name: "Shop Kits", path: "/shop" },

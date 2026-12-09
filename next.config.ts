@@ -35,6 +35,8 @@ const nextConfig: NextConfig = {
       { source: "/psa-prep", destination: "/prep", permanent: true },
       { source: "/card-prep", destination: "/prep", permanent: true },
       { source: "/grading-prep", destination: "/prep", permanent: true },
+      // The old Services page (its page file redirects too, but only as a 307)
+      { source: "/services", destination: "/tier-selection", permanent: true },
       // The prep guide's first address (live briefly on Dec 8, 2026)
       { source: "/guides/how-to-prep-cards-for-psa-grading", destination: "/guides/why-prep-cards-before-psa-grading", permanent: true },
     ];
