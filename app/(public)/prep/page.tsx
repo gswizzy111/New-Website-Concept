@@ -17,8 +17,8 @@ import bulbasaurDelta from "@/public/home/prep-bulbasaur-delta.jpg";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/prep", {
-  title: "PSA Prep Pricing | The Card Doc",
-  description: "Professional card submission prep. $25/card for cards under $1,500. 2% of declared value for high-value cards.",
+  title: "PSA Prep: Grading Prep for PSA, BGS & CGC | The Card Doc",
+  description: "Card grading prep before you submit to PSA, BGS or CGC: surface cleaning and submission-ready packing. $25/card under $1,500; 2% of declared value above.",
   alternates: canonical("/prep"),
 });
 
@@ -59,6 +59,7 @@ export default async function PrepPage() {
     {
       "@context": "https://schema.org",
       "@type": "Service",
+      "@id": `${SITE}/prep#service`,
       name: "PSA Prep",
       serviceType: "Trading card grading submission prep",
       description: "Grade-ready submission prep for PSA, BGS & CGC.",
@@ -73,7 +74,7 @@ export default async function PrepPage() {
         url: `${SITE}/prep`,
       },
     },
-    breadcrumbs([{ name: "PSA Prep Pricing", path: "/prep" }]),
+    breadcrumbs([{ name: "PSA Prep", path: "/prep" }]),
   ];
 
   const NOT_INCLUDED = ["Crease work", "Edge & corner work", "Dent removal", "Any restorative work"];
@@ -119,7 +120,7 @@ export default async function PrepPage() {
               </h2>
               <Print
                 src={bulbasaurDelta}
-                alt="A Ditto card (Bulbasaur, EX Delta Species) held in a black glove, with a cotton swab and cloth beside it"
+                alt="A Ditto card (Bulbasaur, EX Delta Species) held in a black glove during PSA prep, with a cotton swab and cloth beside it"
                 aspect="900/1200"
                 tilt={2.5}
                 lift
