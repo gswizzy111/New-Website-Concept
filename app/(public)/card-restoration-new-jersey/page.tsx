@@ -75,20 +75,20 @@ export default function CardRestorationNewJersey() {
         <li>Water damage and warping</li>
       </ul>
       <p>Some damage can&apos;t be fixed because material is gone or the problem was printed into the card: whitening, centering, deep scratches, chipping and factory defects among them. We never recolor, use adhesives, or add or replace material. The full list for sports and TCG cards is on <Link href="/what-we-can-fix">What We Can Fix</Link>.</p>
-      <p>Not sure about a card? DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for an honest, free read before you spend anything.</p>
+      <p>Not sure about a card? DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc<span className="sr-only"> (opens in a new tab)</span></a> on Instagram for an honest, free read before you spend anything.</p>
 
       <h2>Dropping off cards locally</h2>
       <p>If you&apos;re nearby, you don&apos;t have to mail your cards. Here&apos;s how drop-off works:</p>
       <ol>
         <li>Book your order on the site and pick your tier.</li>
         <li>Select &ldquo;I&apos;ll ship them myself&rdquo; at checkout.</li>
-        <li>Message <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram to schedule your drop-off.</li>
+        <li>Message <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc<span className="sr-only"> (opens in a new tab)</span></a> on Instagram to schedule your drop-off.</li>
       </ol>
       <p>Drop-offs are scheduled through Instagram, so message us there first.</p>
 
       <h2>Handing us cards at a card show</h2>
       <p>We also take cards in person at card shows. At our table you fill in a short drop-off form, on our tablet or on your own phone by scanning a QR code. It takes about two minutes, and nothing is paid online. You can list up to 4 cards with a tier for each, or choose 5+ Cards and we&apos;ll log them for you. Show us the saved form and we write your drop-off number on your cards.</p>
-      <p>Which shows we&apos;ll be at isn&apos;t listed on this site. Ask <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram.</p>
+      <p>Which shows we&apos;ll be at isn&apos;t listed on this site. Ask <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc<span className="sr-only"> (opens in a new tab)</span></a> on Instagram.</p>
 
       <h2>Mail-in from New York City or anywhere in the US</h2>
       <p>Most orders arrive by mail. Book on the site, then pack each card in a penny sleeve, inside a Card Saver 1 or toploader, between two pieces of rigid cardboard, wrapped and sealed in a padded mailer or small box so nothing shifts. Every card is inspected on arrival. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways). Finished cards come back in fresh penny sleeves and Card Savers. The full process is on <Link href="/how-it-works">How It Works</Link>.</p>

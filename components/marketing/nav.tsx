@@ -234,7 +234,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                               closeOnClick
                               render={<Link href={l.href} />}
                               aria-current={current ? "page" : undefined}
-                              className="flex min-h-11 flex-col justify-center rounded-[12px] px-3 py-2 outline-hidden transition-colors duration-150 data-[highlighted]:bg-chalk"
+                              className="flex min-h-11 flex-col justify-center rounded-[12px] px-3 py-2 outline-hidden transition-colors duration-150 data-[highlighted]:bg-chalk data-[highlighted]:outline-3 data-[highlighted]:outline-cobalt data-[highlighted]:-outline-offset-2"
                             >
                               <span className={`text-[15px] font-bold ${current ? "text-cobalt" : "text-ink"}`}>{l.label}</span>
                               {TAB_HINTS[l.href] && (
@@ -254,7 +254,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                         closeOnClick
                         render={<Link href={l.href} />}
                         aria-current={isCurrent(l.href) ? "page" : undefined}
-                        className="inline-flex min-h-10 items-center text-[13px] font-semibold text-ink-soft outline-hidden transition-colors duration-150 data-[highlighted]:text-ink data-[highlighted]:underline"
+                        className="inline-flex min-h-10 items-center text-[13px] font-semibold text-ink-soft rounded-[4px] outline-hidden transition-colors duration-150 data-[highlighted]:text-ink data-[highlighted]:underline data-[highlighted]:outline-3 data-[highlighted]:outline-cobalt data-[highlighted]:outline-offset-2"
                       >
                         {l.label}
                       </MenuPrimitive.LinkItem>
