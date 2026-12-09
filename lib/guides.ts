@@ -147,4 +147,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "Cracking a Graded Card Slab: Should You?",
     blurb: "Why people crack slabs, the real risks, what it costs and the alternatives.",
   },
+  {
+    href: "/guides/print-lines-and-factory-defects",
+    title: "Can Print Lines and Factory Defects Be Fixed?",
+    blurb: "Print lines, roller lines and other factory defects: why restoration can't fix them and how graders treat them.",
+  },
 ];

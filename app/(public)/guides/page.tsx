@@ -42,6 +42,7 @@ const SECTIONS: { id: SectionId; title: string; intro?: string }[] = [
 const SECTION_BY_HREF: Record<string, SectionId> = {
   "/guides/how-to-store-trading-cards": "shipping",
   "/guides/psa-grade-lower-than-expected": "grading",
+  "/guides/print-lines-and-factory-defects": "grading",
   "/guides/cracking-a-graded-card-slab": "grading",
   // Restoration
   "/guides/card-restoration": "restoration",

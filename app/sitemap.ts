@@ -112,6 +112,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/guides/cracking-a-graded-card-slab`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/case-studies`, changeFrequency: "monthly", priority: 0.7 },
     ...CASE_STUDIES.map((c) => ({ url: `${BASE}/case-studies/${c.slug}`, changeFrequency: "monthly" as const, priority: 0.6 })),
+    { url: `${BASE}/guides/print-lines-and-factory-defects`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({
