@@ -154,7 +154,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
               <div className="flex flex-wrap gap-3">
                 {images.slice(1).map((url: string, i: number) => (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img key={i} src={thumbnail(url, 96)} alt={product.name} loading="lazy" decoding="async" className="size-20 rounded-[12px] bg-white object-cover shadow-[0_0_0_1px_var(--line)] md:size-24" />
+                  <img key={i} src={thumbnail(url, 96)} alt={`${product.name}, photo ${i + 2}`} loading="lazy" decoding="async" className="size-20 rounded-[12px] bg-white object-cover shadow-[0_0_0_1px_var(--line)] md:size-24" />
                 ))}
               </div>
             )}
