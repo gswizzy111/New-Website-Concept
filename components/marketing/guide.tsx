@@ -40,6 +40,8 @@ export function GuidePage({
   ctaHref,
   ctaLabel,
   midCta = true,
+  datePublished,
+  dateModified,
   children,
 }: {
   path: string;
@@ -56,8 +58,13 @@ export function GuidePage({
   ctaLabel: string;
   /** Repeat the call to action between the article and the FAQ */
   midCta?: boolean;
+  /** First published, ISO 8601 with the New York offset (2026-12-08T22:31:43-05:00) */
+  datePublished?: string;
+  /** Last changed, ISO 8601 with the New York offset */
+  dateModified?: string;
   children: React.ReactNode;
 }) {
+  const updated = dateModified ?? datePublished;
   const [firstPhoto] = photos;
   const moreGuides = GUIDES.filter((g) => g.href !== path);
   const ctaLink = (size: "md" | "lg") => (
@@ -78,7 +85,9 @@ export function GuidePage({
         url: `${SITE}${path}`,
         mainEntityOfPage: `${SITE}${path}`,
         image: photos.map((p) => `${SITE}${p.src.src}`),
-        author: { "@id": ORG_ID },
+        ...(datePublished && { datePublished }),
+        ...(dateModified && { dateModified }),
+        author: { "@type": "Organization", "@id": ORG_ID, name: "The Card Doc", url: `${SITE}/` },
         publisher: { "@id": ORG_ID },
         inLanguage: "en-US",
       },
@@ -103,6 +112,14 @@ export function GuidePage({
             lead={lead}
             actions={ctaLink("lg")}
           />
+          {updated && (
+            <p className="hero-in mt-6 text-sm text-ink-soft" style={{ ["--d" as string]: 400 }}>
+              Updated{" "}
+              <time dateTime={updated}>
+                {new Date(updated).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "long", day: "numeric", year: "numeric" })}
+              </time>
+            </p>
+          )}
           {/* Phones and tablets: the first photo right under the hero. At lg
               and up it lives in the photo column instead; each copy is
               display:none at the other width, so screen readers and the
