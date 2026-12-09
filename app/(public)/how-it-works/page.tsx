@@ -12,7 +12,7 @@ export const metadata: Metadata = withOg("/how-it-works", {
   alternates: canonical("/how-it-works"),
   title: "How Mail-In Card Restoration & PSA Prep Works | The Card Doc",
   description:
-    "How mail-in card restoration and PSA prep work at The Card Doc in Ridgewood, NJ: ship your cards from anywhere in the US, we work by hand and ship them back.",
+    "How mail-in card restoration and PSA prep work at The Card Doc: ship your cards from anywhere in the US, we work by hand and ship them back.",
 });
 
 function List({ items }: { items: React.ReactNode[] }) {

@@ -33,7 +33,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader know my One Piece card was restored?",
-    a: "There is always a risk that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
+    a: "The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
   },
 ];
 
@@ -102,14 +102,14 @@ export default function OnePieceCardRestorationGuide() {
       <h2>Grading One Piece cards</h2>
       <p>PSA, BGS and CGC all grade One Piece cards. PSA holds the largest population of graded One Piece cards, BGS gives four subgrades (centering, corners, edges and surface), and CGC is often picked as the lower-cost option. Whichever you choose:</p>
       <ul>
-        <li><strong>Graders decide what counts as altered.</strong> There is always a risk that a grader detects the work or returns the card as altered. Each grader makes that call under its own rules.</li>
+        <li><strong>Graders decide what counts as altered.</strong> Each grader makes that call under its own rules.</li>
         <li><strong>No grade is guaranteed.</strong> Restoration can&apos;t fix centering or print lines, and those still count against the card.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
       <p>If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>How to send your One Piece cards</h2>
-      <p>The Card Doc is a mail-in restoration and grading-prep shop in Ridgewood, New Jersey, taking orders from the US and Puerto Rico.</p>
+      <p>The Card Doc is a mail-in restoration and grading-prep shop in New Jersey, taking orders from the US and Puerto Rico.</p>
       <ol>
         <li><strong>Ask first, free.</strong> DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for an honest read before you spend anything.</li>
         <li><strong>Pick a tier.</strong> Pricing is based on the card&apos;s declared value (what it&apos;s worth today, in its current condition) and the tier&apos;s turnaround, never on how damaged it is.</li>

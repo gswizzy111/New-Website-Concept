@@ -36,7 +36,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will PSA know my Pokémon card was restored?",
-    a: "There is always a risk that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
+    a: "The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
   },
   {
     q: "My card only needs a clean. Do I need restoration?",
@@ -120,7 +120,7 @@ export default function PokemonCardRestorationGuide() {
       <h2>Restoration and grading</h2>
       <p>If you plan to send the card to PSA or another grader, know this going in:</p>
       <ul>
-        <li><strong>Graders decide what counts as altered.</strong> There is always a risk that a grader detects the work or returns the card as altered. Each grader makes that call under its own rules.</li>
+        <li><strong>Graders decide what counts as altered.</strong> Each grader makes that call under its own rules.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
@@ -130,7 +130,7 @@ export default function PokemonCardRestorationGuide() {
       <p>Every card responds differently, and restoration is never risk-free. Restoration reduces damage. It doesn&apos;t erase a card&apos;s history. That&apos;s why every card is inspected on arrival before work begins. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways).</p>
 
       <h2>How to send your Pokémon cards</h2>
-      <p>The Card Doc is a mail-in restoration and grading-prep shop in Ridgewood, New Jersey, taking orders from the US and Puerto Rico.</p>
+      <p>The Card Doc is a mail-in restoration and grading-prep shop in New Jersey, taking orders from the US and Puerto Rico.</p>
       <ol>
         <li><strong>Ask first, free.</strong> DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for an honest read before you spend anything.</li>
         <li><strong>Pick a tier.</strong> Pricing is based on the card&apos;s declared value (what it&apos;s worth today, in its current condition) and the tier&apos;s turnaround, never on how damaged it is. Every tier gets the same work.</li>

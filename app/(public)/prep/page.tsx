@@ -311,7 +311,7 @@ export default async function PrepPage() {
           <nav aria-labelledby="prep-guides-heading" className="max-md:order-1 md:mt-12">
             <h2 id="prep-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
             <ul className="mt-1 flex flex-wrap gap-x-6">
-              {["/guides/is-it-ok-to-clean-cards-before-grading", "/guides/prep-vs-restoration"]
+              {["/guides/prep-vs-restoration"]
                 .flatMap((href) => GUIDES.filter((g) => g.href === href))
                 .map((g) => (
                   <li key={g.href}>

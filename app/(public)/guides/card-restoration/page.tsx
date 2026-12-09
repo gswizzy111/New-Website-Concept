@@ -122,7 +122,7 @@ export default function CardRestorationGuide() {
       <p>If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>How restoration works at The Card Doc</h2>
-      <p>The Card Doc is a mail-in restoration and grading-prep shop in Ridgewood, New Jersey, started by two collectors, Owen and Gavin, who still work on customer cards. Orders come from the US and Puerto Rico.</p>
+      <p>The Card Doc is a mail-in restoration and grading-prep shop in New Jersey, started by two collectors, Owen and Gavin, who still work on customer cards. Orders come from the US and Puerto Rico.</p>
       <ol>
         <li><strong>Ask first, free.</strong> DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for an honest read before you spend anything.</li>
         <li><strong>Pick a tier.</strong> Pricing is based on the card&apos;s declared value (what it&apos;s worth today, in its current condition) and the tier&apos;s turnaround, never on how damaged it is. Every tier gets the same work. You only pay for speed and the card value each tier accepts.</li>

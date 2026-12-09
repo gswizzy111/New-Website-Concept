@@ -101,7 +101,7 @@ export default async function IsCardRestorationWorthItGuide() {
       <h2>The grading reality</h2>
       <p>The Card Doc adds no material and only works with what&apos;s already on the card. That doesn&apos;t decide how a grader sees it. Each grader makes its own call under its own rules:</p>
       <ul>
-        <li>There is always a risk that a grader detects the work or returns the card as altered.</li>
+        <li></li>
         <li>A restored card can also come back downgraded or not graded at all.</li>
         <li>No grade is guaranteed, and nobody can honestly tell you the odds for your card.</li>
       </ul>

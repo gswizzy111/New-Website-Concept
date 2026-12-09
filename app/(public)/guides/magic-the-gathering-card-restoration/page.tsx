@@ -33,7 +33,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader know my Magic card was restored?",
-    a: "There is always a risk that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
+    a: "The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
   },
 ];
 
@@ -102,7 +102,7 @@ export default function MagicCardRestorationGuide() {
       <h2>Grading Magic cards</h2>
       <p>PSA, BGS and CGC all grade Magic cards. BGS gives four subgrades, and CGC has graded some of the earliest Magic cards in existence. Whichever you choose:</p>
       <ul>
-        <li><strong>Graders decide what counts as altered.</strong> There is always a risk that a grader detects the work or returns the card as altered. Each grader makes that call under its own rules.</li>
+        <li><strong>Graders decide what counts as altered.</strong> Each grader makes that call under its own rules.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
@@ -115,7 +115,7 @@ export default function MagicCardRestorationGuide() {
         <li><strong>Ship it in.</strong> Penny sleeve, then a Card Saver 1 or toploader, between rigid cardboard, packed so nothing shifts.</li>
         <li><strong>Evaluation.</strong> Every card is inspected on arrival. If a card only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</li>
       </ol>
-      <p>The Card Doc is a mail-in shop in Ridgewood, New Jersey, taking orders from the US and Puerto Rico. See current tiers on the <Link href="/tier-selection">card restoration page</Link>, and for holo surfaces, creases and dents in more depth, read the <Link href="/guides/pokemon-card-restoration">Pokémon card restoration guide</Link>.</p>
+      <p>The Card Doc is a mail-in shop in New Jersey, taking orders from the US and Puerto Rico. See current tiers on the <Link href="/tier-selection">card restoration page</Link>, and for holo surfaces, creases and dents in more depth, read the <Link href="/guides/pokemon-card-restoration">Pokémon card restoration guide</Link>.</p>
       <p className="text-sm text-ink-soft">
         Sources:{" "}
         <a href="https://articles.starcitygames.com/2021/03/24/three-ways-wizards-of-the-coast-can-fix-their-foil-problem/" target="_blank" rel="noopener noreferrer">Star City Games on foil curl</a>;{" "}

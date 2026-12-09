@@ -35,7 +35,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will PSA or another grader know my card was restored?",
-    a: "It might. There is always a risk that a grader detects the work or returns the card as altered. Graders can treat pressing and some other treatments as alteration, and each one decides under its own rules. We add no material and only work with what's already on the card.",
+    a: "It might. Graders can treat pressing and some other treatments as alteration, and each one decides under its own rules. We add no material and only work with what's already on the card.",
   },
   {
     q: "Can you guarantee a grade?",
@@ -111,7 +111,7 @@ export default function SportsCardRestorationGuide() {
       <h2>Restoration and grading</h2>
       <p>If you plan to grade the card, know this going in:</p>
       <ul>
-        <li><strong>Graders decide under their own rules.</strong> Grading companies can treat pressing and some other treatments as alteration. There is always a risk that a grader detects the work or returns the card as altered.</li>
+        <li><strong>Graders decide under their own rules.</strong> Grading companies can treat pressing and some other treatments as alteration. </li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
         <li><strong>You submit it yourself.</strong> We ship your card back, and you send it to PSA, BGS, CGC or any grader you choose.</li>

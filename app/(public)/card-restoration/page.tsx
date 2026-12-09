@@ -454,7 +454,7 @@ export default async function CardRestorationPage() {
           <div className="lg:col-start-1 lg:row-start-1">
             <p className="hero-in eyebrow mb-4 inline-flex items-center gap-2.5 text-sun">
               <span aria-hidden className="h-[3px] w-6 rounded-full bg-sun" />
-              The Card Doc · Ridgewood, NJ
+              The Card Doc
             </p>
             <h1
               id="hero-heading"
@@ -767,57 +767,6 @@ export default async function CardRestorationPage() {
         </div>
       </section>
 
-      {/* ── Grading: the graders decide ── */}
-      <section aria-labelledby="grading-heading" className="surface-white">
-        <div className="wrap py-16 md:py-24">
-          <div data-reveal className="surface-sun grid gap-x-14 gap-y-8 rounded-2xl p-6 sm:p-8 md:p-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
-            <div>
-              <h2 id="grading-heading" className="display-md text-ink">
-                Graders decide what counts as altered
-              </h2>
-              <p className="mt-5 max-w-[44ch] text-[17px] leading-relaxed text-ink">
-                Cards can be flagged as altered: professional graders can detect restoration and may give an &apos;Altered&apos; designation. Graders make their own call under their own rules.
-              </p>
-            </div>
-            <dl className="divide-y divide-ink/15 border-y border-ink/15 text-[15px] leading-relaxed text-ink md:text-base">
-              {NO_MATERIAL && (
-                <div className="py-4">
-                  <dt className="label-caps text-[15px] text-cobalt-deep">What we do</dt>
-                  <dd className="mt-1">{NO_MATERIAL}</dd>
-                </div>
-              )}
-              {NO_GUARANTEE && (
-                <div className="py-4">
-                  <dt className="label-caps text-[15px] text-cobalt-deep">{NO_GUARANTEE.q}</dt>
-                  <dd className="mt-1">{NO_GUARANTEE.a}</dd>
-                </div>
-              )}
-              {IF_ALTERED && (
-                <div className="py-4">
-                  <dt className="label-caps text-[15px] text-cobalt-deep">{IF_ALTERED.q}</dt>
-                  <dd className="mt-1">{IF_ALTERED.a}</dd>
-                </div>
-              )}
-              <div className="py-4">
-                <dt className="label-caps text-[15px] text-cobalt-deep">Personal collection</dt>
-                <dd className="mt-1">
-                  Let us know if a card is strictly for your Personal Collection (not being graded) so we know which techniques are on the table.
-                </dd>
-              </div>
-              <div className="py-4">
-                <dt className="label-caps text-[15px] text-cobalt-deep">The fine print</dt>
-                <dd className="mt-1">
-                  Our{" "}
-                  <Link href="/terms" className="font-bold underline decoration-2 underline-offset-4">
-                    Terms of Service
-                  </Link>{" "}
-                  spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.
-                </dd>
-              </div>
-            </dl>
-          </div>
-        </div>
-      </section>
 
       {/* ── Reviews: the customers' own words ── */}
       {REVIEW_PICKS.length > 0 && (
@@ -912,7 +861,6 @@ export default async function CardRestorationPage() {
                 { href: "/guides/card-dents-and-corner-lifts", title: "Card Dents and Corner Lifts: What Restoration Can Fix" },
                 { href: "/guides/pokemon-card-restoration", title: "Pokémon Card Restoration and Repair" },
                 { href: "/guides/sports-card-restoration", title: "Sports Card Restoration: Baseball, Vintage and Modern" },
-                { href: "/guides/psa-altered-cards", title: "Does PSA Detect Restoration? What Graders Call Altered" },
                 { href: "/guides/how-to-choose-a-card-restoration-service", title: "How to Choose a Card Restoration Service" },
                 { href: "/before-and-after", title: "Before and after" },
                 { href: "/videos", title: "Videos" },

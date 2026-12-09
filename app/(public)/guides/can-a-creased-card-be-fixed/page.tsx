@@ -30,7 +30,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader be able to tell?",
-    a: "There is always a risk that a grader detects the work or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides under its own rules what counts as altered.",
+    a: "The Card Doc adds no material and only works with what's already on the card, but each grader decides under its own rules what counts as altered.",
   },
   {
     q: "Should I try to get the crease out myself first?",
@@ -89,7 +89,7 @@ export default function CreasedCardGuide() {
       <h2>Creases and grading</h2>
       <p>If the goal is a graded slab, know this before you send anything:</p>
       <ul>
-        <li><strong>Graders decide for themselves.</strong> There is always a risk that a grader such as PSA detects the work or returns the card as altered. Each grader makes its own call under its own rules.</li>
+        <li><strong>Graders decide for themselves.</strong> Each grader makes its own call under its own rules.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a PSA 10 or any specific grade.</li>
       </ul>
       <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>

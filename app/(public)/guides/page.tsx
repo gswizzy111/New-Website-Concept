@@ -41,7 +41,6 @@ const SECTIONS: { id: SectionId; title: string; intro?: string }[] = [
  */
 const SECTION_BY_HREF: Record<string, SectionId> = {
   "/guides/how-to-store-trading-cards": "shipping",
-  "/guides/psa-grade-lower-than-expected": "grading",
   "/guides/print-lines-and-factory-defects": "grading",
   "/guides/cracking-a-graded-card-slab": "grading",
   // Restoration
@@ -64,13 +63,8 @@ const SECTION_BY_HREF: Record<string, SectionId> = {
   "/guides/prep-vs-restoration": "restoration",
   // Grading and prep
   "/guides/why-prep-cards-before-psa-grading": "grading",
-  "/guides/is-it-ok-to-clean-cards-before-grading": "grading",
-  "/guides/psa-grading-scale": "grading",
-  "/guides/psa-vs-bgs-vs-cgc-vs-tag": "grading",
-  "/guides/psa-altered-cards": "grading",
   // Shipping, storing and buying
   "/guides/how-to-ship-trading-cards": "shipping",
-  "/guides/how-to-tell-if-a-card-was-restored": "shipping",
   "/guides/diy-card-restoration-kit-vs-professional": "shipping",
 };
 

@@ -96,7 +96,7 @@ export default function SurfaceDirtGuide() {
 
       <h2>Results and the honest part</h2>
       <p>Every card responds differently, and results vary. Prep makes a card submission-ready. It doesn&apos;t change its physical condition, so a crease, dent or worn corner is still there after a clean.</p>
-      <p>Graders make their own call, so no grade is ever guaranteed. Each grader also decides what counts as altered under its own rules, and with restoration there is always a risk that a grader detects the work or returns a card as altered.</p>
+      <p>Graders make their own call, so no grade is ever guaranteed. Each grader also decides what counts as altered under its own rules.</p>
 
       <h2>How prep works at The Card Doc</h2>
       <p>Each card is cleaned and inspected, then returned in a fresh penny sleeve and Card Saver, ready for you to submit to PSA, BGS, CGC or any grader yourself. Prep pricing is per card, based on declared value, and prep is available to customers in the US and Puerto Rico. If we find damage while prepping, we let you know and you decide whether to add restoration.</p>

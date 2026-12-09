@@ -34,7 +34,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader know a scratch was worked on?",
-    a: "There is always a risk that a grader detects restoration or returns a card as altered. Each grader decides what counts as altered under its own rules, and no grade is ever guaranteed.",
+    a: "Each grader decides what counts as altered under its own rules, and no grade is ever guaranteed.",
   },
 ];
 
@@ -90,7 +90,7 @@ export default function CardScratchesGuide() {
 
       <h2>Results and grading</h2>
       <p>Every card responds differently. Results vary, and restoration is never risk-free. Surface is one of the things graders judge, so any scratch that remains is part of what they see.</p>
-      <p>Graders decide for themselves what counts as altered, each under its own rules. There is always a risk that a grader detects restoration or returns a card as altered, and nobody can honestly promise a PSA 10 or any specific grade.</p>
+      <p>Graders decide for themselves what counts as altered, each under its own rules. </p>
       <p>See the full lists on <Link href="/what-we-can-fix">What We Can Fix</Link>, read the <Link href="/guides/card-restoration">card restoration guide</Link>, or see current tiers on the <Link href="/tier-selection">card restoration page</Link>.</p>
     </GuidePage>
   );

@@ -509,7 +509,6 @@ export default async function TierSelectionPage() {
                 "/guides/card-restoration",
                 "/guides/card-restoration-cost",
                 "/guides/how-long-does-card-restoration-take",
-                "/guides/psa-altered-cards",
                 "/guides/is-card-restoration-worth-it",
               ]
                 .flatMap((href) => GUIDES.filter((g) => g.href === href))

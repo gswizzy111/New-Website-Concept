@@ -21,11 +21,7 @@ export const metadata: Metadata = withOg(PATH, {
 const FAQ: GuideFaq[] = [
   {
     q: "What is the best card restoration service?",
-    a: "The best one for your card is the one that answers the hard questions clearly and in writing: what it adds to a card, what happens if a card can't be improved, how cards are insured, and what it says about grading. Be wary of any service that promises undetectable work or a guaranteed grade.",
-  },
-  {
-    q: "Can a restorer guarantee PSA won't detect the work?",
-    a: "No. Graders decide for themselves what counts as restored or altered, and their rules can change. Anyone promising undetectable work is promising something that isn't theirs to promise.",
+    a: "The best one for your card is the one that answers the hard questions clearly and in writing: what it adds to a card, what happens if a card can't be improved, how cards are insured. Be wary of any service that promises a guaranteed grade.",
   },
   {
     q: "Should I send photos before I choose a restorer?",
@@ -66,12 +62,10 @@ export default function ChooseRestorationServiceGuide() {
         <li><strong>Are your terms written down?</strong> Pricing, refunds, cancellation, risk and liability belong in written terms you can read before paying, not scattered across direct messages.</li>
         <li><strong>Will you photograph my card?</strong> Ask whether they take photos when the card arrives and when the work is done. Either way, take your own dated photos of the front, back, corners and edges before you ship.</li>
         <li><strong>What is the turnaround, and when does it start?</strong> Ask whether the clock starts at order, delivery or check-in, whether shipping time is included, and whether the number is an estimate or a promise.</li>
-        <li><strong>How do you talk about grading?</strong> This is the most telling question. Graders such as PSA, BGS and CGC decide for themselves what counts as restored or altered. An honest restorer tells you that detection is possible and that no grade is guaranteed.</li>
       </ol>
 
       <h2>Red flags</h2>
       <ul>
-        <li>Promises that the work is &ldquo;undetectable&rdquo; or &ldquo;grader-proof.&rdquo;</li>
         <li>A guaranteed grade, a guaranteed PSA 10 or a guaranteed increase in value.</li>
         <li>Vague answers about what goes onto the card, or refusal to say.</li>
         <li>No written terms, or terms that only exist in a chat thread.</li>
@@ -82,7 +76,7 @@ export default function ChooseRestorationServiceGuide() {
       <p>None of these prove a restorer is dishonest. Together, they tell you how much you&apos;re being asked to take on faith.</p>
 
       <h2>How The Card Doc answers these</h2>
-      <p>The Card Doc is a mail-in restoration and grading-prep shop in Ridgewood, New Jersey. Here are our answers to the same checklist, taken from our <Link href="/faq">FAQ</Link>, <Link href="/how-it-works">How It Works</Link> and <Link href="/terms">Terms of Service</Link>.</p>
+      <p>The Card Doc is a mail-in restoration and grading-prep shop in New Jersey. Here are our answers to the same checklist, taken from our <Link href="/faq">FAQ</Link>, <Link href="/how-it-works">How It Works</Link> and <Link href="/terms">Terms of Service</Link>.</p>
       <ul>
         <li><strong>What we add:</strong> nothing. We never recolor or repaint, apply adhesives, or add or replace material.</li>
         <li><strong>Our methods:</strong> surface cleaning, crease reduction, controlled humidity treatment, precision heat pressing and precision tool work, chosen card by card. Not every card needs every one.</li>
@@ -91,7 +85,7 @@ export default function ChooseRestorationServiceGuide() {
         <li><strong>Written terms:</strong> our <Link href="/terms">Terms of Service</Link> are public, and you sign them at checkout.</li>
         <li><strong>Photos:</strong> when we open your package, we log every card and take &ldquo;before&rdquo; photos. Our Terms don&apos;t promise before-and-after photos of every card, so keep your own too.</li>
         <li><strong>Turnaround:</strong> estimates start when your order reaches Cards Received (or on arrival for Fast Pass) and don&apos;t include shipping time. They are estimates, not deadlines.</li>
-        <li><strong>Grading:</strong> there is always a risk that a grader detects restoration or returns a card as altered. We never guarantee a grade. We don&apos;t submit cards to graders for you; they come back in a fresh penny sleeve and Card Saver for you to submit yourself.</li>
+        <li><strong>Grading:</strong> We never guarantee a grade. We don&apos;t submit cards to graders for you; they come back in a fresh penny sleeve and Card Saver for you to submit yourself.</li>
         <li><strong>Asking first:</strong> DM photos of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for a free, honest read before you spend anything.</li>
       </ul>
       <p>For what restoration can and can&apos;t fix, read the <Link href="/guides/card-restoration">card restoration guide</Link>. When you&apos;re ready, see current tiers and availability on the <Link href="/tier-selection">card restoration page</Link>.</p>

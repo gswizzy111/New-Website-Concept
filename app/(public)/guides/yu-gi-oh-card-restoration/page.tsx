@@ -33,7 +33,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader know my Yu-Gi-Oh! card was restored?",
-    a: "There is always a risk that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
+    a: "The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
   },
 ];
 
@@ -104,7 +104,7 @@ export default function YuGiOhCardRestorationGuide() {
       <h2>Grading Yu-Gi-Oh! cards</h2>
       <p>PSA, BGS and CGC all grade Yu-Gi-Oh! cards. PSA has the largest Yu-Gi-Oh! buyer pool, BGS gives four subgrades and its Black Label for a perfect card, and CGC is often picked as the lower-cost option. For older cards, the 1st Edition stamp is where much of the value sits, and a twenty-year-old card in true Near Mint shape is scarce. Whichever grader you choose:</p>
       <ul>
-        <li><strong>Graders decide what counts as altered.</strong> There is always a risk that a grader detects the work or returns the card as altered. Each grader makes that call under its own rules.</li>
+        <li><strong>Graders decide what counts as altered.</strong> Each grader makes that call under its own rules.</li>
         <li><strong>No grade is guaranteed.</strong> Nobody can honestly promise a specific grade.</li>
         <li><strong>Restoration can make things worse.</strong> Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</li>
       </ul>
@@ -117,7 +117,7 @@ export default function YuGiOhCardRestorationGuide() {
         <li><strong>Ship it in.</strong> A sleeve that fits, then a Card Saver 1 or toploader, between rigid cardboard, packed so nothing shifts.</li>
         <li><strong>Evaluation.</strong> Every card is inspected on arrival. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways).</li>
       </ol>
-      <p>The Card Doc is a mail-in shop in Ridgewood, New Jersey, taking orders from the US and Puerto Rico. See current tiers on the <Link href="/tier-selection">card restoration page</Link>, and for creases, dents and holo work in more depth, read the <Link href="/guides/pokemon-card-restoration">Pokémon card restoration guide</Link>.</p>
+      <p>The Card Doc is a mail-in shop in New Jersey, taking orders from the US and Puerto Rico. See current tiers on the <Link href="/tier-selection">card restoration page</Link>, and for creases, dents and holo work in more depth, read the <Link href="/guides/pokemon-card-restoration">Pokémon card restoration guide</Link>.</p>
       <p className="text-sm text-ink-soft">
         Sources:{" "}
         <a href="https://www.tcgstacked.com/yugioh/guides/sleeves-and-sizes" target="_blank" rel="noopener noreferrer">TCG Stacked, Yu-Gi-Oh! card sizes</a>;{" "}

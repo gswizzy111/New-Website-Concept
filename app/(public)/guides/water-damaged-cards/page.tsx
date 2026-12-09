@@ -87,7 +87,7 @@ export default function WaterDamageGuide() {
 
       <h2>Restoration and grading</h2>
       <p>Every card responds differently. Results vary, and restoration is never risk-free. Our <Link href="/terms">Terms of Service</Link> spell it out: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</p>
-      <p>If you plan to grade the card, graders decide for themselves what counts as altered, each under its own rules. There is always a risk that a grader detects restoration or returns a card as altered, and no grade is ever guaranteed. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
+      <p>If you plan to grade the card, graders decide for themselves what counts as altered, each under its own rules. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>Before you order</h2>
       <p>DM a photo of the front, back and close-ups of the damage to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram for a free, honest read. Pricing is based on the card&apos;s declared value and the tier&apos;s turnaround, never on how damaged it is. See current tiers on the <Link href="/tier-selection">card restoration page</Link>, or read the <Link href="/guides/card-restoration">card restoration guide</Link>.</p>

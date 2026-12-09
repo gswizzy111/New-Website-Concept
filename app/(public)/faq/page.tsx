@@ -120,7 +120,7 @@ export default function FAQPage() {
           <nav aria-labelledby="faq-guides-heading" className="mt-14 border-t border-line pt-8 md:mt-16">
             <h2 id="faq-guides-heading" className="label-caps text-[13px] text-ink-soft">Related guides</h2>
             <ul className="mt-1 flex flex-wrap gap-x-6">
-              {["/guides/how-to-choose-a-card-restoration-service", "/guides/psa-altered-cards"]
+              {["/guides/how-to-choose-a-card-restoration-service"]
                 .flatMap((href) => GUIDES.filter((g) => g.href === href))
                 .map((g) => (
                   <li key={g.href}>

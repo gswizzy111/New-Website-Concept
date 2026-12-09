@@ -114,7 +114,6 @@ export const ORGANIZATION = {
       logo: `${SITE}/card-doctor.jpg`,
       image: `${SITE}/og-image.jpg`,
       description: "Expert card restoration & PSA prep — every card treated like it's worth a fortune.",
-      address: { "@type": "PostalAddress", addressLocality: "Ridgewood", addressRegion: "NJ", addressCountry: "US" },
       areaServed: [{ "@type": "Country", name: "United States" }, { "@type": "Place", name: "Puerto Rico" }],
       knowsAbout: [
         "Trading card restoration",

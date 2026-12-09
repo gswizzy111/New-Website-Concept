@@ -53,16 +53,6 @@ export const GUIDES: readonly GuideLink[] = [
     blurb: "What each service does, which one your card needs, and what to book if you're not sure.",
   },
   {
-    href: "/guides/is-it-ok-to-clean-cards-before-grading",
-    title: "Is It OK to Clean Cards Before Grading?",
-    blurb: "Where PSA, CGC and TAG draw the line between removing dust, fingerprints and oils and altering a card.",
-  },
-  {
-    href: "/guides/psa-altered-cards",
-    title: "Does PSA Detect Restoration? What Graders Call Altered",
-    blurb: "What PSA, CGC and Beckett publish about altered cards, pressing and cleaning.",
-  },
-  {
     href: "/guides/how-to-choose-a-card-restoration-service",
     title: "How to Choose a Card Restoration Service",
     blurb: "Questions to ask any restorer, red flags to watch for, and how The Card Doc answers them.",
@@ -76,11 +66,6 @@ export const GUIDES: readonly GuideLink[] = [
     href: "/guides/how-to-ship-trading-cards",
     title: "How to Ship Trading Cards Safely",
     blurb: "How to pack cards so they arrive the way they left, plus shipping and insurance for orders.",
-  },
-  {
-    href: "/guides/psa-grading-scale",
-    title: "PSA Grading Scale Explained",
-    blurb: "Every PSA grade from 1 to 10, half grades, qualifiers, and what prep can and can't change.",
   },
   {
     href: "/guides/can-card-whitening-be-fixed",
@@ -103,11 +88,6 @@ export const GUIDES: readonly GuideLink[] = [
     blurb: "Surface dirt, wax residue and stains: what cleaning can remove and when prep is enough.",
   },
   {
-    href: "/guides/psa-vs-bgs-vs-cgc-vs-tag",
-    title: "PSA vs BGS vs CGC vs TAG: Which Grading Company Is Best?",
-    blurb: "Grading scales, top labels, altered-card policies and where each grader is popular.",
-  },
-  {
     href: "/guides/one-piece-card-restoration",
     title: "One Piece Card Restoration",
     blurb: "Factory centering, print lines and condition on One Piece cards, and when prep fits better.",
@@ -128,19 +108,9 @@ export const GUIDES: readonly GuideLink[] = [
     blurb: "When a kit makes sense, when to send a card in, and the risks either way.",
   },
   {
-    href: "/guides/how-to-tell-if-a-card-was-restored",
-    title: "How to Tell If a Card Was Restored or Pressed",
-    blurb: "What buyers should look for and ask before buying a card that may have been restored.",
-  },
-  {
     href: "/guides/how-to-store-trading-cards",
     title: "How to Store Trading Cards",
     blurb: "Sleeves, toploaders, binders, humidity and light: how to keep cards from picking up damage.",
-  },
-  {
-    href: "/guides/psa-grade-lower-than-expected",
-    title: "PSA Grade Lower Than Expected? Your Options",
-    blurb: "PSA Review, keeping or selling, cracking and resubmitting, and what to do differently next time.",
   },
   {
     href: "/guides/cracking-a-graded-card-slab",

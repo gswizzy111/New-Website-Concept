@@ -84,7 +84,7 @@ export default function WhiteningGuide() {
 
       <h2>Results, grading and the honest part</h2>
       <p>Every card responds differently. Results vary, and restoration is never risk-free. When a card is graded, it&apos;s judged on its centering, corners, edges and surface, so whitening on an edge or corner is still part of what the grader sees after any other work is done.</p>
-      <p>Graders also decide for themselves what counts as altered, each under its own rules. There is always a risk that a grader detects restoration or returns a card as altered, and no grade is ever guaranteed. If a card&apos;s original graded status matters more to you than how it looks, restoration may not be the right call.</p>
+      <p>Graders also decide for themselves what counts as altered, each under its own rules. If a card&apos;s original graded status matters more to you than how it looks, restoration may not be the right call.</p>
 
       <h2>Before you order</h2>
       <p>Every card is inspected on arrival. If we can&apos;t improve a restoration card, we refund the service cost and ship it back untouched (you cover shipping both ways). If a card only needs a clean, we downgrade it to Prep so you don&apos;t overpay.</p>

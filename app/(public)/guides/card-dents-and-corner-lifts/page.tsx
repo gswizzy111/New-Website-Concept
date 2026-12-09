@@ -29,7 +29,7 @@ const FAQ: GuideFaq[] = [
   },
   {
     q: "Will a grader know the dent was fixed?",
-    a: "There is always a risk that a grader detects the work or returns the card as altered. Each grader decides what counts as altered under its own rules, and no grade is guaranteed.",
+    a: "Each grader decides what counts as altered under its own rules, and no grade is guaranteed.",
   },
   {
     q: "Does a bigger dent cost more to fix?",
@@ -90,7 +90,7 @@ export default function CardDentsAndCornerLiftsGuide() {
       <p>Every card responds differently. Results vary, and restoration is never risk-free. Restoration reduces damage. It doesn&apos;t erase a card&apos;s history. Our <Link href="/terms">Terms of Service</Link> spell out the risk: restoration can permanently change a card, reveal or worsen existing damage, and reduce its value.</p>
 
       <h2>Grading: the grader decides</h2>
-      <p>If you plan to grade the card, the grader makes the call, not us. There is always a risk that a grader detects the work or returns the card as altered, and each grader decides what counts as altered under its own rules. No grade is guaranteed.</p>
+      <p>If you plan to grade the card, the grader makes the call, not us. No grade is guaranteed.</p>
       <p>If a card does come back altered, the fallback is to crack it out and sell it raw, telling the buyer it was restored. It&apos;s still in better condition than when it was sent in. If a card is only for your personal collection, say so in your order notes so we know which techniques are on the table.</p>
 
       <h2>Before you send a dented card</h2>

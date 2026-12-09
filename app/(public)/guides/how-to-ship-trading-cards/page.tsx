@@ -73,7 +73,7 @@ export default function HowToShipTradingCardsGuide() {
         <li><strong>Buy a prepaid shipping label (recommended).</strong> We generate a prepaid label and email it to you. Print, tape it on, and drop it off. Includes tracking. Insured shipping and signature confirmation are optional add-ons at checkout. The price covers shipping to us and return shipping back to you.</li>
         <li><strong>Ship them yourself.</strong> Use your own carrier and packaging. We&apos;ll send you our shipping address after checkout. Be sure to use a tracked, insured method. You pay for the return trip when you order. We recommend USPS Priority Mail.</li>
       </ul>
-      <p>Local to Ridgewood, NJ? Book on the site, select &ldquo;I&apos;ll ship them myself&rdquo; at checkout, then message <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram to schedule your drop-off.</p>
+      <p>Local to North Jersey? Book on the site, select &ldquo;I&apos;ll ship them myself&rdquo; at checkout, then message <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram to schedule your drop-off.</p>
 
       <h2>Tracking, signature and declared value</h2>
       <p>If you ship on your own, three carrier features are worth knowing:</p>
