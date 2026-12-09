@@ -82,4 +82,24 @@ export const GUIDES: readonly GuideLink[] = [
     title: "PSA Grading Scale Explained",
     blurb: "Every PSA grade from 1 to 10, half grades, qualifiers, and what prep can and can't change.",
   },
+  {
+    href: "/guides/can-card-whitening-be-fixed",
+    title: "Can Card Whitening Be Fixed?",
+    blurb: "Why edge and corner whitening can't be restored, and what to do instead.",
+  },
+  {
+    href: "/guides/card-scratches",
+    title: "Can Scratches Be Removed from a Card?",
+    blurb: "Which scratches restoration can reduce, which it can't, and holo surfaces.",
+  },
+  {
+    href: "/guides/water-damaged-cards",
+    title: "Can Water-Damaged or Warped Cards Be Fixed?",
+    blurb: "What restoration can do for water damage and warping, and what it can't.",
+  },
+  {
+    href: "/guides/card-surface-dirt-and-stains",
+    title: "Can Dirt and Stains Be Cleaned Off a Card?",
+    blurb: "Surface dirt, wax residue and stains: what cleaning can remove and when prep is enough.",
+  },
 ];

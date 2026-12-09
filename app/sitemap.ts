@@ -95,6 +95,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/card-restoration-new-jersey`, changeFrequency: "monthly", priority: 0.8 },
     { url: `${BASE}/guides/how-to-ship-trading-cards`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/psa-grading-scale`, changeFrequency: "monthly", priority: 0.7 },
+    { url: `${BASE}/guides/can-card-whitening-be-fixed`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${BASE}/guides/card-scratches`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${BASE}/guides/water-damaged-cards`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${BASE}/guides/card-surface-dirt-and-stains`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({
