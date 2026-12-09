@@ -28,6 +28,10 @@ const FAQ: GuideFaq[] = [
     a: "No. Whitening means material is gone from the edge or corner, and restoration can't put it back. Edge lifts and corner lifts are different: those can be worked on.",
   },
   {
+    q: "Can you restore vintage Base Set, Jungle or Fossil Pokémon cards?",
+    a: "Yes. Vintage and modern are both welcome, including wax-residue cleanup on vintage cards. Lifts, dents, light to moderate creases and dirty surfaces can be worked on. Whitening and chipping on the edges can't be fixed, because that material is gone.",
+  },
+  {
     q: "Will PSA know my Pokémon card was restored?",
     a: "There is always a risk that a grader detects restoration or returns the card as altered. The Card Doc adds no material and only works with what's already on the card, but each grader decides what counts as altered under its own rules.",
   },
@@ -83,6 +87,21 @@ export default function PokemonCardRestorationGuide() {
 
       <h2>Holo surfaces</h2>
       <p>Holo cards show fingerprints, film and fine dust easily under bright, angled light. On holo Pokémon cards, we can clean the surface, polish the holo, and work on holo lifting and blistering. Deep scratching can&apos;t be fixed.</p>
+
+      <h2>Vintage Pokémon cards: Base Set, Jungle, Fossil and 1st Edition</h2>
+      <p>Vintage Pokémon usually means the Wizards of the Coast era: Base Set, Jungle, Fossil and the sets around them, including 1st Edition and shadowless printings. <a href="https://cgccards.com/news/article/11535" target="_blank" rel="noopener noreferrer">CGC describes shadowless cards</a> as ones that &quot;lacked a drop shadow border around the Pokémon&apos;s art box.&quot; On these cards, condition carries a lot of weight.</p>
+      <p><a href="https://www.psacard.com/articles/articleview/8911/psa-set-registry-collecting-1999-poke-mon-1st-edition-gaming-card-base-series-started-all" target="_blank" rel="noopener noreferrer">PSA&apos;s article on collecting the 1999 1st Edition Base Set</a> explains why. Many 1st Edition cards had condition issues straight out of the packs, scratching on holo surfaces can be a problem, and because the backs are blue, &quot;you do see a lot of cards where there&apos;s terrible whitening or chipping&quot; on the edges. The article also notes that some cards are extremely hard to find in mint condition with perfect centering, which helps explain rising demand for PSA 9 and PSA 10 copies.</p>
+      <p>On a vintage card, the TCG list covers the same damage it covers on any other card:</p>
+      <ul>
+        <li>Edge lifts and corner lifts</li>
+        <li>Dents, dimples and dings</li>
+        <li>Surface cleaning: dirt, dust, grime, fingerprints and residue, including wax-residue cleanup on vintage cards</li>
+        <li>Creases: light to moderate creases reduced or eliminated; deep creases only reduced</li>
+        <li>Holo lifting, blistering and polishing</li>
+      </ul>
+      <p>The damage vintage collectors see most, whitening and chipping on those blue edges, is the part restoration can&apos;t fix. That material is gone, and nothing puts it back. Centering and deep scratching can&apos;t be fixed either.</p>
+      <p>The Base Set Charmander (46/102) shown on this page is a real vintage result: worn and bent before, then the same card after restoration, side by side.</p>
+      <p>Before you grade or sell a restored vintage card, remember that graders decide what counts as altered, each under its own rules, and there is always a risk the card comes back altered. If you sell a restored card, tell the buyer it was restored.</p>
 
       <h2>What restoration can&apos;t fix on Pokémon cards</h2>
       <ul>
