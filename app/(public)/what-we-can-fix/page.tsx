@@ -276,9 +276,13 @@ export default function WhatWeCanFixPage() {
             </div>
           </div>
 
-          <div className="mt-8 flex md:mt-10 md:justify-end">
+          <div className="mt-8 flex flex-wrap gap-3.5 md:mt-10 md:justify-end md:gap-4">
             <Link href="/tier-selection" className={cta({ size: "lg" })}>
               Book Restoration
+              <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+            </Link>
+            <Link href="/prep" className={cta({ tone: "outline-light", size: "lg" })}>
+              PSA Prep Pricing
               <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
             </Link>
           </div>
@@ -336,11 +340,20 @@ export default function WhatWeCanFixPage() {
                   Book Restoration
                   <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
                 </Link>
+                <Link href="/prep" className={cta({ tone: "outline-light", size: "lg" })}>
+                  PSA Prep Pricing
+                  <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+                </Link>
                 <a href={INSTAGRAM} target="_blank" rel="noopener noreferrer" className={cta({ tone: "outline-light", size: "lg" })}>
                   <Camera aria-hidden className="size-5" strokeWidth={1.75} />
                   DM us on Instagram
                   <span className="sr-only">(opens in a new tab)</span>
                 </a>
+                <p className="basis-full text-[15px] text-on-dark-muted">
+                  <Link href="/guides/card-restoration" className="font-semibold underline decoration-sun decoration-2 underline-offset-4 hover:text-white">
+                    Card restoration guide
+                  </Link>
+                </p>
               </>
             }
           />
