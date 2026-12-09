@@ -5,15 +5,28 @@ import { PageHero } from "@/components/marketing/page-hero";
 import { JsonLd } from "@/components/seo/json-ld";
 import { cta } from "@/components/brand";
 import { ORG_ID, SITE, breadcrumbs } from "@/lib/seo";
+import { GUIDES } from "@/lib/guides";
 
 /**
  * A long-form guide page (/guides/*): header, real photos, the article, an
- * FAQ and one call to action. Search engines get Article, FAQPage and
- * BreadcrumbList data built from the same content readers see.
+ * FAQ, the call to action and links to the other guides. Search engines get
+ * Article, FAQPage and BreadcrumbList data built from the same content
+ * readers see.
  */
 
 export type GuideFaq = { q: string; a: string };
 export type GuidePhoto = { src: StaticImageData; alt: string; caption?: string };
+
+const PANEL_SHADOW = "shadow-[0_2px_4px_rgb(13_18_51/0.08),0_18px_40px_-16px_rgb(13_18_51/0.3)]";
+
+function GuideFigure({ photo, sizes, className = "" }: { photo: GuidePhoto; sizes: string; className?: string }) {
+  return (
+    <figure className={`overflow-hidden rounded-[22px] bg-white ${PANEL_SHADOW} ${className}`}>
+      <Image src={photo.src} alt={photo.alt} sizes={sizes} className="h-auto w-full" />
+      {photo.caption && <figcaption className="px-4 py-3 text-sm text-ink-soft">{photo.caption}</figcaption>}
+    </figure>
+  );
+}
 
 export function GuidePage({
   path,
@@ -26,6 +39,7 @@ export function GuidePage({
   faq,
   ctaHref,
   ctaLabel,
+  midCta = true,
   children,
 }: {
   path: string;
@@ -40,8 +54,19 @@ export function GuidePage({
   faq: GuideFaq[];
   ctaHref: string;
   ctaLabel: string;
+  /** Repeat the call to action between the article and the FAQ */
+  midCta?: boolean;
   children: React.ReactNode;
 }) {
+  const [firstPhoto] = photos;
+  const moreGuides = GUIDES.filter((g) => g.href !== path);
+  const ctaLink = (size: "md" | "lg") => (
+    <Link href={ctaHref} className={cta({ size })}>
+      {ctaLabel}
+      <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
+    </Link>
+  );
+
   const data = {
     "@context": "https://schema.org",
     "@graph": [
@@ -76,13 +101,15 @@ export function GuidePage({
             eyebrow="Guide"
             title={title}
             lead={lead}
-            actions={
-              <Link href={ctaHref} className={cta({ size: "lg" })}>
-                {ctaLabel}
-                <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
-              </Link>
-            }
+            actions={ctaLink("lg")}
           />
+          {/* Phones and tablets: the first photo right under the hero. At lg
+              and up it lives in the photo column instead; each copy is
+              display:none at the other width, so screen readers and the
+              (lazy) image loader only ever see one. */}
+          {firstPhoto && (
+            <GuideFigure photo={firstPhoto} sizes="(min-width: 640px) 36rem, 92vw" className="mt-10 max-w-xl lg:hidden" />
+          )}
         </div>
       </section>
 
@@ -99,6 +126,8 @@ export function GuidePage({
           >
             {children}
 
+            {midCta && <div className="mt-10 border-t border-line pt-8">{ctaLink("md")}</div>}
+
             <h2 id="guide-faq">Questions</h2>
             <dl className="divide-y divide-line border-y border-line">
               {faq.map(({ q, a }) => (
@@ -109,24 +138,54 @@ export function GuidePage({
               ))}
             </dl>
 
-            <div className="mt-12">
-              <Link href={ctaHref} className={cta({ size: "lg" })}>
-                {ctaLabel}
-                <ArrowRight aria-hidden className="size-5" strokeWidth={2} />
-              </Link>
-            </div>
+            <div className="mt-12">{ctaLink("lg")}</div>
           </article>
 
-          <aside aria-label="Photos" className="flex flex-col gap-6 lg:sticky lg:top-28 lg:self-start">
-            {photos.map((p) => (
-              <figure key={p.src.src} className="overflow-hidden rounded-[22px] bg-white shadow-[0_2px_4px_rgb(13_18_51/0.08),0_18px_40px_-16px_rgb(13_18_51/0.3)]">
-                <Image src={p.src} alt={p.alt} sizes="(min-width: 1024px) 30vw, 92vw" className="h-auto w-full" />
-                {p.caption && <figcaption className="px-4 py-3 text-sm text-ink-soft">{p.caption}</figcaption>}
-              </figure>
+          <aside
+            aria-label="Photos"
+            className={`${photos.length > 1 ? "flex" : "hidden lg:flex"} flex-col gap-6 lg:sticky lg:top-28 lg:self-start`}
+          >
+            {photos.map((p, i) => (
+              <GuideFigure
+                key={p.src.src}
+                photo={p}
+                sizes="(min-width: 1024px) 30vw, 92vw"
+                className={i === 0 ? "hidden lg:block" : undefined}
+              />
             ))}
           </aside>
         </div>
       </section>
+
+      {moreGuides.length > 0 && (
+        <section aria-labelledby="more-guides" className="surface-chalk">
+          <div className="wrap pb-20 md:pb-28">
+            <div className="border-t border-line pt-12 md:pt-16">
+              <h2 id="more-guides" className="font-display text-[2rem] leading-[1] font-extrabold text-ink md:text-[2.4rem]">
+                More guides
+              </h2>
+              <ul className="mt-8 grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+                {moreGuides.map((g) => (
+                  <li key={g.href}>
+                    <Link
+                      href={g.href}
+                      className={`group flex h-full flex-col gap-3 rounded-[22px] bg-white p-6 ${PANEL_SHADOW} transition-transform duration-200 ease-[cubic-bezier(.16,1,.3,1)] hover:-translate-y-0.5 motion-reduce:transition-none motion-reduce:hover:translate-y-0`}
+                    >
+                      <span className="font-display text-[1.6rem] leading-[1] font-extrabold text-ink group-hover:text-cobalt md:text-[1.75rem]">
+                        {g.title}
+                      </span>
+                      <span className="text-[16px] leading-relaxed text-ink-soft">{g.blurb}</span>
+                      <span className="mt-auto inline-flex items-center gap-2 pt-2 font-bold text-cobalt">
+                        Read the guide <ArrowRight aria-hidden className="size-4" strokeWidth={2} />
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
