@@ -142,4 +142,9 @@ export const GUIDES: readonly GuideLink[] = [
     title: "PSA Grade Lower Than Expected? Your Options",
     blurb: "PSA Review, keeping or selling, cracking and resubmitting, and what to do differently next time.",
   },
+  {
+    href: "/guides/cracking-a-graded-card-slab",
+    title: "Cracking a Graded Card Slab: Should You?",
+    blurb: "Why people crack slabs, the real risks, what it costs and the alternatives.",
+  },
 ];

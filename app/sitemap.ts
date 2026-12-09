@@ -108,6 +108,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${BASE}/tools/centering-checker`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/how-to-store-trading-cards`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/guides/psa-grade-lower-than-expected`, changeFrequency: "monthly", priority: 0.6 },
+    { url: `${BASE}/guides/cracking-a-graded-card-slab`, changeFrequency: "monthly", priority: 0.6 },
     { url: `${BASE}/before-and-after`, changeFrequency: "monthly", priority: 0.8, images: GALLERY_IMAGES },
     { url: `${BASE}/videos`, changeFrequency: "monthly", priority: 0.6 },
     ...REELS.filter((r) => r.slug && r.uploadDate).map((r) => ({
