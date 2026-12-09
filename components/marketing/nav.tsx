@@ -33,7 +33,9 @@ const FIX_PAGE = { href: "/what-we-can-fix", label: "What We Can Fix" };
 const LEARN_LINKS = [
   FIX_PAGE,
   { href: "/how-it-works", label: "How It Works" },
+  { href: "/start", label: "What are you sending?" },
   { href: "/faq", label: "FAQ" },
+  { href: "/guides", label: "Guides" },
   { href: "/about", label: "About Us" },
 ];
 
