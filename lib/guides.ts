@@ -104,7 +104,7 @@ export const GUIDES: readonly GuideLink[] = [
   },
   {
     href: "/guides/psa-vs-bgs-vs-cgc-vs-tag",
-    title: "PSA vs BGS vs CGC vs TAG: Grading Companies Compared",
+    title: "PSA vs BGS vs CGC vs TAG: Which Grading Company Is Best?",
     blurb: "Grading scales, top labels, altered-card policies and where each grader is popular.",
   },
 ];
