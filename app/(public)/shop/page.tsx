@@ -21,8 +21,8 @@ import charizardPsa from "@/public/home/charizard-psa.jpg";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/shop", {
-  title: "Shop Kits | The Card Doc",
-  description: "The same pro-grade tools The Card Doc uses — delivered to you. US shipping at cost + $2 handling.",
+  title: "Card Cleaning Kits & Restoration Tools | The Card Doc",
+  description: "Card cleaning kits and restoration tools from The Card Doc: the same tools used in our videos, delivered to you. US shipping at cost + $2 handling.",
   alternates: canonical("/shop"),
 });
 
