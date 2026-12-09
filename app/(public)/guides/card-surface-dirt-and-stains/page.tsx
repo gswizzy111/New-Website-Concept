@@ -25,6 +25,10 @@ const FAQ: GuideFaq[] = [
     a: "On sports cards, minor stains are on the can list only if the stain is on the surface. A stain below the surface isn't. Send photos first for an honest read.",
   },
   {
+    q: "Can brown spots or \"Pokémold\" be removed from vintage cards?",
+    a: "Only if the spot is on the surface. On sports cards, minor stains are on the can list only if the stain is on the surface; a spot inside the card stock can't be removed. Send photos first for an honest read.",
+  },
+  {
     q: "Do I need restoration just to get a card cleaned?",
     a: "No. If a card only needs a clean, prep is the service for it. If a card booked for restoration only needs a clean, we downgrade it to Prep so you don't overpay.",
   },
@@ -80,6 +84,12 @@ export default function SurfaceDirtGuide() {
       <h2>Why a clean surface matters for grading</h2>
       <p>When a card is graded, it&apos;s judged on its centering, corners, edges and surface. Fingerprints, skin oils, dust, dirt and grime on a card&apos;s surface can all count against its final grade, and holo and chrome cards show every one of them under a grader&apos;s light.</p>
       <p>Once a card is graded, that grade is on the label. Fixing the surface before you submit is the cheap, easy moment. The <Link href="/guides/why-prep-cards-before-psa-grading">why prep before PSA guide</Link> goes into more detail.</p>
+
+      <h2>Brown spots and &quot;Pokémold&quot; on vintage cards</h2>
+      <p>Some collectors call the small brown or dark spots that show up on old cards &quot;Pokémold.&quot; Hobby forums don&apos;t agree on what they are. In one <a href="https://www.elitefourum.com/t/help-mold-growing-on-1st-ed-base-set-zard-in-a-psa-case/22311" target="_blank" rel="noopener noreferrer">Elite Fourum thread</a> about spots on a slabbed vintage card, posters pointed to humidity, guessed at a spore sealed in during encapsulation, and some questioned whether it was mold at all. Treat any single explanation as a guess, not a fact.</p>
+      <p>What matters for cleaning is where the spot sits. The What We Can Fix page lists minor stains on sports cards &quot;only if the stain is on the surface.&quot; The TCG list covers surface cleaning of dirt, dust, grime, fingerprints and residue, and doesn&apos;t list stains. A spot that has gone into the card stock itself can&apos;t be cleaned off, because there&apos;s nothing on top to remove.</p>
+      <p>Prevention is mostly about the air around your cards. Keep them somewhere cool, dry and steady, out of attics, basements and garages. The <Link href="/guides/how-to-store-trading-cards">how to store trading cards guide</Link> covers humidity targets and holders.</p>
+      <p>Not sure what you&apos;re looking at? Send photos first for an honest read: a photo of the front, back and close-ups to <a href="https://www.instagram.com/the_card_doc" target="_blank" rel="noopener noreferrer">@the_card_doc</a> on Instagram.</p>
 
       <h2>Results and the honest part</h2>
       <p>Every card responds differently, and results vary. Prep makes a card submission-ready. It doesn&apos;t change its physical condition, so a crease, dent or worn corner is still there after a clean.</p>
