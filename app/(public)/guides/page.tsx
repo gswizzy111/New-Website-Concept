@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { PageHero } from "@/components/marketing/page-hero";
 import { JsonLd } from "@/components/seo/json-ld";
+import { GUIDES } from "@/lib/guides";
 import { breadcrumbs, canonical, withOg } from "@/lib/seo";
 
 export const metadata: Metadata = withOg("/guides", {
@@ -10,19 +11,6 @@ export const metadata: Metadata = withOg("/guides", {
   description: "Plain guides from The Card Doc on card restoration and on prepping cards for PSA grading.",
   alternates: canonical("/guides"),
 });
-
-const GUIDES = [
-  {
-    href: "/guides/card-restoration",
-    title: "Card Restoration: What It Fixes and How It Works",
-    blurb: "Creases, dents, corner lifts and cleaning: what restoration can and can't do, and the grading risks.",
-  },
-  {
-    href: "/guides/why-prep-cards-before-psa-grading",
-    title: "Why Prep Cards Before PSA Grading",
-    blurb: "Fingerprints, oils, dirt and grime can all cost you points. Why prep matters before you submit.",
-  },
-];
 
 export default function GuidesPage() {
   return (

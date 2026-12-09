@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { CurrentYear } from "@/components/marketing/current-year";
 import { BrandLogo } from "@/components/brand/brand-logo";
+import { GUIDES } from "@/lib/guides";
 
 const LINKS = [
   { href: "/terms", label: "Terms of Service" },
@@ -10,10 +11,28 @@ const LINKS = [
   { href: "/affiliates", label: "Creator Portal" },
 ];
 
+const SERVICE_LINKS = [
+  { href: "/tier-selection", label: "Card restoration" },
+  { href: "/prep", label: "PSA prep" },
+  { href: "/shop", label: "Kits" },
+  { href: "/what-we-can-fix", label: "What we can fix" },
+  { href: "/before-and-after", label: "Before and after" },
+  { href: "/videos", label: "Videos" },
+];
+
+/** Footer list link: a 44px target that still wraps a long guide title. */
+const NAV_LINK =
+  "inline-flex min-h-11 items-center py-1.5 text-[15px] leading-snug font-semibold text-on-dark-muted transition-colors duration-150 hover:text-white hover:underline hover:decoration-sun hover:underline-offset-4";
+
+/** A guide's title up to its colon ("Card Restoration: What It Fixes..." -> "Card Restoration"). */
+function shortTitle(title: string) {
+  return title.split(":")[0].trim();
+}
+
 /**
- * The ink footer: the framed mark and line, the contact line, the legal
- * links, and an oversized wordmark sign-off that rises in and lights sun
- * under a mouse pointer. `sprite` is accepted for older callers and no
+ * The ink footer: the framed mark and line, the contact line, Services and
+ * Guides links, the legal links, and an oversized wordmark sign-off that
+ * rises in and lights sun under a mouse pointer. `sprite` is accepted for older callers and no
  * longer drawn.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -64,15 +83,51 @@ export function Footer(_props: { sprite?: React.ReactNode } = {}) {
               <a href="https://www.youtube.com/@Thecarddoc" target="_blank" rel="noopener noreferrer me" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">YouTube</a>
               <a href="https://www.tiktok.com/@thecarddoc" target="_blank" rel="noopener noreferrer me" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">TikTok</a>
             </p>
-            <p className="flex flex-wrap items-center gap-x-4 text-[15px] text-on-dark-muted">
-              <span className="inline-flex items-center">
-                <Link href="/guides" className="inline-flex min-h-11 items-center underline-offset-4 transition-colors duration-150 hover:text-white hover:underline hover:decoration-sun">Guides</Link>:
-              </span>
-              <Link href="/guides/card-restoration" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">Card restoration</Link>
-              <Link href="/guides/why-prep-cards-before-psa-grading" className="inline-flex min-h-11 items-center font-semibold text-white underline-offset-4 hover:text-sun hover:underline">Why prep before PSA grading</Link>
-            </p>
           </div>
         </div>
+
+        {/* Site links: columns from md, wrapped rows on phones. Guides come
+            from lib/guides.ts, so a new guide shows up here on its own. */}
+        <nav
+          aria-label="Footer"
+          className="mt-14 grid grid-cols-1 gap-8 border-t border-line-dark pt-8 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] md:gap-16 md:pt-10"
+        >
+          <div>
+            <p id="footer-services" className="eyebrow flex min-h-11 items-center text-sun">Services</p>
+            <ul aria-labelledby="footer-services" className="flex flex-wrap gap-x-5 md:flex-col md:gap-x-0">
+              {SERVICE_LINKS.map((l) => (
+                <li key={l.href}>
+                  <Link href={l.href} className={NAV_LINK}>
+                    {l.label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div>
+            <Link
+              id="footer-guides"
+              href="/guides"
+              className="eyebrow group inline-flex min-h-11 items-center gap-1.5 rounded-md text-sun transition-colors duration-150 hover:text-white"
+            >
+              Guides
+              <ArrowRight
+                aria-hidden
+                className="size-4 transition-transform duration-200 ease-[cubic-bezier(.16,1,.3,1)] group-hover:translate-x-0.5"
+                strokeWidth={2}
+              />
+            </Link>
+            <ul aria-labelledby="footer-guides" className="flex flex-wrap gap-x-5 md:grid md:grid-cols-2 md:gap-x-8">
+              {GUIDES.map((g) => (
+                <li key={g.href}>
+                  <Link href={g.href} className={NAV_LINK}>
+                    {shortTitle(g.title)}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </nav>
 
         <div className="mt-14 flex flex-col gap-3 border-t border-line-dark pt-5 sm:flex-row sm:items-center sm:justify-between">
           <ul className="flex flex-wrap items-center gap-x-6 gap-y-0">
