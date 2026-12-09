@@ -231,7 +231,36 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           </div>
         </div>
 
-        <div className="mt-20 flex flex-col items-start justify-between gap-6 rounded-[22px] bg-ink p-7 text-white sm:flex-row sm:items-center md:mt-28 md:p-10">
+        {/* Related reading: the guides that sit next to a kit purchase */}
+        <nav aria-labelledby="related-heading" className="mt-20 md:mt-28">
+          <div className="mb-6 flex items-end gap-5">
+            <h2 id="related-heading" className="label-caps text-[15px] text-ink-soft">Related</h2>
+            <span aria-hidden className="mb-2 h-[3px] flex-1 rounded-full bg-ink/10" />
+          </div>
+          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4">
+            {[
+              { href: "/guides/diy-card-restoration-kit-vs-professional", title: "DIY Card Restoration Kit vs Professional Restoration" },
+              { href: "/guides/how-to-store-trading-cards", title: "How to Store Trading Cards" },
+            ].map((guide) => (
+              <li key={guide.href}>
+                <Link
+                  href={guide.href}
+                  className="lift group flex h-full min-h-11 items-center justify-between gap-4 rounded-[22px] bg-white p-5 shadow-[0_0_0_1px_var(--line)] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:p-6"
+                >
+                  <span className="flex flex-col gap-1.5">
+                    <span className="label-caps text-[13px] text-cobalt">Guide</span>
+                    <span className="font-heading text-[1.3rem] leading-[1.02] font-extrabold text-ink decoration-sun-deep decoration-[3px] underline-offset-4 group-hover:underline sm:text-[1.45rem]">
+                      {guide.title}
+                    </span>
+                  </span>
+                  <ArrowRight aria-hidden className="size-5 shrink-0 text-ink-soft transition-transform duration-200 ease-[var(--ease-out)] group-hover:translate-x-0.5 group-hover:text-ink" strokeWidth={2} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
+
+        <div className="mt-10 flex flex-col items-start justify-between gap-6 rounded-[22px] bg-ink p-7 text-white sm:flex-row sm:items-center md:mt-14 md:p-10">
           <p className="font-heading text-[2rem] leading-[0.95] font-black md:text-[2.5rem]">Your Collection Means Something.</p>
           <Link href="/tier-selection" className={cta({ tone: "sun", size: "lg", className: "shrink-0" })}>
             Book a Restoration
