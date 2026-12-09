@@ -12,7 +12,7 @@ export const metadata: Metadata = withOg("/how-it-works", {
   alternates: canonical("/how-it-works"),
   title: "How Mail-In Card Restoration & PSA Prep Works | The Card Doc",
   description:
-    "The Card Doc is a trading card restoration and grading-prep shop in Ridgewood, New Jersey. Mail us your cards from anywhere in the US, we do the work by hand in our shop, and we ship them back ready for grading or your personal collection.",
+    "How mail-in card restoration and PSA prep work at The Card Doc in Ridgewood, NJ: ship your cards from anywhere in the US, we work by hand and ship them back.",
 });
 
 function List({ items }: { items: React.ReactNode[] }) {

@@ -14,7 +14,7 @@ import { FaqSearch } from "./faq-search";
 export const metadata: Metadata = withOg("/faq", {
   alternates: canonical("/faq"),
   title: "Card Restoration & PSA Prep FAQ | The Card Doc",
-  description: "Answers about restoration and prep: tiers, declared value, slabs, grading, shipping, drop-off and the cards we work on.",
+  description: "Card restoration and PSA prep FAQ: answers about tiers, declared value, slabs, grading, shipping, drop-off and the cards we work on at The Card Doc.",
 });
 
 const INSTAGRAM = "https://www.instagram.com/the_card_doc";

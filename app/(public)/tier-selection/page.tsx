@@ -42,8 +42,8 @@ const RESTORATION_FAQ: FaqItem[] = RESTORATION_QUESTIONS.flatMap((q) =>
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/tier-selection", {
-  title: "Card Restoration: Crease & Dent Repair | The Card Doc",
-  description: "Restoration for Pokémon, TCG and sports cards: creases, dents, corner and edge lifts, surface cleaning, by hand. Mail in from anywhere in the US. From $75/card.",
+  title: "Card Restoration Prices & Tiers | The Card Doc",
+  description: "Card restoration prices and tiers: Bronze to Diamond, from $75/card, each with its own turnaround and slots. Mail in your cards from anywhere in the US.",
   alternates: canonical("/tier-selection"),
 }, {
   src: charmanderPair,

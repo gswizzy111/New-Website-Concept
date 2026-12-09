@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = withOg("/start", {
   title: "Restoration or PSA Prep? Start Here | The Card Doc",
-  description: "Pick Restoration or Prep based on your card's current declared value, or shop DIY restoration kits. Mail-in from anywhere in the US.",
+  description: "Restoration or PSA prep? Pick Restoration or Prep based on your card's current declared value, or shop DIY restoration kits. Mail-in from anywhere in the US.",
   alternates: canonical("/start"),
 });
 

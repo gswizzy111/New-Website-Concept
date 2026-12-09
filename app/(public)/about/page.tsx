@@ -42,7 +42,7 @@ const DESCRIPTION =
 
 export const metadata: Metadata = {
   alternates: canonical("/about"),
-  title: "About Us | The Card Doc",
+  title: "About The Card Doc: Owen & Gavin",
   description: DESCRIPTION,
   openGraph: {
     title: "About The Card Doc",

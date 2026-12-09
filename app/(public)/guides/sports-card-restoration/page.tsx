@@ -12,7 +12,7 @@ const DESCRIPTION =
   "Sports card restoration for baseball, basketball, football and hockey cards, vintage and modern: what it can fix, what it can't, and the grading risks.";
 
 export const metadata: Metadata = withOg(PATH, {
-  title: "Sports Card Restoration: Baseball & Vintage Cards | The Card Doc",
+  title: "Sports Card Restoration: Vintage & Modern | The Card Doc",
   description: DESCRIPTION,
   alternates: canonical(PATH),
 });

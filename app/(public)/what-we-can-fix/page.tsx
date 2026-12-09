@@ -15,9 +15,9 @@ import charmanderPair from "@/public/home/charmander-pair.jpg";
 
 export const metadata: Metadata = withOg("/what-we-can-fix", {
   alternates: canonical("/what-we-can-fix"),
-  title: "What We Can Fix: Creases, Dents & Corners | The Card Doc",
+  title: "Card Repair: What We Can and Can't Fix | The Card Doc",
   description:
-    "What The Card Doc can and can't fix on sports cards and TCG cards like Pokémon, One Piece, Magic and Yu-Gi-Oh!.",
+    "Card repair: what The Card Doc can and can't fix, from creases and dents to corners, on sports cards and TCG cards like Pokémon, One Piece, Magic and Yu-Gi-Oh!.",
 }, {
   src: mantlePair,
   alt: "A cracked Mickey Mantle card in a black glove next to the same card after restoration in a blue glove",
