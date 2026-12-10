@@ -5,15 +5,17 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchAll } from "@/lib/fetch-all";
 import { isBagComplete } from "@/lib/intake/stage-plan";
 import { refreshBagCompletion } from "@/lib/intake/stages";
-import { isMissingShipmentsTable } from "@/lib/intake/shipping/types";
+import { isMissingShipmentsTable, liveBags } from "@/lib/intake/shipping/types";
 
 /**
  * The Completed section (/admin/receiving/completed) and its alert: tier bags
  * whose every non-refunded card is done (tier_bags.completed_at, set by
- * refreshBagCompletion in lib/intake/stages.ts), newest first, with how far
- * the rest of each order is. A bag finishing never completes the order:
- * "Partially completed" is worked out here, never stored, and an admin marks
- * the order completed by hand once every card is done.
+ * refreshBagCompletion in lib/intake/stages.ts), and every Completed order
+ * that hasn't shipped yet (its bags, finished or not, or the order itself
+ * when it has no bags), newest first, with how far the rest of each order
+ * is. A bag finishing never completes the order: "Partially completed" is
+ * worked out here, never stored, and an admin marks the order completed by
+ * hand once every card is done.
  */
 
 export type CompletedCard = {
@@ -46,12 +48,17 @@ export type OrderProgress = {
 };
 
 export type CompletedBag = {
+  /** "bag": a tier bag (id is the bag's). "order": a Completed order with no bags (id is the order's). */
+  kind: "bag" | "order";
   id: string;
-  bag_code: string;
-  tier: string;
+  bag_code: string | null;
+  tier: string | null;
   received_on: string | null;
   due_date: string | null;
-  completed_at: string;
+  /** When the bag's last card was done (null: a bag of a Completed order that isn't all done, or no bag). */
+  completed_at: string | null;
+  /** When the order was marked Completed (null: not Completed, or not known). */
+  order_completed_at: string | null;
   completion_seen_at: string | null;
   isNew: boolean;
   order: { id: string; order_number: string | null; customer_name: string | null; status: string };
@@ -65,13 +72,26 @@ export type CompletedBag = {
 const OPEN_STATUSES = ["received", "in_progress"];
 
 /**
- * A bag leaves the Completed section (and its "New" count) once its order is
- * done with: marked Completed, Shipped Back, Delivered, or cancelled (the
- * owner, Dec 7 2026: "Take completed bags out of the completed bags section
- * once they have been completed").
+ * A bag leaves the Completed section once its order has gone back or ended:
+ * Shipped Back, Delivered, or cancelled. A Completed order stays until it
+ * ships (Dec 10 2026: "All completed orders that havent been shipped should
+ * populate there"), with every bag that goes back, finished or not.
  */
-export const FINISHED_ORDER_STATUSES = ["completed", "shipped_back", "delivered", "cancelled"] as const;
+export const SHIPPED_ORDER_STATUSES = ["shipped_back", "delivered", "cancelled"] as const;
+const NOT_SHIPPED = `(${SHIPPED_ORDER_STATUSES.join(",")})`;
+
+/**
+ * The "New" badge and its count are only for bags of orders still being
+ * worked on: a Completed order's bags are listed, never New (the owner,
+ * Dec 7 2026: "Take completed bags out of the completed bags section once
+ * they have been completed", now only for the alert).
+ */
+export const FINISHED_ORDER_STATUSES = ["completed", ...SHIPPED_ORDER_STATUSES] as const;
 const NOT_FINISHED = `(${FINISHED_ORDER_STATUSES.join(",")})`;
+
+/** How an order is marked Completed on its timeline (lib/order-status.ts, lib/intake/order-autocomplete.ts). */
+const COMPLETED_EVENT = "Status updated to: Completed";
+const AUTO_COMPLETED_EVENT = "Order completed automatically%";
 
 /**
  * A bag also leaves once it is on its way back on its own: its return label
@@ -175,11 +195,76 @@ async function healOpenBags(admin: SupabaseClient): Promise<void> {
   }
 }
 
+type OrderLite = {
+  id: string; order_number: string | null; customer_name: string | null; status: string;
+  return_label_url: string | null; updated_at: string | null; created_at: string | null;
+};
+
+const BAG_COLUMNS = "id, order_id, bag_code, tier, received_on, due_date, completed_at, completion_seen_at";
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** One read per 100 ids, joined. */
+async function inChunks<T>(ids: readonly string[], read: (part: string[]) => Promise<T[]>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < ids.length; i += 100) out.push(...(await read(ids.slice(i, i + 100))));
+  return out;
+}
+
+/** When each of these orders was last marked Completed, by hand or automatically (its timeline). */
+async function completedTimes(admin: SupabaseClient, ids: readonly string[]): Promise<Map<string, string>> {
+  type Line = { id: string; order_id: string; created_at: string };
+  const lines = await inChunks(ids, async (part) => {
+    const [byHand, auto] = await Promise.all([
+      fetchAll<Line>((from, to) => admin.from("order_events").select("id, order_id, created_at")
+        .in("order_id", part).eq("description", COMPLETED_EVENT).order("id").range(from, to)),
+      fetchAll<Line>((from, to) => admin.from("order_events").select("id, order_id, created_at")
+        .in("order_id", part).ilike("description", AUTO_COMPLETED_EVENT).order("id").range(from, to)),
+    ]);
+    return [...byHand, ...auto];
+  });
+  const at = new Map<string, string>();
+  for (const l of lines) {
+    const prev = at.get(l.order_id);
+    if (!prev || Date.parse(l.created_at) > Date.parse(prev)) at.set(l.order_id, l.created_at);
+  }
+  return at;
+}
+
 /**
- * Completed bags of orders not finished yet (FINISHED_ORDER_STATUSES) and not
- * on their way back on their own (BAG_SENT_STATUSES), newest completion first (`limit` of them), with each one's cards and its order's
- * progress. `missingTables` is true when the intake
- * migration isn't applied yet (the page shows a notice instead).
+ * Completed orders whose return label is one for the whole order, not one
+ * bag's (bag_shipments): they went back in it (buying one marks the order
+ * Shipped Back; this catches one set some other way).
+ */
+async function wholeLabelOrderIds(admin: SupabaseClient, orders: readonly OrderLite[]): Promise<Set<string>> {
+  const labeled = orders.filter((o) => o.return_label_url);
+  const out = new Set<string>();
+  if (labeled.length === 0) return out;
+  type Row = { id: string; order_id: string; label_url: string | null };
+  let rows: Row[];
+  try {
+    rows = await inChunks(labeled.map((o) => o.id), (part) => fetchAll<Row>((from, to) =>
+      admin.from("bag_shipments").select("id, order_id, label_url").in("order_id", part).not("bag_id", "is", null).order("id").range(from, to)));
+  } catch (e) {
+    // Before bag_shipments exists, every return label is the whole order's
+    if (!isMissingShipmentsTable({ message: errText(e) })) throw e;
+    rows = [];
+  }
+  for (const o of labeled) if (!rows.some((r) => r.order_id === o.id && r.label_url === o.return_label_url)) out.add(o.id);
+  return out;
+}
+
+/**
+ * What the Completed section lists, newest first (`limit` of them), with
+ * each one's cards and its order's progress:
+ * - finished bags of orders not shipped yet (SHIPPED_ORDER_STATUSES);
+ * - every other bag of a Completed order that goes back (liveBags: not a
+ *   fully refunded bag, nor a DO NOT WORK bag that rides with another);
+ * - a Completed order with no bags, as itself;
+ * leaving out bags on their way back on their own (BAG_SENT_STATUSES) and
+ * Completed orders with a whole-order return label. A bag is dated by its
+ * last card done, else by when its order was marked Completed.
+ * `missingTables` is true when the intake migration isn't applied yet (the
+ * page shows a notice instead).
  */
 export async function loadCompletedBags(limit = 50): Promise<{
   bags: CompletedBag[];
@@ -190,95 +275,147 @@ export async function loadCompletedBags(limit = 50): Promise<{
 }> {
   const admin = createAdminClient();
   const empty = { bags: [], hasMore: false, unseen: 0 };
+  const failed = (e: unknown) => {
+    const message = errText(e);
+    const missing = isMissingIntakeSchema({ message });
+    return { ...empty, missingTables: missing, error: missing ? null : message };
+  };
   await healOpenBags(admin);
-  // Newest first, in batches, leaving out bags on their way back on their own, until one past the page
-  const want = limit + 1;
-  const batchSize = Math.max(want, 100);
-  const bagRows: BagRow[] = [];
-  for (let from = 0; ; from += batchSize) {
-    const { data, error } = await admin
-      .from("tier_bags")
-      .select("id, order_id, bag_code, tier, received_on, due_date, completed_at, completion_seen_at, orders!inner(status)")
-      .not("completed_at", "is", null)
-      .not("orders.status", "in", NOT_FINISHED)
-      .order("completed_at", { ascending: false })
-      .order("id")
-      .range(from, from + batchSize - 1);
-    if (error) {
-      return { ...empty, missingTables: isMissingIntakeSchema(error), error: isMissingIntakeSchema(error) ? null : error.message };
+
+  type Entry = { kind: "bag"; bag: BagRow; at: string | null } | { kind: "order"; order: OrderLite; at: string | null };
+  const entries: Entry[] = [];
+  let doneAt: Map<string, string>;
+  try {
+    const [finished, completedOrders] = await Promise.all([
+      fetchAll<BagRow & { orders?: unknown }>((from, to) => admin.from("tier_bags")
+        .select(`${BAG_COLUMNS}, orders!inner(status)`)
+        .not("completed_at", "is", null)
+        .not("orders.status", "in", NOT_SHIPPED)
+        .order("id").range(from, to)),
+      fetchAll<OrderLite>((from, to) => admin.from("orders")
+        .select("id, order_number, customer_name, status, return_label_url, updated_at, created_at")
+        .eq("status", "completed").order("id").range(from, to)),
+    ]);
+    const shipped = await wholeLabelOrderIds(admin, completedOrders);
+    const waiting = completedOrders.filter((o) => !shipped.has(o.id));
+    const waitingIds = waiting.map((o) => o.id);
+    type LiveCard = Pick<CardRow, "id" | "order_id" | "bag_id" | "status" | "tier">;
+    const [theirBags, theirCards, times] = await Promise.all([
+      inChunks(waitingIds, (part) => fetchAll<BagRow>((from, to) =>
+        admin.from("tier_bags").select(BAG_COLUMNS).in("order_id", part).order("id").range(from, to))),
+      inChunks(waitingIds, (part) => fetchAll<LiveCard>((from, to) =>
+        admin.from("cards").select("id, order_id, bag_id, status, tier").in("order_id", part).order("id").range(from, to))),
+      completedTimes(admin, waitingIds),
+    ]);
+    doneAt = times;
+    const orderDoneAt = (o: OrderLite) => doneAt.get(o.id) ?? o.updated_at ?? o.created_at ?? null;
+    const waitingById = new Map(waiting.map((o) => [o.id, o]));
+
+    const bagRows = new Map<string, BagRow>();
+    for (const b of finished) {
+      if (shipped.has(b.order_id)) continue;
+      const { orders: _embedded, ...row } = b;
+      void _embedded;
+      bagRows.set(b.id, row);
     }
-    const batch = (data ?? []) as unknown as BagRow[];
-    let sent: Set<string>;
-    try {
-      sent = await sentBagIds(admin, batch.map((b) => b.id));
-    } catch (e) {
-      return { ...empty, missingTables: false, error: e instanceof Error ? e.message : String(e) };
+    for (const o of waiting) {
+      const { bags: goingBack } = liveBags(theirBags.filter((b) => b.order_id === o.id), theirCards.filter((c) => c.order_id === o.id));
+      for (const b of goingBack) if (!bagRows.has(b.id)) bagRows.set(b.id, b);
     }
-    bagRows.push(...batch.filter((b) => !sent.has(b.id)));
-    if (bagRows.length >= want || batch.length < batchSize) break;
+    const sent = await sentBagIds(admin, [...bagRows.keys()]);
+    for (const b of bagRows.values()) {
+      if (sent.has(b.id)) continue;
+      const o = waitingById.get(b.order_id);
+      entries.push({ kind: "bag", bag: b, at: b.completed_at ?? (o ? orderDoneAt(o) : null) });
+    }
+    const withBags = new Set(theirBags.map((b) => b.order_id));
+    for (const o of waiting) if (!withBags.has(o.id)) entries.push({ kind: "order", order: o, at: orderDoneAt(o) });
+  } catch (e) {
+    return failed(e);
   }
-  const page = bagRows.slice(0, limit);
-  const hasMore = bagRows.length > limit;
+
+  const time = (x: Entry) => (x.at ? Date.parse(x.at) || 0 : 0);
+  const entryId = (x: Entry) => (x.kind === "bag" ? x.bag.id : x.order.id);
+  entries.sort((a, b) => time(b) - time(a) || entryId(a).localeCompare(entryId(b)));
+  const page = entries.slice(0, limit);
+  const hasMore = entries.length > limit;
   const unseen = await countUnseenCompletedBags();
   if (page.length === 0) return { bags: [], hasMore: false, unseen, missingTables: false, error: null };
 
-  const orderIds = [...new Set(page.map((b) => b.order_id))];
+  const orderIds = [...new Set(page.map((x) => (x.kind === "bag" ? x.bag.order_id : x.order.id)))];
   try {
-    const [{ data: orders, error: ordersErr }, allBags, allCards] = await Promise.all([
-      admin.from("orders").select("id, order_number, customer_name, status").in("id", orderIds),
-      fetchAll<BagRow>((from, to) =>
-        admin.from("tier_bags")
-          .select("id, order_id, bag_code, tier, received_on, due_date, completed_at, completion_seen_at")
-          .in("order_id", orderIds).order("id").range(from, to)),
-      fetchAll<CardRow>((from, to) =>
-        admin.from("cards").select(CARD_COLUMNS).in("order_id", orderIds).order("id").range(from, to)),
+    const [orders, allBags, allCards] = await Promise.all([
+      inChunks(orderIds, async (part) => {
+        const { data, error } = await admin.from("orders").select("id, order_number, customer_name, status").in("id", part);
+        if (error) throw new Error(error.message);
+        return (data ?? []) as { id: string; order_number: string | null; customer_name: string | null; status: string }[];
+      }),
+      inChunks(orderIds, (part) => fetchAll<BagRow>((from, to) =>
+        admin.from("tier_bags").select(BAG_COLUMNS).in("order_id", part).order("id").range(from, to))),
+      inChunks(orderIds, (part) => fetchAll<CardRow>((from, to) =>
+        admin.from("cards").select(CARD_COLUMNS).in("order_id", part).order("id").range(from, to))),
     ]);
-    if (ordersErr) throw new Error(ordersErr.message);
-    const orderById = new Map((orders ?? []).map((o) => [o.id as string, o]));
+    const orderById = new Map(orders.map((o) => [o.id, o]));
+    const bySeq = (x: CardRow, y: CardRow) =>
+      (x.card_seq ?? 1e9) - (y.card_seq ?? 1e9) || x.created_at.localeCompare(y.created_at) || x.id.localeCompare(y.id);
+    const cardView = (c: CardRow): CompletedCard => ({
+      id: c.id,
+      card_code: c.card_code,
+      card_seq: c.card_seq,
+      card_name: c.card_name,
+      card_set: c.card_set,
+      card_number: c.card_number,
+      card_year: c.card_year,
+      completed: !!c.completed,
+      completed_at: c.completed_at,
+      refunded: c.status === "refunded",
+      ...cardPhoto(c),
+    });
 
-    const bags: CompletedBag[] = page.map((b) => {
-      const o = orderById.get(b.order_id);
-      const status = (o?.status as string) ?? "";
-      const orderBags = allBags.filter((x) => x.order_id === b.order_id);
-      const orderCards = allCards.filter((c) => c.order_id === b.order_id);
-      const inBag = orderCards
-        .filter((c) => c.bag_id === b.id)
-        .sort((x, y) => (x.card_seq ?? 1e9) - (y.card_seq ?? 1e9) || x.created_at.localeCompare(y.created_at) || x.id.localeCompare(y.id));
+    const bags: CompletedBag[] = page.map((x) => {
+      const orderId = x.kind === "bag" ? x.bag.order_id : x.order.id;
+      const o = orderById.get(orderId);
+      const status = o?.status ?? (x.kind === "order" ? x.order.status : "");
+      const orderBags = allBags.filter((b) => b.order_id === orderId);
+      const orderCards = allCards.filter((c) => c.order_id === orderId);
+      const listed = (x.kind === "bag" ? orderCards.filter((c) => c.bag_id === x.bag.id) : orderCards).sort(bySeq);
+      const order = {
+        id: orderId,
+        order_number: o?.order_number ?? (x.kind === "order" ? x.order.order_number : null),
+        customer_name: o?.customer_name ?? (x.kind === "order" ? x.order.customer_name : null),
+        status,
+      };
+      const common = {
+        order_completed_at: status === "completed" ? doneAt.get(orderId) ?? null : null,
+        order,
+        cards: listed.map(cardView),
+        cardCount: listed.filter((c) => c.status !== "refunded").length,
+        progress: orderProgress(status, orderBags, orderCards),
+      };
+      if (x.kind === "order") {
+        return {
+          kind: "order", id: orderId, bag_code: null, tier: null, received_on: null, due_date: null,
+          completed_at: null, completion_seen_at: null, isNew: false, ...common,
+        };
+      }
+      const b = x.bag;
       return {
+        kind: "bag",
         id: b.id,
         bag_code: b.bag_code,
         tier: b.tier,
         received_on: b.received_on,
         due_date: b.due_date,
-        completed_at: b.completed_at!,
+        completed_at: b.completed_at,
         completion_seen_at: b.completion_seen_at,
-        isNew: !b.completion_seen_at,
-        order: {
-          id: b.order_id,
-          order_number: (o?.order_number as string) ?? null,
-          customer_name: (o?.customer_name as string) ?? null,
-          status,
-        },
-        cards: inBag.map((c) => ({
-          id: c.id,
-          card_code: c.card_code,
-          card_seq: c.card_seq,
-          card_name: c.card_name,
-          card_set: c.card_set,
-          card_number: c.card_number,
-          card_year: c.card_year,
-          completed: !!c.completed,
-          completed_at: c.completed_at,
-          refunded: c.status === "refunded",
-          ...cardPhoto(c),
-        })),
-        cardCount: inBag.filter((c) => c.status !== "refunded").length,
-        progress: orderProgress(status, orderBags, orderCards),
+        // New: a bag just finished on an order still being worked on (never a Completed order's)
+        isNew: !!b.completed_at && !b.completion_seen_at && !(FINISHED_ORDER_STATUSES as readonly string[]).includes(status),
+        ...common,
       };
     });
     return { bags, hasMore, unseen, missingTables: false, error: null };
   } catch (e) {
-    return { ...empty, unseen, missingTables: false, error: e instanceof Error ? e.message : String(e) };
+    return { ...failed(e), unseen };
   }
 }
 
