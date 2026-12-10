@@ -16,15 +16,33 @@ function BagPanel({ bag }: { bag: CompletedBag }) {
   const p = bag.progress;
   const done = bag.cards.filter((c) => c.completed && !c.refunded).length;
   const orderDone = ["completed", "shipped_back", "delivered"].includes(bag.order.status);
+  const isBag = bag.kind === "bag";
+  const orderHref = `/admin/orders/${bag.order.id}`;
+  const orderName = bag.order.order_number ? `#${bag.order.order_number}` : "Open order";
+  // The bag's last card done, else when its order was marked Completed
+  const when = bag.completed_at
+    ? `Completed ${nyDateTime(bag.completed_at)}`
+    : bag.order_completed_at ? `Order completed ${nyDateTime(bag.order_completed_at)}` : null;
   return (
     <li className={`bg-white rounded-xl border p-4 sm:p-5 ${bag.isNew ? "border-green-300 ring-1 ring-green-200" : "border-border"}`}>
       <div className="flex flex-wrap items-center gap-2">
         {bag.isNew && <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-green-600 text-white">New</span>}
-        <AdminLink href={`/admin/receiving/bag/${bag.id}`} className="font-mono font-black text-lg text-primary hover:underline">
-          {bag.bag_code}
-        </AdminLink>
-        <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">{tierLabel(bag.tier)}</span>
-        <span className="ml-auto text-xs text-muted-foreground">Completed {nyDateTime(bag.completed_at)}</span>
+        {isBag ? (
+          <>
+            <AdminLink href={`/admin/receiving/bag/${bag.id}`} className="font-mono font-black text-lg text-primary hover:underline">
+              {bag.bag_code}
+            </AdminLink>
+            {bag.tier && <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">{tierLabel(bag.tier)}</span>}
+          </>
+        ) : (
+          <>
+            <AdminLink href={orderHref} className="font-mono font-black text-lg text-primary hover:underline">
+              {orderName}
+            </AdminLink>
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground">No bags</span>
+          </>
+        )}
+        {when && <span className="ml-auto text-xs text-muted-foreground">{when}</span>}
       </div>
 
       <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2 text-sm">
@@ -35,8 +53,8 @@ function BagPanel({ bag }: { bag: CompletedBag }) {
         <div>
           <dt className="text-xs font-semibold text-muted-foreground">Order</dt>
           <dd>
-            <AdminLink href={`/admin/orders/${bag.order.id}`} className="font-semibold text-primary hover:underline">
-              {bag.order.order_number ? `#${bag.order.order_number}` : "Open order"}
+            <AdminLink href={orderHref} className="font-semibold text-primary hover:underline">
+              {orderName}
             </AdminLink>
           </dd>
         </div>
@@ -44,10 +62,12 @@ function BagPanel({ bag }: { bag: CompletedBag }) {
           <dt className="text-xs font-semibold text-muted-foreground">Cards completed</dt>
           <dd className="font-semibold tabular-nums text-foreground">{done} of {bag.cardCount}</dd>
         </div>
-        <div>
-          <dt className="text-xs font-semibold text-muted-foreground">Received · Due</dt>
-          <dd className="text-foreground">{dayText(bag.received_on, false)} · {dayText(bag.due_date, false)}</dd>
-        </div>
+        {isBag && (
+          <div>
+            <dt className="text-xs font-semibold text-muted-foreground">Received · Due</dt>
+            <dd className="text-foreground">{dayText(bag.received_on, false)} · {dayText(bag.due_date, false)}</dd>
+          </div>
+        )}
       </dl>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -58,7 +78,10 @@ function BagPanel({ bag }: { bag: CompletedBag }) {
         >
           {orderDone ? `Order ${statusLabel(bag.order.status)}` : progressText(p)}
         </span>
-        {!orderDone && !p.allCardsDone && (
+        {bag.order.status === "completed" && (
+          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800">Not shipped yet</span>
+        )}
+        {!p.allCardsDone && p.cardsTotal > 0 && (
           <span className="text-xs text-muted-foreground tabular-nums">{p.cardsDone} of {p.cardsTotal} cards of the order done</span>
         )}
       </div>
@@ -71,10 +94,10 @@ function BagPanel({ bag }: { bag: CompletedBag }) {
         )}
         {bag.isNew && <MarkSeenButton bagIds={[bag.id]} label="Mark seen" />}
         <AdminLink
-          href={`/admin/receiving/bag/${bag.id}`}
+          href={isBag ? `/admin/receiving/bag/${bag.id}` : orderHref}
           className="min-h-11 px-3 rounded-lg border border-border bg-white text-sm font-bold text-foreground hover:border-primary/40 transition-colors inline-flex items-center justify-center"
         >
-          Open bag
+          {isBag ? "Open bag" : "Open order"}
         </AdminLink>
       </div>
 
@@ -132,7 +155,7 @@ export default async function CompletedBagsPage({ searchParams }: { searchParams
           <div>
             <h1 className="font-heading font-black text-3xl text-foreground">Completed</h1>
             <p className="text-muted-foreground text-sm mt-0.5 max-w-2xl">
-              Tier bags whose cards are all done, newest first. A finished bag never completes its order: mark the order completed once every card is done. A bag leaves this list once its return label is bought or its tracking is entered, or once its order is Completed, Shipped Back or Delivered.
+              Tier bags whose cards are all done, and every Completed order that hasn&apos;t shipped yet, newest first. A finished bag never completes its order: mark the order completed once every card is done. A bag leaves this list once its return label is bought or its tracking is entered, or once its order is Shipped Back or Delivered.
             </p>
           </div>
           {unseen > 0 && (
@@ -156,7 +179,7 @@ export default async function CompletedBagsPage({ searchParams }: { searchParams
 
         {!missingTables && !error && bags.length === 0 && (
           <div className="rounded-xl border border-border bg-white p-8 text-center text-sm text-muted-foreground">
-            No completed bags yet. A bag shows up here once every card in it is done, and leaves once it ships or its order is completed.
+            No completed bags yet. A bag shows up here once every card in it is done or its order is marked Completed, and leaves once it ships.
           </div>
         )}
 
