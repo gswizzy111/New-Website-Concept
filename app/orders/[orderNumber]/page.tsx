@@ -31,6 +31,8 @@ import { qrMatrix, qrPath } from "@/lib/intake/labels/qr";
 import { fetchAll } from "@/lib/fetch-all";
 import { currentStepsOf } from "@/lib/intake/stage-plan";
 import type { StageEventRow } from "@/lib/intake/types";
+import { CardPriceSheet } from "@/components/orders/card-price-sheet";
+import { loadCardSheet } from "@/lib/card-price-sheet-server";
 
 // "Questions? Email us at …", as on thecarddoc1.com (CONTACT_EMAIL, else the business email)
 const QUESTIONS_EMAIL = process.env.CONTACT_EMAIL?.trim() || process.env.BUSINESS_SHIPPING_EMAIL?.trim() || replyToAddress;
@@ -321,6 +323,8 @@ export default async function OrderDetailPage({
   const cardNames = new Set((cards ?? []).map((c) => String(c.card_name).trim()));
   const signedAgreements = ((signedRows ?? []) as SignedAgreement[]).filter((a) => a.kind !== "high_value" || cardNames.has(a.card_name ?? ""));
   const { data: services } = await admin.from("order_services").select("*").eq("order_id", order.id);
+  // What each card cost, for the sheet under the Order Summary (lib/card-price-sheet.ts)
+  const cardSheet = await loadCardSheet(admin, order as Parameters<typeof loadCardSheet>[1], "customer", { cards: cards ?? [], services: services ?? [] });
   // Documents signed under the Terms of Service v1.0 and later
   const { data: signatures } = await admin.from("signatures").select("id, type, document_title, typed_full_name, signed_at, card_snapshot").eq("order_id", order.id).order("signed_at");
   const docUrl = (id: string) => `/api/orders/${encodeURIComponent(String(order.order_number))}/documents/${id}?email=${encodeURIComponent(email)}`;
@@ -654,6 +658,9 @@ export default async function OrderDetailPage({
           </div>
         )}
       </div>
+
+      {/* What each card cost, and the order's total (lib/card-price-sheet.ts) */}
+      {cardSheet && <CardPriceSheet sheet={cardSheet} variant="customer" />}
 
       <ReportProblem orderRef={String(order.order_number)} email={email} />
 

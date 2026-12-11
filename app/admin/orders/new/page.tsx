@@ -13,8 +13,9 @@ export default async function NewManualOrderPage({ searchParams }: { searchParam
   if (!(await isAdmin())) {
     redirect("/admin/login");
   }
-  // The admin's tier names and prices, so the preview matches what is saved
-  const tiers = await getLiveTiers();
+  // The admin's tier names and prices, so the preview matches what is saved,
+  // and PSA Prep's per-card price (store_config, $25 by default)
+  const [tiers, prepCents] = await Promise.all([getLiveTiers(), getPrepCardCents()]);
 
   // Opened from a show drop-off: start with its customer, cards and notes
   const { show_dropoff } = await searchParams;
@@ -22,7 +23,7 @@ export default async function NewManualOrderPage({ searchParams }: { searchParam
   if (show_dropoff && /^[0-9a-f-]{36}$/i.test(show_dropoff)) {
     const { data } = await createAdminClient().from("show_dropoffs").select("*").eq("id", show_dropoff).eq("status", "new").maybeSingle();
     // PSA Prep isn't a tier here: its cards start at the admin's Prep price, as Show Dropoffs prices them
-    if (data) prefill = dropoffPrefill(data, (data.tiers as string[]).includes("prep") ? await getPrepCardCents() : null);
+    if (data) prefill = dropoffPrefill(data, (data.tiers as string[]).includes("prep") ? prepCents : null);
   }
 
   return (
@@ -45,7 +46,7 @@ export default async function NewManualOrderPage({ searchParams }: { searchParam
             </p>
           </div>
         )}
-        <ManualOrderForm tiers={tiers} prefill={prefill} />
+        <ManualOrderForm tiers={tiers} prepCents={prepCents} prefill={prefill} />
       </div>
     </div>
   );

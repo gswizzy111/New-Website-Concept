@@ -14,15 +14,16 @@ import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
 import { getPrepCardCents } from "@/lib/show-dropoff-services";
 import { packingSlipForEmail, sendWithSlip } from "@/lib/packing-slip/server";
 import { DNG_TIER, isDngTier } from "@/lib/intake/codes";
-import { manualOrderTotalCents, manualServiceLine, type ManualPrices } from "@/lib/manual-order-pricing";
+import { manualCardCents, manualOrderTotalCents, manualServiceLines, type ManualPrices } from "@/lib/manual-order-pricing";
 
 const TIER_IDS = ["regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"] as const;
 /**
  * A card's service: a restoration tier, or PSA Prep ("prep": its own Prep bag
  * and label, never the order's restoration tier; owner, Nov 28 2026: "make it
  * so when orders have preps and restorations it prints two labels for the
- * baggys"). Prep is priced at the card's custom price, else the order's,
- * else the admin's Prep price. Or DO NOT WORK / DNG ("dng", staff only; owner,
+ * baggys"). Prep is priced at the admin's Prep price ($25), never the
+ * order's custom price. Any card but a DNG one can carry the admin's own
+ * price (price_override_cents). Or DO NOT WORK / DNG ("dng", staff only; owner,
  * Nov 29 2026): a card that isn't worked on, $0 whatever the custom price, in
  * its own bag (X), never the order's restoration tier
  * (lib/manual-order-pricing.ts).
@@ -56,6 +57,8 @@ const BodySchema = z.object({
     card_number: z.string().max(40).optional(),
     tier: z.enum(CARD_TIER_IDS).optional(),
     price_per_card_cents: z.number().int().positive().optional(),
+    // The price the admin typed for this card, over its tier's ($0 to $100,000; ignored on a DNG card)
+    price_override_cents: z.number().int().min(0).max(10_000_000).optional(),
     // Picked from the card catalog (lib/card-catalog-pick.ts checks them)
     catalog_card_id: z.string().max(120).optional(),
     catalog_image_url: z.string().max(300).optional(),
@@ -132,7 +135,7 @@ export async function POST(request: Request) {
   }
   // A manual order has no declared values, so Diamond (a share of value) is $0, as before
   const tierPriceCents = (id: RestorationTierId) => getCardPriceCents(liveTiers[id] ?? RESTORATION_TIERS[id]);
-  // PSA Prep's price, for a Prep card with no price of its own or the order's
+  // PSA Prep's price, for a Prep card with no price of its own
   const prepCents = d.cards.some((c) => c.tier === "prep") ? await getPrepCardCents() : 0;
 
   // Each card's price (lib/manual-order-pricing.ts): a DO NOT WORK / DNG card is $0
@@ -346,19 +349,13 @@ export async function POST(request: Request) {
     await (admin as any).from("orders").update({ due_date: d.due_date }).eq("id", order.id);
   }
 
-  // One service line when there is something to pay (as before), counting
-  // the priced cards only: DO NOT WORK / DNG cards ($0) are never in it
-  const serviceLine = manualServiceLine(d, prices);
-  if (serviceLine) {
-    const serviceLabel = d.restoration_tier
-      ? `${RESTORATION_TIERS[d.restoration_tier].name} Restoration`
-      : "Manual Restoration Order";
-    await admin.from("order_services").insert({
-      order_id: order.id,
-      service_name: serviceLabel,
-      price_cents: serviceLine.price_cents,
-      quantity: serviceLine.quantity,
-    });
+  // Service lines when there is something to pay (as before): one per service
+  // and price, so they add up to the total when cards have their own prices.
+  // DO NOT WORK / DNG cards ($0) are never in them
+  const serviceLines = manualServiceLines(d, prices);
+  if (serviceLines.length) {
+    const { error: linesErr } = await admin.from("order_services").insert(serviceLines.map((l) => ({ order_id: order.id, ...l })));
+    if (linesErr) console.error(`Order ${order.id}: service lines not saved:`, linesErr.message);
   }
 
   const cardRows = d.cards.map((c) => ({
@@ -380,14 +377,23 @@ export async function POST(request: Request) {
   // cards.tier is optional: the live database has no such column, and inserting
   // it made the whole insert fail, so manual orders were saved with no cards.
   // A Prep card keeps 'prep' (its own Prep bag), whatever the order's tier.
+  // Each card keeps its price (no discount or tax on a manual order), as
+  // checkout saves it, so the order's per-card breakdown shows exactly what
+  // was charged for it (lib/card-price-sheet.ts)
+  const priced = <T extends object>(rows: T[]) => rows.map((row, i) => ({
+    ...row,
+    service_price_cents: manualCardCents(d.cards[i], d, prices),
+    discount_cents: 0,
+    tax_cents: 0,
+  }));
   const { error: cardsErr } = await admin.from("cards").insert(
-    (hasCatalog ? withCatalog : cardRows).map((row, i) => ({ ...row, tier: d.cards[i].tier ?? d.restoration_tier ?? null }))
+    priced(hasCatalog ? withCatalog : cardRows).map((row, i) => ({ ...row, tier: d.cards[i].tier ?? d.restoration_tier ?? null }))
   );
   if (cardsErr) {
-    let { error: retryErr } = await admin.from("cards").insert(hasCatalog ? withCatalog : cardRows);
+    let { error: retryErr } = await admin.from("cards").insert(priced(hasCatalog ? withCatalog : cardRows));
     if (retryErr && hasCatalog && missingCatalogColumns(retryErr)) {
       // A database without the catalog columns still gets the cards
-      ({ error: retryErr } = await admin.from("cards").insert(cardRows));
+      ({ error: retryErr } = await admin.from("cards").insert(priced(cardRows)));
     }
     if (retryErr) console.error("Failed to save manual order cards:", retryErr);
   }

@@ -14,8 +14,8 @@ import { DNG_BADGE_CLASSES, DNG_TIER_OPTION } from "@/lib/intake/no-work";
 import { ORDER_TIER_CHANGE_TIERS, TIER_CHANGE_TIERS } from "@/lib/intake/retier";
 import { DNG_CARD_CENTS, STAFF_CARD_TIERS, STAFF_TIER_OPTIONS, dngSelectClasses } from "@/lib/staff-tiers";
 import {
-  manualCardCents, manualFormCardCents, manualFormTotalCents, manualOrderTotalCents, manualServiceLine,
-  type ManualOrder, type ManualPrices,
+  dollarsToCents, manualCardCents, manualFormCardCents, manualFormPriceCents, manualFormTotalCents, manualOrderTotalCents,
+  manualServiceLines, manualServiceName, type ManualOrder, type ManualPrices,
 } from "@/lib/manual-order-pricing";
 import { RESTORATION_TIERS, type RestorationTier, type RestorationTierId } from "@/lib/restoration-tiers";
 import { addedCardsBulkPercent, bulkCardCount, bulkDiscountPercent } from "@/lib/bulk-pricing";
@@ -78,41 +78,90 @@ test("manual order route: a DNG card is $0 whatever the custom price, the other 
     price_per_card_cents: 4000,
     cards: [{ tier: "premium" }, { tier: "dng" }, { tier: "dng", price_per_card_cents: 9900 }, {}, { tier: "prep" }, { tier: "regular" }],
   };
-  assert.deepEqual(order.cards.map((c) => manualCardCents(c, order, prices)), [11999, 0, 0, 11999, 4000, 7500]);
+  // PSA Prep is Prep's price ($25), never the order's custom price
+  assert.deepEqual(order.cards.map((c) => manualCardCents(c, order, prices)), [11999, 0, 0, 11999, 2500, 7500]);
   assert.equal(DNG_CARD_CENTS, 0);
   // The total is the other cards' only
-  assert.equal(manualOrderTotalCents(order, prices), 11999 + 11999 + 4000 + 7500);
+  assert.equal(manualOrderTotalCents(order, prices), 11999 + 11999 + 2500 + 7500);
   const withoutDng = { ...order, cards: order.cards.filter((c) => c.tier !== "dng") };
   assert.equal(manualOrderTotalCents(order, prices), manualOrderTotalCents(withoutDng, prices));
 });
 
-test("manual order route: the service line counts the priced cards only, and none for an all-DNG order", () => {
-  // DNG first: priced at the first priced card, quantity without the DNG cards
+test("manual order route: a typed price wins over the card's service, except on a DNG card", () => {
+  const order: ManualOrder = {
+    restoration_tier: "premium",
+    price_per_card_cents: 4000,
+    cards: [
+      { tier: "prep", price_override_cents: 2000 },
+      { tier: "prep", price_override_cents: 10000 },
+      { tier: "premium", price_override_cents: 9000 },
+      { price_override_cents: 0 },
+      { tier: "dng", price_override_cents: 5000 },
+      { tier: "prep" },
+    ],
+  };
+  assert.deepEqual(order.cards.map((c) => manualCardCents(c, order, prices)), [2000, 10000, 9000, 0, 0, 2500]);
+  assert.equal(manualOrderTotalCents(order, prices), 2000 + 10000 + 9000 + 2500);
+});
+
+test("manual order route: service lines add up to the total, one per service and price, never a DNG card", () => {
   const order: ManualOrder = { restoration_tier: "regular", cards: [{ tier: "dng" }, { tier: "regular" }, { tier: "dng" }, {}] };
-  assert.deepEqual(manualServiceLine(order, prices), { price_cents: 7500, quantity: 2 });
-  // Without DNG cards: exactly the line as before (the first card's price, every card)
-  const plain: ManualOrder = { price_per_card_cents: 3000, cards: [{ tier: "premium" }, {}, {}] };
-  assert.deepEqual(manualServiceLine(plain, prices), { price_cents: 11999, quantity: 3 });
+  assert.deepEqual(manualServiceLines(order, prices), [{ service_name: "Bronze Restoration", price_cents: 7500, quantity: 2 }]);
+  // Mixed services and typed prices: a line each, in card order
+  const mixed: ManualOrder = {
+    price_per_card_cents: 3000,
+    cards: [{ tier: "premium" }, {}, { tier: "prep" }, { tier: "prep", price_override_cents: 2000 }, {}, { tier: "prep" }, { tier: "dng" }],
+  };
+  const lines = manualServiceLines(mixed, prices);
+  assert.deepEqual(lines, [
+    { service_name: "Gold Restoration", price_cents: 11999, quantity: 1 },
+    { service_name: "Manual Restoration Order", price_cents: 3000, quantity: 2 },
+    { service_name: "PSA Prep", price_cents: 2500, quantity: 2 },
+    { service_name: "PSA Prep", price_cents: 2000, quantity: 1 },
+  ]);
+  assert.equal(lines.reduce((sum, l) => sum + l.price_cents * l.quantity, 0), manualOrderTotalCents(mixed, prices));
+  // The reports read a line's name: Prep cards say PSA Prep, whatever the order's tier
+  assert.equal(manualServiceName({ tier: "prep" }, { restoration_tier: "premium" }), "PSA Prep");
+  assert.equal(manualServiceName({}, { restoration_tier: "premium" }), "Gold Restoration");
+  assert.equal(manualServiceName({}, {}), "Manual Restoration Order");
   // Only DNG cards: $0, so no line (a $0 line would also turn a prep-only order into a restoration in the reports)
   const allDng: ManualOrder = { price_per_card_cents: 3000, cards: [{ tier: "dng" }, { tier: "dng" }] };
   assert.equal(manualOrderTotalCents(allDng, prices), 0);
-  assert.equal(manualServiceLine(allDng, prices), null);
+  assert.deepEqual(manualServiceLines(allDng, prices), []);
   // $0 for other reasons (Diamond has no declared value on a manual order): still no line, as before
   const diamond: ManualOrder = { cards: [{ tier: "elite" }] };
-  assert.equal(manualServiceLine({ ...diamond }, { ...prices, tierCents: () => 0 }), null);
+  assert.deepEqual(manualServiceLines(diamond, { ...prices, tierCents: () => 0 }), []);
 });
 
-test("manual order form: the builder's total adds $0 for each DNG card", () => {
+test("manual order form: PSA Prep at Prep's price, typed prices, and $0 for each DNG card", () => {
   const tiers: RestorationTier[] = Object.values(RESTORATION_TIERS);
-  const custom = 2500;
-  assert.equal(manualFormCardCents(tiers, "dng", custom), 0);
-  assert.equal(manualFormCardCents(tiers, "premium", custom), 11999);
-  assert.equal(manualFormCardCents(tiers, "custom", custom), custom);
-  assert.equal(manualFormCardCents(tiers, "prep", custom), custom);
-  assert.equal(manualFormCardCents(tiers, "", custom), custom);
-  const cards = [{ tier: "premium" }, { tier: "dng" }, { tier: "" }, { tier: "dng" }];
-  assert.equal(manualFormTotalCents(tiers, cards, custom), 11999 + custom);
-  assert.equal(manualFormTotalCents(tiers, [{ tier: "dng" }, { tier: "dng" }], custom), 0);
+  const custom = 4000;
+  const prep = 2500;
+  assert.equal(manualFormCardCents(tiers, "dng", custom, prep), 0);
+  assert.equal(manualFormCardCents(tiers, "premium", custom, prep), 11999);
+  assert.equal(manualFormCardCents(tiers, "custom", custom, prep), custom);
+  assert.equal(manualFormCardCents(tiers, "prep", custom, prep), prep);
+  assert.equal(manualFormCardCents(tiers, "", custom, prep), custom);
+  // A typed price wins, except on a DNG card
+  assert.equal(manualFormPriceCents(tiers, { tier: "prep", overrideCents: 2000 }, custom, prep), 2000);
+  assert.equal(manualFormPriceCents(tiers, { tier: "premium", overrideCents: 10000 }, custom, prep), 10000);
+  assert.equal(manualFormPriceCents(tiers, { tier: "dng", overrideCents: 10000 }, custom, prep), 0);
+  assert.equal(manualFormPriceCents(tiers, { tier: "prep", overrideCents: null }, custom, prep), prep);
+  const cards = [{ tier: "premium" }, { tier: "dng" }, { tier: "" }, { tier: "dng" }, { tier: "prep", overrideCents: 2000 }];
+  assert.equal(manualFormTotalCents(tiers, cards, custom, prep), 11999 + custom + 2000);
+  assert.equal(manualFormTotalCents(tiers, [{ tier: "dng" }, { tier: "dng" }], custom, prep), 0);
+});
+
+test("manual order form: a typed price in dollars", () => {
+  assert.equal(dollarsToCents("20"), 2000);
+  assert.equal(dollarsToCents("$1,250.5"), 125050);
+  assert.equal(dollarsToCents("19.99"), 1999);
+  assert.equal(dollarsToCents(".5"), 50);
+  assert.equal(dollarsToCents("0"), 0);
+  assert.equal(dollarsToCents(""), null);
+  assert.equal(dollarsToCents("abc"), null);
+  assert.equal(dollarsToCents("1.234"), null);
+  assert.equal(dollarsToCents("1.2.3"), null);
 });
 
 // ── Bulk pricing, upgrades and tier slots ignore DNG cards ──────────────────

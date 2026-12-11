@@ -139,6 +139,16 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (error) problems.push("adding cards");
   }
 
+  // Repriced: every card is now the new price (the total is price × cards), so
+  // the order's per-card breakdown shows what each one costs
+  if (reprice) {
+    const { error } = await admin
+      .from("cards")
+      .update({ service_price_cents: d.price_per_card_cents!, discount_cents: 0, tax_cents: 0 })
+      .eq("order_id", orderId);
+    if (error) problems.push("the card prices");
+  }
+
   // Log the change: who did it, and what changed (cards added, taken off or renamed, notes, due date)
   const by = await adminActor();
   const who = actorText(by);

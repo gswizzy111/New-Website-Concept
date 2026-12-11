@@ -19,6 +19,8 @@ import { ArrowLeft, Download } from "lucide-react";
 import { Eyebrow, PAGE_TITLE, PANEL, PANEL_LABEL, PANEL_TITLE, PortalHeader, StatusPill, StatusTrack, TrackingPanel } from "@/components/account/portal";
 import { cta } from "@/components/brand";
 import { customerCardPill } from "@/components/account/card-status";
+import { CardPriceSheet } from "@/components/orders/card-price-sheet";
+import { loadCardSheet } from "@/lib/card-price-sheet-server";
 
 export const dynamic = "force-dynamic";
 
@@ -65,6 +67,8 @@ export default async function AccountOrderPage({
     admin.from("order_services").select("*").eq("order_id", id),
     getUpdateRequestState(admin, String(order.order_number)),
   ]);
+  // What each card cost, for the sheet at the bottom (lib/card-price-sheet.ts)
+  const cardSheet = await loadCardSheet(admin, order, "customer", { cards: cardsResult.data ?? [], services: servicesResult.data ?? [] });
 
   const canAsk = !["cancelled", "awaiting_payment"].includes(order.status);
 
@@ -314,6 +318,9 @@ export default async function AccountOrderPage({
             </div>
           </div>
         </div>
+
+        {/* What each card cost, and the order's total (lib/card-price-sheet.ts) */}
+        {cardSheet && <CardPriceSheet sheet={cardSheet} variant="customer" />}
       </div>
     </div>
   );
