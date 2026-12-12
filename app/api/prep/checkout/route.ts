@@ -20,6 +20,10 @@ import { withRefusalTracking } from "@/lib/checkout-funnel-server";
 import { CHECKOUT_SESSION_MINUTES } from "@/lib/tier-slots";
 import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
+import { isSlotBookable } from "@/lib/dropoff/availability";
+import { createDropoffRequest } from "@/lib/dropoff/booking";
+import { formatSlot } from "@/lib/dropoff/area";
+import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
 
 const CardSchema = z.object({
   card_name: z.string().trim().min(1).max(200),
@@ -28,6 +32,23 @@ const CardSchema = z.object({
   photo_urls: z.array(z.string().url()).max(MAX_CARD_PHOTOS).optional().default([]),
   needs_slab_crack: z.boolean().optional(),
 }).extend(CardFieldsSchema.shape);
+
+// Drop off (docs/dropoff/SPEC.md): the cards the customer says they'll bring
+// (the cash form's rows, prefilled from the order's cards and editable)
+const DropoffCardSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  set: z.string().trim().max(200).optional().nullable(),
+  year: z.string().trim().max(20).optional().nullable(),
+  value_cents: z.number().int().min(0).max(100_000_000).optional().nullable(),
+  notes: z.string().trim().max(1000).optional().nullable(),
+});
+
+const DropoffSchema = z.object({
+  // The requested 15-minute slot start (an ISO instant); availability checks it
+  slot_iso: z.string().min(10).max(40),
+  payment: z.enum(["online", "cash"]),
+  cards: z.array(DropoffCardSchema).max(200).optional().default([]),
+});
 
 const NJ_TAX_RATE = 0.06625;
 const HIGH_VALUE_THRESHOLD_CENTS = 150000; // $1,500
@@ -38,7 +59,10 @@ const Body = z.object({
   customer_phone: z.string().min(7),
   cards: z.array(CardSchema).min(1, "Please add at least one card."),
   add_pre_grade: z.boolean().optional().default(false),
-  shipping_method: z.enum(["buy_label", "self_ship"]),
+  // "dropoff": the customer brings the cards to us (Ridgewood, NJ); it is
+  // priced like self_ship (return shipping only, no inbound label or insurance)
+  shipping_method: z.enum(["buy_label", "self_ship", "dropoff"]),
+  dropoff: DropoffSchema.optional(),
   // The rate the customer picked from /api/prep/rates; its price is looked up
   // again at Shippo (shipping_amount_cents from the browser is not used)
   shipping_rate_object_id: z.string().optional(),
@@ -114,6 +138,17 @@ async function createPrepCheckout(request: Request) {
   if (d.insurance_election === "purchased" && (d.shipping_method !== "buy_label" || !(d.insurance_amount_cents > 0))) {
     return Response.json({ error: "Insurance through us needs a prepaid label and an amount to insure. Enter one, or decline shipping insurance.", code: "INSURANCE_INCOMPLETE" }, { status: 400 });
   }
+
+  // Drop off: a requested time is required, and it must still be open
+  const isDropoff = d.shipping_method === "dropoff";
+  const dropoff = isDropoff ? d.dropoff : undefined;
+  if (isDropoff && !dropoff) {
+    return Response.json({ error: "Choose a drop-off date and time, and how you'll pay.", code: "DROPOFF_INCOMPLETE" }, { status: 400 });
+  }
+  if (dropoff && !(await isSlotBookable(dropoff.slot_iso))) {
+    return Response.json({ error: "That drop-off time was just taken or is no longer available. Please pick another time.", code: "DROPOFF_SLOT_TAKEN" }, { status: 409 });
+  }
+  const payCash = dropoff?.payment === "cash";
 
   // Slab removal goes ahead only for cards with their own signed authorization
   // naming the card; any other slab selection is dropped, with its fee.
@@ -316,7 +351,9 @@ async function createPrepCheckout(request: Request) {
       ...(d.shipping_method === "buy_label"
         ? [{ name: "Prepaid shipping label, to us and back", cents: shippingAmountCents }]
         : [
-            { name: "Shipping to us: you send the cards yourself" },
+            dropoff
+              ? { name: `Getting the cards to us: drop-off requested in Ridgewood, NJ, ${formatSlot(dropoff.slot_iso)} (New York time), paid ${payCash ? "in cash at drop-off, before work starts" : "online now"}` }
+              : { name: "Shipping to us: you send the cards yourself" },
             { name: `Return shipping to you, ${rate.carrier} ${rate.serviceLevel}`, cents: shippingAmountCents },
           ]),
       hasInsurance
@@ -366,6 +403,103 @@ async function createPrepCheckout(request: Request) {
       price_cents: prices.preGradePriceCents,
       quantity: d.cards.length,
     });
+  }
+
+  // Order update texts are automatic for a phone we can text (the notice under
+  // the Phone field; lib/sms-checkout.ts). Drop-off messages follow the same gate.
+  const smsConsent = orderSmsConsent({
+    phone: d.customer_phone,
+    email: d.customer_email,
+    orderId: order.id,
+    source: "prep_checkout",
+  });
+
+  // Drop off: the appointment request is made with the order (status
+  // 'requested'), so the slot is held; the database allows one active request
+  // per slot, so a race lands here as slot_taken.
+  let dropoffId: string | null = null;
+  if (dropoff) {
+    const orderCards = d.cards.map((c) => ({
+      name: c.card_name.trim(),
+      set: c.card_set ?? null,
+      year: c.card_year ?? null,
+      value_cents: c.declared_value_cents,
+      notes: null,
+    }));
+    const booked = await createDropoffRequest({
+      order_id: order.id,
+      kind: "prep",
+      slot_start: dropoff.slot_iso,
+      payment: dropoff.payment,
+      customer_name: d.customer_name.trim(),
+      customer_email: d.customer_email.trim(),
+      customer_phone: d.customer_phone.trim() || null,
+      sms_consent: smsConsent !== null,
+      // The cash form's cards; online requests (or an empty form) list the order's cards
+      cards: payCash && dropoff.cards.length > 0 ? dropoff.cards : orderCards,
+      customer_note: d.customer_notes?.trim() || null,
+    });
+    if (!booked.ok) {
+      // Signed records are permanent, so the order is cancelled, not deleted
+      await admin.from("orders").update({ status: "cancelled", internal_notes: `Checkout stopped: drop-off request not saved (${booked.reason}).` }).eq("id", order.id);
+      return booked.reason === "slot_taken"
+        ? Response.json({ error: "That drop-off time was just taken. Please pick another time.", code: "DROPOFF_SLOT_TAKEN" }, { status: 409 })
+        : Response.json({ error: "That drop-off time isn't available. Please pick another time.", code: "DROPOFF_INVALID_SLOT" }, { status: 400 });
+    }
+    dropoffId = booked.id;
+  }
+
+  // Frees a held drop-off slot when the order can't go ahead
+  async function releaseDropoff() {
+    if (!dropoffId) return;
+    const { error } = await admin.from("dropoff_appointments").update({ status: "cancelled" }).eq("id", dropoffId).eq("status", "requested");
+    if (error) console.error("Failed to release drop-off slot:", error);
+  }
+
+  // Tells the customer the request is in (no address until it's approved);
+  // never fails the order
+  async function notifyDropoffRequested() {
+    if (!dropoffId) return;
+    try {
+      const { data: appt } = await admin.from("dropoff_appointments").select("*").eq("id", dropoffId).maybeSingle();
+      if (appt) await sendDropoffRequestReceived(appt);
+    } catch (err) {
+      console.error("Drop-off request email failed:", err);
+    }
+  }
+
+  // Cash at drop-off: no Stripe. The order stays unpaid (payment_status
+  // 'pending') and goes on the admin's To Be Paid list, marked paid there when
+  // the cash is handed over, before any work starts.
+  if (dropoff && payCash) {
+    const slotDay = new Date(dropoff.slot_iso).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    const { error: unpaidErr } = await admin.from("unpaid_orders").insert({
+      order_id: order.id,
+      customer_name: d.customer_name.trim().slice(0, 200),
+      customer_email: d.customer_email.trim().toLowerCase().slice(0, 320),
+      customer_phone: d.customer_phone.trim().slice(0, 40),
+      description: `Cash at drop-off: PSA prep order ${order.order_number}, ${d.cards.length} card${d.cards.length === 1 ? "" : "s"}`.slice(0, 500),
+      amount_cents: totalCents,
+      due_date: /^\d{4}-\d{2}-\d{2}$/.test(slotDay) ? slotDay : null,
+      notes: "Cash at drop-off",
+      created_by: "customer",
+    });
+    if (unpaidErr) {
+      console.error("Failed to add cash drop-off order to To Be Paid:", unpaidErr);
+      await releaseDropoff();
+      await admin.from("orders").update({ status: "cancelled", internal_notes: "Checkout stopped: the cash order could not be added to To Be Paid." }).eq("id", order.id);
+      return Response.json({ error: "We couldn't save your order. Please try again." }, { status: 500 });
+    }
+    await admin.from("order_events").insert({
+      created_by: "customer",
+      order_id: order.id,
+      event_type: "dropoff_requested",
+      description: `Drop-off requested for ${formatSlot(dropoff.slot_iso)}; paying cash at drop-off`,
+      is_customer_visible: false,
+    });
+    recordOrderSmsConsentLater(smsConsent);
+    await notifyDropoffRequested();
+    return Response.json({ url: `/dropoff/request-received?order=${encodeURIComponent(String(order.order_number))}` });
   }
 
   const appUrl = siteUrl();
@@ -469,6 +603,7 @@ async function createPrepCheckout(request: Request) {
       stripeDiscounts = [{ coupon: coupon.id }];
     } catch (err) {
       console.error("Failed to create Stripe coupon:", err);
+      await releaseDropoff();
       // Signed records are permanent, so the unpaid order is cancelled, not deleted
       await admin.from("orders").update({ status: "cancelled", internal_notes: "Payment session could not be created." }).eq("id", order.id);
       return Response.json({ error: "Payment session could not be created. Please try again." }, { status: 500 });
@@ -499,6 +634,7 @@ async function createPrepCheckout(request: Request) {
         // For the record in Stripe; neither site's webhook changes a prep order's totals
         ...(bulkWon ? { bulk_discount_percent: String(bulkPercent), bulk_discount_cents: String(discountCents) } : {}),
         ...(shippingRateObjectId ? { shipping_rate_object_id: shippingRateObjectId } : {}),
+        ...(dropoffId ? { dropoff_appointment_id: dropoffId } : {}),
         ...(hasInsurance ? {
           insurance_declared_value_cents: String(d.insurance_amount_cents),
           insurance_type: "SHIPPO",
@@ -507,6 +643,7 @@ async function createPrepCheckout(request: Request) {
     });
   } catch (err) {
     console.error("Stripe session creation failed:", err);
+    await releaseDropoff();
     // Signed records are permanent, so the unpaid order is cancelled, not deleted
     await admin.from("orders").update({ status: "cancelled", internal_notes: "Payment session could not be created." }).eq("id", order.id);
     return Response.json({ error: "Payment session could not be created. Please try again." }, { status: 500 });
@@ -517,12 +654,19 @@ async function createPrepCheckout(request: Request) {
   // Order update texts are automatic for a phone we can text (the notice under
   // the Phone field): the record is saved after this answer goes out, never
   // holding up or failing checkout (lib/sms-checkout.ts)
-  recordOrderSmsConsentLater(orderSmsConsent({
-    phone: d.customer_phone,
-    email: d.customer_email,
-    orderId: order.id,
-    source: "prep_checkout",
-  }));
+  recordOrderSmsConsentLater(smsConsent);
+
+  if (dropoff) {
+    await admin.from("order_events").insert({
+      created_by: "customer",
+      order_id: order.id,
+      event_type: "dropoff_requested",
+      description: `Drop-off requested for ${formatSlot(dropoff.slot_iso)}; paying online (awaiting payment)`,
+      is_customer_visible: false,
+    });
+    // The "request received" email goes once the order is paid (online) or
+    // at once for cash; an online request is "Awaiting payment" until then
+  }
 
   return Response.json({ url: session.url });
 }
