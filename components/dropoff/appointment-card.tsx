@@ -132,7 +132,7 @@ export async function DropoffAppointmentCard({
       {appt.status === "declined" && (
         <p className="mt-4 text-sm text-ink-soft">
           That time didn&apos;t work for us, and your order is not lost.{" "}
-          <Link href="/dropoff/reschedule" className={PORTAL_LINK}>Pick a new time</Link> with the link in the email we sent you.
+          <Link href="/dropoff/reschedule" className={PORTAL_LINK}>Use the link in your email to pick a new time.</Link>
         </p>
       )}
 

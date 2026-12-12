@@ -186,8 +186,8 @@ export default async function AccountOrderPage({
               />
             </div>
 
-            {/* Drop-off appointment (address only once approved), after the owner check above */}
-            {order.inbound_method === "dropoff" && <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />}
+            {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the owner check above */}
+            <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
 
             {/* Request an update (once a week) */}
             {canAsk && (

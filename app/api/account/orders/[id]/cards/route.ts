@@ -95,7 +95,9 @@ export async function PATCH(
     .single();
 
   if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
-  if (order.customer_email?.toLowerCase() !== user.email?.toLowerCase()) {
+  // Only the owner: a confirmed account email equal to the order's email (both must exist)
+  const accountEmail = user.email_confirmed_at ? user.email?.trim().toLowerCase() : undefined;
+  if (!accountEmail || order.customer_email?.trim().toLowerCase() !== accountEmail) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 

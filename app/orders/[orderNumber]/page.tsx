@@ -411,8 +411,8 @@ export default async function OrderDetailPage({
         />
       </div>
 
-      {/* Drop-off appointment (address only once approved), after the email check above */}
-      {order.inbound_method === "dropoff" && <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />}
+      {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the email check above */}
+      <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
 
       {/* Pre-grade results */}
       {pregradeResults.length > 0 && (
