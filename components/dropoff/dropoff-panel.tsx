@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Need, Req } from "@/components/checkout/required";
 import { MINI_LABEL } from "@/components/checkout/form-styles";
 import { cn } from "@/lib/utils";
-import { DropoffMap } from "./dropoff-map";
+import { MapPin } from "lucide-react";
 import { SlotPicker } from "./slot-picker";
 import { PaymentChoice, type DropoffPayment } from "./payment-choice";
 import { CashCardForm, cashCardsValid, type DropoffCard } from "./cash-card-form";
@@ -58,7 +58,10 @@ export function DropoffPanel({
         <p className="text-sm text-ink-soft">
           Bring your cards to us in Ridgewood. Pick a time below; it&apos;s a request until we approve it, and we&apos;ll email you the exact address then.
         </p>
-        <DropoffMap />
+        <p className="flex items-center gap-2 rounded-[14px] bg-cobalt-wash px-4 py-3 font-heading text-[1.5rem] leading-none font-extrabold text-ink">
+          <MapPin aria-hidden className="size-5 shrink-0 text-cobalt" strokeWidth={1.75} />
+          Ridgewood, NJ
+        </p>
       </section>
 
       <section className="flex flex-col gap-2">
