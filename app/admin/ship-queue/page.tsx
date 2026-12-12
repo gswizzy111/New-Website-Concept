@@ -9,6 +9,7 @@ import { CancelKitOrderButton } from "./cancel-kit-order-button";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { requireAdmin } from "@/lib/admin-auth";
 import { loadShipQueueBags, type ShipQueueBag } from "@/lib/intake/shipping/ship-queue";
+import { pickupOrderIdsAmong } from "@/lib/pickup-server";
 import { RefundBadge } from "@/components/admin-ui/refund-badge";
 import { loadRefundedCents } from "@/lib/order-refund-totals";
 import { CheckTrackingButton } from "./_components/check-tracking-button";
@@ -90,11 +91,19 @@ export default async function ShipQueuePage({
   if (bagQueue.error) console.error("[ship queue] restoration bags:", bagQueue.error);
 
   const readyToShip = kitQuery.data ?? [];
+  // Picked up in Ridgewood (orders.return_method 'pickup', lib/pickup.ts): never
+  // a return label, so those orders and their bags stay off the queue (they're
+  // on Drop-offs once the customer requests a pickup time)
+  const pickupIds = await pickupOrderIdsAmong(admin, [
+    ...(restorationQuery.data ?? []).map((o) => o.id as string),
+    ...bagQueue.bags.map((b) => b.orderId),
+  ]);
   // Orders with bags are listed bag by bag below (each bag ships on its own)
-  const restorationReady = (restorationQuery.data ?? []).filter((o) => !bagQueue.orderIdsWithBags.has(o.id));
+  const restorationReady = (restorationQuery.data ?? []).filter((o) => !bagQueue.orderIdsWithBags.has(o.id) && !pickupIds.has(o.id as string));
+  const queueBags = bagQueue.bags.filter((b) => !pickupIds.has(b.orderId));
   const restorationEntries: ({ kind: "order"; at: string; order: (typeof restorationReady)[number] } | { kind: "bag"; at: string; bag: ShipQueueBag })[] = [
     ...restorationReady.map((order) => ({ kind: "order" as const, at: order.created_at as string, order })),
-    ...bagQueue.bags.map((bag) => ({ kind: "bag" as const, at: bag.createdAt, bag })),
+    ...queueBags.map((bag) => ({ kind: "bag" as const, at: bag.createdAt, bag })),
   ].sort((a, b) => a.at.localeCompare(b.at));
   // What was refunded on each whole order listed, for its refund badge (lib/order-refund-totals.ts)
   const refundedByOrder = activeTab === "restoration"
@@ -107,7 +116,7 @@ export default async function ShipQueuePage({
   const kitsNeedingLabels = readyToShip.filter((o) => !hasKitLabel(o)).length;
   const restorationCount = restorationEntries.length;
   // Bags whose label is bought (or being bought) only need Mark shipped
-  const restorationNeedingLabels = restorationReady.length + bagQueue.bags.filter((b) => !b.shipment).length;
+  const restorationNeedingLabels = restorationReady.length + queueBags.filter((b) => !b.shipment).length;
   const loadError = kitQuery.error || restorationQuery.error || (bagQueue.error ? { message: bagQueue.error } : null);
 
   return (

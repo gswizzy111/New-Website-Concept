@@ -183,3 +183,53 @@ Stripe metadata can still say `shipping_method: "dropoff"`, but anything written
 `awaiting_cards`), with no "ship your cards to <address>" instructions and no inbound label
 (`shipping_rate_object_id` must be absent from Stripe metadata). Display it as "Drop-off appointment".
 No migration constraint exists on inbound_method.
+
+## Pickup as a return option (owner, Dec 13 2026)
+
+The customer can have their cards **picked up in Ridgewood, NJ** instead of shipped back, at
+the same location and with the same slots as drop-offs. The exact address stays server-only
+(`getDropoffAddress()`), sent only on approval and in the reminder.
+
+- **Checkout** (restoration `components/order-builder/*` + `app/api/checkout/route.ts`, prep
+  `app/(public)/prep/order/prep-order-form.tsx` + `app/api/prep/checkout/route.ts`): next to the
+  "Return shipping back to you" rates (self-ship, drop-off, international) a $0 option
+  "Pick up in Ridgewood, NJ" with the line "We'll email you when your cards are ready so you can
+  request a pickup time. The exact address comes once your time is approved." With a prepaid
+  label it is its own choice under the rates ("Getting your cards back": Ship them back to me /
+  Pick up in Ridgewood, NJ); the label's rate is then charged once (the trip to us). Constants
+  and the stand-in rate (`PICKUP_RATE`, id `pickup`) are in `lib/pickup.ts`.
+- **Request**: `return_method: "pickup"` (missing or `"ship"`: shipped back, as before). Self-ship
+  and drop-off pickups send no `shipping_rate` (prep: no `shipping_rate_object_id`); the server
+  prices shipping with `shippingCharge(method, trip, returns, pickup = true)` (no trip back).
+  Pickup can't take return or round-trip insurance (only a prepaid label's trip to us).
+  Cards on 2+ tiers get no together-or-separate question (nothing ships back).
+- **Stored**: `orders.return_method = 'pickup'` (`supabase/migrations/20261213_pickup_return.sql`,
+  additive, rerunnable). No `return_carrier` is saved for a self-ship/drop-off pickup. The signed
+  text has "- Return: Pick up in Ridgewood, NJ: $0.00"; Stripe gets no $0 line item, the
+  payment page says it in `custom_text.submit` and the metadata has `return_method: pickup`.
+  `shipping_rate_object_id` stays set for a prepaid label (the inbound label is still bought).
+- **Never a return label**: `buyBagLabel` (`lib/intake/shipping/bag-shipments.ts`) and
+  `buyOrderReturnLabel` (`order-label.ts`) refuse pickup orders (409, `PICKUP_NO_LABEL`); the
+  ship queue leaves them out (`pickupOrderIdsAmong`, `lib/pickup-server.ts`); the admin order
+  page shows "Return: Pickup in Ridgewood, NJ" instead of the label buttons. Added cards on a
+  new tier pay nothing for return shipping (`lib/add-cards-shipping.ts`).
+- **Ready for pickup**: when the order becomes Completed (`setOrderStatus` in `lib/order-status.ts`,
+  so the status button and the automatic completion alike), `sendPickupReadyOnce` claims
+  `orders.pickup_ready_sent_at`, stores the SHA-256 of a one-time token in
+  `orders.pickup_token_hash` and emails (+ texts with consent) "Your cards are ready for pickup"
+  with `/pickup/request?token=...`. The admin order page can send a fresh link
+  (`POST /api/admin/orders/[id]/pickup-link`; the old one stops working).
+- **Requesting a time**: `/pickup/request` (private path in `lib/tracking-guard.ts`) shows the
+  `SlotPicker` (`purpose="pickup"`); `POST /api/pickup/request` spends the token
+  (`requestPickupWithToken`) and books a `dropoff_appointments` row with **kind `'pickup'`,
+  payment `'none'`**, status `requested` (one active pickup per order). Pickups and drop-offs
+  share the slots (the unique active-slot index). Payment `'none'` is never expired as an unpaid
+  online hold and is never counted as a cash drop-off.
+- **Admin**: `/admin/dropoffs` lists pickups with a "Pickup" badge; Approve / Decline as for
+  drop-offs (they count in the nav badge). `lib/dropoff/notify.ts` words every message for a
+  pickup when `kind = 'pickup'` (approved and reminder carry the address; declined links to
+  `/dropoff/reschedule?token=...&for=pickup`). The 30-minute reminder cron is unchanged.
+- **After the pickup** the admin sets the order to **Delivered** (existing status; no new statuses).
+- **Old site**: it doesn't know `return_method`. Its webhook still buys only the inbound label
+  (correct for pickup). Its admin and ship queue would still offer a return label for pickup
+  orders: buy return labels on this site only.

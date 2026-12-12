@@ -10,6 +10,7 @@ import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers
 import { Clock } from "lucide-react";
 import { BLOCK_TITLE, FORM_PANEL, SUM_TOTAL } from "@/components/checkout/form-styles";
 import { MobileTotalBar } from "./mobile-total-bar";
+import { PICKUP_OPTION_TITLE } from "@/lib/pickup";
 import { RETURN_TOGETHER_NAME, returnBagsLabel, returnShippingName, type ReturnShipMode, type ShippingMethod } from "@/lib/return-shipping";
 
 export interface OrderSummaryProps {
@@ -31,6 +32,8 @@ export interface OrderSummaryProps {
   tiers?: RestorationTier[];
   /** Cards on 2+ tiers: each tier separately (the default) or everything together in one package */
   returnShipMode?: ReturnShipMode;
+  /** Picked up in Ridgewood instead of shipped back (lib/pickup.ts) */
+  returnPickup?: boolean;
 }
 
 /**
@@ -38,7 +41,7 @@ export interface OrderSummaryProps {
  * breakdown, the charges (lib/order-totals.ts) and the turnaround line. The
  * sidebar panel and the phone total bar both read it, so they always agree.
  */
-export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPercent = 0, isInternational = false, selectedTier, insurance, addSignatureConfirmation = false, instagramFeature = false, giftCardAmountCents = 0, tipCents: tip = 0, tiers, returnShipMode }: OrderSummaryProps) {
+export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPercent = 0, isInternational = false, selectedTier, insurance, addSignatureConfirmation = false, instagramFeature = false, giftCardAmountCents = 0, tipCents: tip = 0, tiers, returnShipMode, returnPickup = false }: OrderSummaryProps) {
   // Only tiers that exist reach the breakdown below (cards without one are skipped)
   const tierOf = (id: RestorationTierId) => tierFor(id, tiers) as RestorationTier;
   // Build per-tier breakdown
@@ -69,6 +72,7 @@ export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPe
     giftCardAmountCents,
     tipCents: tip,
     returnShipMode,
+    returnPickup,
   });
 
   // Same wording as the tier's card on the booking page (lib/live-tiers.ts tierTurnaround)
@@ -91,7 +95,7 @@ type OrderSummaryData = ReturnType<typeof summarizeOrder>;
 function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0, loyaltyPercent = 0, isInternational = false, summary }: OrderSummaryProps & { summary: OrderSummaryData }) {
   const {
     tierOf, tierCents, tierEntries, isMixed, turnaroundText,
-    shippingCents, shipping, returnShipments, returnBags, returnShipMode: shipMode,
+    shippingCents, shipping, returnShipments, returnBags, returnShipMode: shipMode, returnPickup: pickup,
     subtotal, discountCents, discountKind, discountPercentApplied, taxCents, signatureCents, insuranceCents,
     slabCrackCount, slabCrackCents, pregradeCount, pregradeCents, instagramCents, tipCents, giftCardCents, total,
   } = summary;
@@ -147,7 +151,21 @@ function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0
           <span>Sales Tax (6.625%)</span>
           <span>{formatCurrency(taxCents)}</span>
         </div>
-        {selectedRate && shipping && (returnShipments > 1 || shipMode === "together") ? (
+        {selectedRate && pickup ? (
+          // Picked up in Ridgewood: a prepaid label's trip to us, and the $0 pickup
+          <>
+            {shippingMethod === "buy_label" && (
+              <div className="flex justify-between gap-3 text-muted-foreground">
+                <span>Shipping to us</span>
+                <span>{formatCurrency(shippingCents)}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-3 text-muted-foreground">
+              <span>{PICKUP_OPTION_TITLE}</span>
+              <span>{formatCurrency(0)}</span>
+            </div>
+          </>
+        ) : selectedRate && shipping && (returnShipments > 1 || shipMode === "together") ? (
           // One package back per tier: the trip to us once, then each package
           // back; or everything together in one package back
           <>

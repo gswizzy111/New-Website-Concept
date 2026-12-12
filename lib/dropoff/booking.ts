@@ -36,8 +36,10 @@ import { expireStaleHolds } from "@/lib/dropoff/availability";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
-export type DropoffKind = "restoration" | "prep";
-export type DropoffPayment = "online" | "cash";
+/** "pickup": a pickup of finished cards (lib/pickup-server.ts), booked by token, not at checkout */
+export type DropoffKind = "restoration" | "prep" | "pickup";
+/** "none": a pickup (nothing to pay; never expired as an unpaid online hold) */
+export type DropoffPayment = "online" | "cash" | "none";
 export type DropoffStatus = "requested" | "approved" | "declined" | "cancelled" | "expired";
 
 export type DropoffCard = { name: string; set: string; year: string; value_cents: number; notes: string };

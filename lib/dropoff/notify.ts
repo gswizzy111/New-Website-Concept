@@ -11,7 +11,7 @@ import { smsConfigured } from "@/lib/sms/config";
 import { toE164, maskPhone } from "@/lib/sms/phone";
 import { nextSendTime, sendWindowForState } from "@/lib/sms/quiet-hours";
 import { sendOneOffSms } from "@/lib/sms/outbox";
-import { dropoffSmsText, type DropoffSmsKind } from "@/lib/sms/templates";
+import { dropoffSmsText, pickupSmsText, type DropoffSmsKind, type PickupSmsKind } from "@/lib/sms/templates";
 
 /**
  * Drop-off appointment messages (docs/dropoff/SPEC.md): request received (no
@@ -107,7 +107,7 @@ async function hasTextConsent(appt: DropoffNotifyAppointment, phone: string): Pr
 async function sendText(
   appt: DropoffNotifyAppointment,
   order: OrderFacts | null,
-  kind: DropoffSmsKind,
+  kind: DropoffSmsKind | PickupSmsKind,
   text: string,
   opts: { mustSendBefore?: Date } = {},
 ): Promise<DropoffNotifyResult["sms"]> {
@@ -205,6 +205,7 @@ const ADDRESS_LATER = "We'll send the exact address separately.";
 
 /** Right after the request is made: what we got and that we'll confirm. Never the address. */
 export async function sendDropoffRequestReceived(appt: DropoffNotifyAppointment): Promise<DropoffNotifyResult> {
+  if (appt.kind === "pickup") return sendPickupRequestReceived(appt);
   const order = await orderFacts(appt.order_id);
   const slot = formatSlot(appt.slot_start);
   const url = orderUrl(order);
@@ -228,6 +229,7 @@ export async function sendDropoffRequestReceived(appt: DropoffNotifyAppointment)
 
 /** Approved: the exact address, date and time, what to bring and how payment works. */
 export async function sendDropoffApproved(appt: DropoffNotifyAppointment): Promise<DropoffNotifyResult> {
+  if (appt.kind === "pickup") return sendPickupApproved(appt);
   const order = await orderFacts(appt.order_id);
   const slot = formatSlot(appt.slot_start);
   const address = getDropoffAddress();
@@ -258,6 +260,7 @@ export async function sendDropoffApproved(appt: DropoffNotifyAppointment): Promi
 
 /** Declined: the slot is free again; a link to pick a new time, and a paid order isn't lost. */
 export async function sendDropoffDeclined(appt: DropoffNotifyAppointment, rescheduleUrl: string): Promise<DropoffNotifyResult> {
+  if (appt.kind === "pickup") return sendPickupDeclined(appt, rescheduleUrl);
   const order = await orderFacts(appt.order_id);
   const slot = formatSlot(appt.slot_start);
   const paid = order?.payment_status === "paid";
@@ -279,6 +282,7 @@ export async function sendDropoffDeclined(appt: DropoffNotifyAppointment, resche
 
 /** 30 minutes before: time, exact address and payment reminder. The text is skipped if it can't go before the slot. */
 export async function sendDropoffReminder(appt: DropoffNotifyAppointment): Promise<DropoffNotifyResult> {
+  if (appt.kind === "pickup") return sendPickupReminder(appt);
   const order = await orderFacts(appt.order_id);
   const slot = formatSlot(appt.slot_start);
   const address = getDropoffAddress();
@@ -299,6 +303,129 @@ export async function sendDropoffReminder(appt: DropoffNotifyAppointment): Promi
       order,
       "dropoff_reminder",
       dropoffSmsText("dropoff_reminder", { orderNumber: order?.order_number, slot, address, cashTotal: appt.payment === "cash" ? total ?? "the exact order total" : null }),
+      { mustSendBefore: Number.isFinite(start.getTime()) ? start : new Date() },
+    ),
+  ]);
+  return { email, sms };
+}
+
+// ── Pickup in Ridgewood (lib/pickup.ts) ──────────────────────────────────────
+//
+// Pickup appointments are dropoff_appointments rows with kind 'pickup' and
+// payment 'none': the cards are done and the order is paid, so there is
+// nothing to bring but the order number. The four functions above hand
+// pickup rows to these, so the admin routes, the reschedule page and the
+// reminder cron work the same. Plain, short wording, no em dashes.
+
+/** The order is done: a one-time link to request a pickup time. Never the address. */
+export async function sendPickupReady(
+  order: { id: string; order_number: string | null; customer_name: string | null; customer_email: string; customer_phone: string | null },
+  requestUrl: string,
+): Promise<DropoffNotifyResult> {
+  const appt: DropoffNotifyAppointment = {
+    id: "",
+    order_id: order.id,
+    kind: "pickup",
+    slot_start: "",
+    payment: "none",
+    customer_name: order.customer_name,
+    customer_email: order.customer_email,
+    customer_phone: order.customer_phone,
+    sms_consent: false,
+  };
+  const facts = await orderFacts(order.id);
+  const number = facts?.order_number ?? order.order_number;
+  const html = layout(
+    "Your cards are ready for pickup",
+    `<p>Hi ${escapeHtml(firstName(appt))}, your cards${number ? ` for order ${escapeHtml(number)}` : ""} are done and ready for pickup in Ridgewood, NJ.</p>
+     <p>Pick a day and time that works for you. Pickups are every day from 11:00 AM to 3:00 PM. Your time is a request until we approve it, and we'll send the exact address once it's approved.</p>
+     ${button(requestUrl, "Request a pickup time")}
+     <p style="font-size:13px;color:#666">This link works once.</p>`,
+  );
+  const [email, sms] = await Promise.all([
+    sendEmail(order.customer_email, "Your cards are ready for pickup", html, "pickup ready"),
+    sendText(appt, facts, "pickup_ready", pickupSmsText("pickup_ready", { orderNumber: number, url: requestUrl })),
+  ]);
+  return { email, sms };
+}
+
+/** A pickup time was requested: what we got and that we'll confirm. Never the address. */
+async function sendPickupRequestReceived(appt: DropoffNotifyAppointment): Promise<DropoffNotifyResult> {
+  const order = await orderFacts(appt.order_id);
+  const slot = formatSlot(appt.slot_start);
+  const url = orderUrl(order);
+  const html = layout(
+    "We got your pickup request",
+    `<p>Hi ${escapeHtml(firstName(appt))}, thanks! Your pickup time is a request until we approve it. We'll email you as soon as it's confirmed, with the exact address in Ridgewood, NJ.</p>
+     ${panel(`<table style="border-collapse:collapse">${row("Requested", escapeHtml(slot))}${order?.order_number ? row("Order", escapeHtml(order.order_number)) : ""}</table>`)}
+     ${url ? button(url, "View your order") : ""}`,
+  );
+  const [email, sms] = await Promise.all([
+    sendEmail(appt.customer_email, `Pickup request received: ${slot}`, html, "pickup request received"),
+    sendText(appt, order, "pickup_received", pickupSmsText("pickup_received", { orderNumber: order?.order_number, slot })),
+  ]);
+  return { email, sms };
+}
+
+/** Approved: the exact address, date and time, and what to bring. */
+async function sendPickupApproved(appt: DropoffNotifyAppointment): Promise<DropoffNotifyResult> {
+  const order = await orderFacts(appt.order_id);
+  const slot = formatSlot(appt.slot_start);
+  const address = getDropoffAddress();
+  const url = orderUrl(order);
+  const html = layout(
+    "Your pickup is confirmed",
+    `<p>Hi ${escapeHtml(firstName(appt))}, your pickup time is approved. See you then!</p>
+     ${panel(`<table style="border-collapse:collapse">${row("When", `<strong>${escapeHtml(slot)}</strong>`)}${row("Where", address ? `<strong>${escapeHtml(address)}</strong>` : escapeHtml(ADDRESS_LATER))}${order?.order_number ? row("Order", escapeHtml(order.order_number)) : ""}</table>`)}
+     <p style="margin:0 0 16px">Please bring your order number${order?.order_number ? ` (${escapeHtml(order.order_number)})` : ""}.</p>
+     <p style="font-size:14px;color:#444">We'll send a reminder 30 minutes before. Can't make it? Reply to this email and we'll find another time.</p>
+     ${url ? button(url, "View your order") : ""}`,
+  );
+  const [email, sms] = await Promise.all([
+    sendEmail(appt.customer_email, `Pickup confirmed: ${slot}`, html, "pickup approved"),
+    sendText(appt, order, "pickup_approved", pickupSmsText("pickup_approved", { orderNumber: order?.order_number, slot, address })),
+  ]);
+  return { email, sms };
+}
+
+/** Declined: the slot is free again; a link to pick a new time. */
+async function sendPickupDeclined(appt: DropoffNotifyAppointment, rescheduleUrl: string): Promise<DropoffNotifyResult> {
+  const order = await orderFacts(appt.order_id);
+  const slot = formatSlot(appt.slot_start);
+  const html = layout(
+    "Please pick a new pickup time",
+    `<p>Hi ${escapeHtml(firstName(appt))}, sorry, we can't do your pickup on <strong>${escapeHtml(slot)}</strong>.</p>
+     <p>Your cards are safe with us. Just choose another time that works for you.</p>
+     ${button(rescheduleUrl, "Pick a new time")}
+     <p style="font-size:13px;color:#666">This link works once.</p>`,
+  );
+  const [email, sms] = await Promise.all([
+    sendEmail(appt.customer_email, "Please pick a new pickup time", html, "pickup declined"),
+    sendText(appt, order, "pickup_declined", pickupSmsText("pickup_declined", { slot, url: rescheduleUrl })),
+  ]);
+  return { email, sms };
+}
+
+/** 30 minutes before: time and exact address. The text is skipped if it can't go before the slot. */
+async function sendPickupReminder(appt: DropoffNotifyAppointment): Promise<DropoffNotifyResult> {
+  const order = await orderFacts(appt.order_id);
+  const slot = formatSlot(appt.slot_start);
+  const address = getDropoffAddress();
+  const url = orderUrl(order);
+  const html = layout(
+    "See you soon",
+    `<p>Hi ${escapeHtml(firstName(appt))}, a reminder that your card pickup is coming up.</p>
+     ${panel(`<table style="border-collapse:collapse">${row("When", `<strong>${escapeHtml(slot)}</strong>`)}${row("Where", address ? `<strong>${escapeHtml(address)}</strong>` : escapeHtml(ADDRESS_LATER))}${order?.order_number ? row("Order", escapeHtml(order.order_number)) : ""}</table>`)}
+     ${url ? button(url, "View your order") : ""}`,
+  );
+  const start = new Date(appt.slot_start);
+  const [email, sms] = await Promise.all([
+    sendEmail(appt.customer_email, `Reminder: pickup ${slot}`, html, "pickup reminder"),
+    sendText(
+      appt,
+      order,
+      "pickup_reminder",
+      pickupSmsText("pickup_reminder", { orderNumber: order?.order_number, slot, address }),
       { mustSendBefore: Number.isFinite(start.getTime()) ? start : new Date() },
     ),
   ]);

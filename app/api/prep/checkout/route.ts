@@ -24,6 +24,7 @@ import { isSlotBookable } from "@/lib/dropoff/availability";
 import { createDropoffRequest } from "@/lib/dropoff/booking";
 import { formatSlot } from "@/lib/dropoff/area";
 import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
+import { PICKUP_RATE, PICKUP_RETURN_LINE, PICKUP_RETURN_METHOD, PICKUP_STRIPE_NOTE } from "@/lib/pickup";
 
 const CardSchema = z.object({
   card_name: z.string().trim().min(1).max(200),
@@ -66,6 +67,8 @@ const Body = z.object({
   // The rate the customer picked from /api/prep/rates; its price is looked up
   // again at Shippo (shipping_amount_cents from the browser is not used)
   shipping_rate_object_id: z.string().optional(),
+  // "pickup": picked up in Ridgewood, NJ, $0 (lib/pickup.ts); missing or "ship": shipped back, as before
+  return_method: z.enum(["ship", "pickup"]).optional(),
   shipping_amount_cents: z.number().int().min(0).optional().default(0),
   country: z.string().length(2).optional().default("US"),
   street1: z.string().optional(),
@@ -236,7 +239,13 @@ async function createPrepCheckout(request: Request) {
   // at the rate quoted from us to you. Every card here is PSA prep, one tier
   // bag (R), so one package back (lib/return-shipping.ts): restoration cards
   // can't be on a prep checkout, nor added to a prep order.
-  const rate = d.shipping_rate_object_id
+  // Picked up in Ridgewood (lib/pickup.ts): no trip back is charged and no
+  // return label is ever bought. Sent our own way (self-ship or drop-off),
+  // there is no rate to look up; with a prepaid label its rate is the trip to us, once.
+  const pickup = d.return_method === "pickup";
+  const rate = pickup && d.shipping_method !== "buy_label"
+    ? { amountCents: 0, carrier: PICKUP_RATE.carrier, serviceLevel: PICKUP_RATE.service_level }
+    : d.shipping_rate_object_id
     ? await shippingRate(d.shipping_rate_object_id, d.zip ?? "", d.shipping_method === "buy_label" ? "in" : "back", country)
     : null;
   if (!rate) {
@@ -245,7 +254,7 @@ async function createPrepCheckout(request: Request) {
       { status: 400 }
     );
   }
-  const shippingAmountCents = rate.amountCents * (d.shipping_method === "buy_label" ? 2 : 1);
+  const shippingAmountCents = rate.amountCents * (d.shipping_method === "buy_label" ? (pickup ? 1 : 2) : (pickup ? 0 : 1));
   // Only a prepaid label is bought after payment (by the webhook)
   const shippingRateObjectId: string | null = d.shipping_method === "buy_label" ? (d.shipping_rate_object_id ?? null) : null;
 
@@ -287,7 +296,11 @@ async function createPrepCheckout(request: Request) {
     // The service paid for: the prepaid label's, or the trip back for self-ship
     ...(d.shipping_method === "buy_label"
       ? { inbound_carrier: rate.carrier, inbound_service_level: rate.serviceLevel }
+      : pickup
+      ? {}
       : { return_carrier: rate.carrier, return_service_level: rate.serviceLevel }),
+    // Picked up in Ridgewood (supabase/migrations/20261213_pickup_return.sql): never a return label
+    ...(pickup ? { return_method: PICKUP_RETURN_METHOD } : {}),
     total_cents: totalCents,
     customer_notes: [d.customer_notes, d.social_handle ? `Social: @${d.social_handle}` : ""].filter(Boolean).join("\n\n") || null,
     status: "awaiting_payment",
@@ -350,7 +363,16 @@ async function createPrepCheckout(request: Request) {
     })),
     order_lines: [
       ...(discountCents > 0 ? [{ name: discountLabel ? `Discount (${discountLabel})` : "Discount", cents: -discountCents }] : []),
-      ...(d.shipping_method === "buy_label"
+      ...(pickup
+        ? [
+            d.shipping_method === "buy_label"
+              ? { name: `Prepaid shipping label, to us, ${rate.carrier} ${rate.serviceLevel}`, cents: shippingAmountCents }
+              : dropoff
+              ? { name: `Getting the cards to us: drop-off requested in Ridgewood, NJ, ${formatSlot(dropoff.slot_iso)} (New York time), paid ${payCash ? "in cash at drop-off, before work starts" : "online now"}` }
+              : { name: "Shipping to us: you send the cards yourself" },
+            { name: PICKUP_RETURN_LINE, cents: 0 },
+          ]
+        : d.shipping_method === "buy_label"
         ? [{ name: "Prepaid shipping label, to us and back", cents: shippingAmountCents }]
         : [
             dropoff
@@ -566,7 +588,7 @@ async function createPrepCheckout(request: Request) {
         currency: "usd",
         product_data: {
           name: d.shipping_method === "buy_label"
-            ? "Prepaid Shipping Label (inbound + return)"
+            ? (pickup ? "Prepaid Shipping Label (inbound)" : "Prepaid Shipping Label (inbound + return)")
             : `Return Shipping — ${rate.carrier} ${rate.serviceLevel}`,
         },
         unit_amount: shippingAmountCents,
@@ -628,6 +650,8 @@ async function createPrepCheckout(request: Request) {
       // the purchase to Meta, as restoration checkouts do
       success_url: `${appUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${appUrl}/prep/order`,
+      // Picked up in Ridgewood: said on the payment page (no $0 line item)
+      ...(pickup ? { custom_text: { submit: { message: PICKUP_STRIPE_NOTE } } } : {}),
       metadata: {
         service_type: "prep",
         order_id: order.id,
@@ -639,6 +663,7 @@ async function createPrepCheckout(request: Request) {
         ...(bulkWon ? { bulk_discount_percent: String(bulkPercent), bulk_discount_cents: String(discountCents) } : {}),
         ...(shippingRateObjectId ? { shipping_rate_object_id: shippingRateObjectId } : {}),
         ...(dropoffId ? { dropoff_appointment_id: dropoffId } : {}),
+        ...(pickup ? { return_method: PICKUP_RETURN_METHOD } : {}),
         ...(hasInsurance ? {
           insurance_declared_value_cents: String(d.insurance_amount_cents),
           insurance_type: "SHIPPO",

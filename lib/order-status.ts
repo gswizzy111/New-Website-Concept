@@ -5,6 +5,7 @@ import { resend, fromEmail, businessName, replyToAddress } from "@/lib/resend";
 import { siteUrl } from "@/lib/site-url";
 import { escapeHtml } from "@/lib/card-inquiries";
 import { DONE_STATUSES, emailCompletionNotesOnce, type NotesEmailResult } from "@/lib/completion-notes-email";
+import { sendPickupReadyOnce } from "@/lib/pickup-server";
 
 /**
  * Changing an order's status: the order row, the customer-visible
@@ -173,6 +174,12 @@ export async function setOrderStatus(
   let notesEmailed: NotesEmailResult | null = null;
   if (DONE_STATUSES.includes(status) && !DONE_STATUSES.includes(previousStatus)) {
     notesEmailed = await emailCompletionNotesOnce(admin, id, { by: input.by });
+  }
+
+  // Picked up in Ridgewood (lib/pickup.ts): once Completed, the customer gets a
+  // one-time link to request a pickup time (once per order; nothing for other orders)
+  if (status === "completed" && !DONE_STATUSES.includes(previousStatus)) {
+    await sendPickupReadyOnce(admin, id);
   }
 
   return { ok: true, ...(emailFailed ? { emailFailed: true as const } : {}), ...(notesEmailed ? { notesEmailed } : {}) };

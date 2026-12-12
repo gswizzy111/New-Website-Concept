@@ -49,7 +49,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       ref: `DROPOFF_ADDRESS_MISSING-${Date.now().toString(36).toUpperCase()}`,
       timestamp: new Date().toISOString(),
       code: "DROPOFF_ADDRESS_MISSING",
-      actual_error: `Drop-off ${id} approved by ${who} for ${slotText(approved.slot_start)} without DROPOFF_ADDRESS set; the customer needs the address sent separately.`,
+      actual_error: `${approved.kind === "pickup" ? "Pickup" : "Drop-off"} ${id} approved by ${who} for ${slotText(approved.slot_start)} without DROPOFF_ADDRESS set; the customer needs the address sent separately.`,
       customer_name: approved.customer_name,
       customer_email: approved.customer_email,
       customer_phone: approved.customer_phone ?? undefined,
@@ -68,7 +68,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     await logStaffEvent(admin, {
       orderId: approved.order_id,
       eventType: "dropoff_approved",
-      description: `Drop-off for ${slotText(approved.slot_start)} approved by ${who}${warnings.length ? " (message problems: see Drop-offs)" : ""}`,
+      description: `${approved.kind === "pickup" ? "Pickup" : "Drop-off"} for ${slotText(approved.slot_start)} approved by ${who}${warnings.length ? " (message problems: see Drop-offs)" : ""}`,
       by,
     });
   }

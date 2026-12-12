@@ -18,6 +18,7 @@ import { cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
 import { returnBagsLabel, type ReturnShipMode, type ShippingMethod } from "@/lib/return-shipping";
 import { formatSlot } from "@/lib/dropoff/area";
+import { PICKUP_OPTION_LINE, PICKUP_OPTION_TITLE } from "@/lib/pickup";
 import type { DropoffChoice } from "./step-shipping";
 import { tierFor } from "@/lib/order-totals";
 
@@ -70,6 +71,8 @@ interface StepReviewProps {
   returnShipMode?: ReturnShipMode;
   /** Drop off in Ridgewood: the requested time and payment (only when that's the method) */
   dropoff?: DropoffChoice;
+  /** Picked up in Ridgewood instead of shipped back (lib/pickup.ts) */
+  returnPickup?: boolean;
 }
 
 export function StepReview({
@@ -106,6 +109,7 @@ export function StepReview({
   onLoyaltyDiscountChange,
   returnShipMode,
   dropoff,
+  returnPickup = false,
 }: StepReviewProps) {
   // Gift cards apply to online payment only (the Stripe webhook redeems them)
   const payCash = shippingMethod === "dropoff" && dropoff?.payment === "cash";
@@ -257,8 +261,17 @@ export function StepReview({
     }
   }
 
-  // We can only insure the trip to us when we buy that label
-  const insuranceOptions: Exclude<InsuranceType, "none">[] = shippingMethod === "buy_label" ? ["inbound", "round_trip"] : ["return"];
+  // We can only insure the trip to us when we buy that label; picked up in
+  // Ridgewood, there is no trip back to insure (lib/pickup.ts)
+  const insuranceOptions: Exclude<InsuranceType, "none">[] = shippingMethod === "buy_label"
+    ? (returnPickup ? ["inbound"] : ["inbound", "round_trip"])
+    : (returnPickup ? [] : ["return"]);
+  // Nothing to insure (sent our own way and picked up): the required choice is declined for them
+  const nothingToInsure = insuranceOptions.length === 0;
+  useEffect(() => {
+    if (INSURANCE_ENABLED && nothingToInsure && insuranceElection !== "declined") onInsuranceElectionChange("declined");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nothingToInsure, insuranceElection]);
 
   // "Buy" is chosen: each missing piece (the amount, then the coverage) gets its own red note
   const insuranceAmountMissing = showMissing && insuranceElection === "purchased" && insurance.declaredValueCents <= 0;
@@ -278,6 +291,7 @@ export function StepReview({
     giftCardAmountCents,
     tipCents,
     returnShipMode,
+    returnPickup,
   });
   // The totals themselves (with any tip) are in the order summary beside this step
   const { discountKind, discountPercentApplied, bulkPercent } = totals;
@@ -322,7 +336,13 @@ export function StepReview({
           </button>
         </div>
         <p className="text-sm text-muted-foreground">
-          {shippingMethod === "buy_label"
+          {returnPickup
+            ? `${shippingMethod === "buy_label"
+                ? `Prepaid label to us${selectedRate ? `: ${selectedRate.carrier} ${selectedRate.service_level}, ${formatCurrency(totals.shippingCents)}` : ""}`
+                : shippingMethod === "dropoff"
+                ? `Drop-off in Ridgewood, NJ${dropoff?.slotIso ? `, requested for ${formatSlot(dropoff.slotIso)}` : ""}. We'll send the exact address once your time is approved. ${payCash ? "Payment: cash at drop-off, due up front before any work starts" : "Payment: online now"}`
+                : "Self-ship — you'll receive our address after checkout"}. Return: ${PICKUP_OPTION_TITLE}, ${formatCurrency(0)}. ${PICKUP_OPTION_LINE}`
+            : shippingMethod === "buy_label"
             ? selectedRate
               ? `Prepaid label — ${selectedRate.carrier} ${selectedRate.service_level} — ${formatCurrency(totals.shippingCents)}${packagesBack}`
               : "Prepaid label"
@@ -355,8 +375,8 @@ export function StepReview({
         </div>
       )}
 
-      {/* Shipping insurance: a required choice, buy or decline (Terms 15.2, 15.4) */}
-      {INSURANCE_ENABLED && (
+      {/* Shipping insurance: a required choice, buy or decline (Terms 15.2, 15.4); nothing ships when sent your own way and picked up */}
+      {INSURANCE_ENABLED && !nothingToInsure && (
         <div className={FORM_PANEL}>
         <InsuranceElectionBox
           election={insuranceElection}

@@ -21,6 +21,7 @@ import { FIELD_MESSAGES, isUSState, isValidEmail, isValidPhone } from "@/lib/che
 import { FieldNote } from "@/components/checkout/field-note";
 import { SmsOrderNotice } from "@/components/checkout/sms-opt-in";
 import { DropoffPanel } from "@/components/dropoff";
+import { PICKUP_OPTION_LINE, PICKUP_OPTION_TITLE } from "@/lib/pickup";
 
 /** What the drop-off panel reports (docs/dropoff/SPEC.md): the requested slot, how they'll pay, the cards they'll bring. */
 type DropoffCard = { name: string; set?: string | null; year?: string | null; value_cents?: number | null; notes?: string | null };
@@ -135,6 +136,12 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   const [ratesError, setRatesError] = useState("");
   const [ratesFetchedFor, setRatesFetchedFor] = useState("");
   const [selectedRate, setSelectedRate] = useState<ShippingRate | null>(null);
+  // Pick up in Ridgewood instead of shipping back, $0 (lib/pickup.ts). Sent our
+  // own way or dropped off: no rate is needed. With a prepaid label its rate is
+  // the trip to us, charged once.
+  const [returnPickup, setReturnPickup] = useState(false);
+  const pickupOnly = returnPickup && shippingMethod !== "buy_label";
+  const shippingChosen = !!selectedRate || pickupOnly;
 
   // Insurance (only the prepaid label's trip to us can be insured through us)
   const [insuranceValueDollars, setInsuranceValueDollars] = useState("");
@@ -237,8 +244,9 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   const taxCents = Math.round((serviceSubtotal - discountCents) * NJ_TAX_RATE);
   // The prepaid label pays the rate twice (to us and back); shipping your own
   // way pays it once, for the trip back to you
-  const shippingTrips = shippingMethod === "buy_label" ? 2 : 1;
-  const shippingCents = (selectedRate?.amount_cents ?? 0) * shippingTrips;
+  // (picked up: the prepaid label's trip to us only, or nothing)
+  const shippingTrips = shippingMethod === "buy_label" ? (returnPickup ? 1 : 2) : 1;
+  const shippingCents = pickupOnly ? 0 : (selectedRate?.amount_cents ?? 0) * shippingTrips;
   const insuranceDeclaredValueCents = addInsurance ? Math.round((parseFloat(insuranceValueDollars) || 0) * 100) : 0;
   const estimatedInsuranceCents = estimateInsuranceCents(insuranceDeclaredValueCents);
   const totalEstimate = serviceSubtotal - discountCents + taxCents + shippingCents + estimatedInsuranceCents;
@@ -367,7 +375,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   if (isDropoff && !dropoff.slotIso) problems.push({ key: "dropoff-slot", text: "Choose a drop-off date and time.", target: "prep-dropoff" });
   if (isDropoff && !dropoff.payment) problems.push({ key: "dropoff-pay", text: "Choose how you'll pay: online now or cash at drop-off.", target: "prep-dropoff" });
   if (payCash && dropoff.cards.length > 0 && dropoff.cards.some((c) => !c.name?.trim())) problems.push({ key: "dropoff-cards", text: "Enter the name of every card you'll bring.", target: "prep-dropoff" });
-  if (!selectedRate) problems.push({ key: "rate", text: "Please check shipping rates and select an option before continuing." });
+  if (!shippingChosen) problems.push({ key: "rate", text: "Please check shipping rates and select an option before continuing." });
   if (insuranceElection === null) problems.push({ key: "insurance", text: "Please choose whether to buy or decline shipping insurance.", target: "insurance-election" });
   else if (addInsurance && insuranceDeclaredValueCents <= 0) problems.push({ key: "insurance", text: "Enter the amount to insure, or decline shipping insurance.", target: "prep-insure" });
   if (!signingReady(signing, slabCards)) {
@@ -427,8 +435,9 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
           city: city.trim(),
           state: stateCode.trim() || undefined,
           zip: zip.trim(),
-          shipping_rate_object_id: selectedRate?.id,
+          shipping_rate_object_id: pickupOnly ? undefined : selectedRate?.id,
           shipping_amount_cents: shippingCents,
+          ...(returnPickup ? { return_method: "pickup" } : {}),
           ...(isDropoff ? {
             dropoff: {
               slot_iso: dropoff.slotIso,
@@ -753,7 +762,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
             </div>
 
             {addressComplete && (
-              <Need missing={showMissing && !selectedRate} note="Check shipping rates and choose an option." className="flex flex-col gap-3">
+              <Need missing={showMissing && !shippingChosen} note="Check shipping rates and choose an option." className="flex flex-col gap-3">
                 {isDropoff ? (
                   <div className="rounded-xl bg-cobalt-wash px-4 py-3 text-sm leading-relaxed text-ink">
                     <strong>Return shipping is paid up front.</strong> You drop your cards off with us; we ship them back to this address with a tracked label.
@@ -790,12 +799,12 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
                   <div className="flex flex-col gap-2">
                     <p className="label-caps text-[14px] text-ink-soft">{shippingMethod !== "buy_label" ? "Select a return shipping option:" : "Select a shipping option:"}</p>
                     {rates.map((rate) => (
-                      <button key={rate.id} type="button" onClick={() => setSelectedRate(rate)}
-                        aria-pressed={selectedRate?.id === rate.id}
-                        className={`flex min-h-14 w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left transition-[background-color,box-shadow] focus-visible:outline-3 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-cobalt ${selectedRate?.id === rate.id ? "bg-cobalt-wash shadow-[inset_0_0_0_2px_var(--cobalt)]" : "bg-white shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
+                      <button key={rate.id} type="button" onClick={() => { setSelectedRate(rate); if (shippingMethod !== "buy_label") setReturnPickup(false); }}
+                        aria-pressed={!pickupOnly && selectedRate?.id === rate.id}
+                        className={`flex min-h-14 w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left transition-[background-color,box-shadow] focus-visible:outline-3 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-cobalt ${!pickupOnly && selectedRate?.id === rate.id ? "bg-cobalt-wash shadow-[inset_0_0_0_2px_var(--cobalt)]" : "bg-white shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
                         <div className="flex items-center gap-3">
-                          <div className={`flex size-5 shrink-0 items-center justify-center rounded-full ${selectedRate?.id === rate.id ? "bg-cobalt" : "bg-white shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
-                            {selectedRate?.id === rate.id && <div className="size-2 rounded-full bg-white" />}
+                          <div className={`flex size-5 shrink-0 items-center justify-center rounded-full ${!pickupOnly && selectedRate?.id === rate.id ? "bg-cobalt" : "bg-white shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
+                            {!pickupOnly && selectedRate?.id === rate.id && <div className="size-2 rounded-full bg-white" />}
                           </div>
                           <div>
                             <p className="text-sm font-bold text-ink">{rate.service}</p>
@@ -807,6 +816,19 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
                     ))}
                   </div>
                 )}
+
+                {/* Pick up in Ridgewood (lib/pickup.ts): in the list of ways back; with a prepaid label, its own choice */}
+                {shippingMethod === "buy_label" && <p className="label-caps text-[14px] text-ink-soft">Getting your cards back:</p>}
+                {shippingMethod === "buy_label" && (
+                  <PickupChoice on={!returnPickup} onPick={() => setReturnPickup(false)} title="Ship them back to me" />
+                )}
+                <PickupChoice
+                  on={returnPickup}
+                  onPick={() => { setReturnPickup(true); if (shippingMethod !== "buy_label") setSelectedRate(null); }}
+                  title={PICKUP_OPTION_TITLE}
+                  line={PICKUP_OPTION_LINE}
+                  price={fmt(0)}
+                />
               </Need>
             )}
 
@@ -950,11 +972,17 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-muted-foreground">{shippingMethod === "buy_label" ? "Shipping (inbound + return)" : "Return shipping"}</span>
-                {selectedRate
+                <span className="text-muted-foreground">{returnPickup ? (shippingMethod === "buy_label" ? "Shipping to us" : PICKUP_OPTION_TITLE) : shippingMethod === "buy_label" ? "Shipping (inbound + return)" : "Return shipping"}</span>
+                {shippingChosen
                   ? <span className="font-semibold">{fmt(shippingCents)}</span>
                   : <span className="text-xs font-semibold text-muted-foreground">select above</span>}
               </div>
+              {returnPickup && shippingMethod === "buy_label" && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{PICKUP_OPTION_TITLE}</span>
+                  <span className="font-semibold">{fmt(0)}</span>
+                </div>
+              )}
               {addInsurance && insuranceDeclaredValueCents > 0 && (
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Shipment Insurance (~1.5% of value)</span>
@@ -963,12 +991,12 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
               )}
               <div className="mt-3 flex items-baseline justify-between border-t-2 border-ink pt-4" data-summary-total>
                 <span className="font-display text-[26px] font-black leading-none text-ink">
-                  {!selectedRate ? "Subtotal" : "Total"}
+                  {!shippingChosen ? "Subtotal" : "Total"}
                 </span>
                 <span className="font-display text-[40px] font-black leading-[0.85] text-ink tabular-nums">{totalEstimate > 0 ? fmt(totalEstimate) : "—"}</span>
               </div>
               <p className="text-xs text-muted-foreground">
-                {!selectedRate
+                {!shippingChosen
                   ? "* Select a shipping option above to see your full total."
                   : payCash
                     ? "* Includes NJ sales tax. Paid in cash when you drop off your cards, before any work starts."
@@ -984,7 +1012,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
               </div>
               <MobileTotalBar
                 total={totalEstimate > 0 ? fmt(totalEstimate) : "—"}
-                label={!selectedRate ? "Subtotal" : "Total"}
+                label={!shippingChosen ? "Subtotal" : "Total"}
                 cardCount={filledCards.length}
                 title="Order Summary"
                 summaryId="prep-order-summary"
@@ -1046,5 +1074,24 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
       </form>
     </div>
     </div>
+  );
+}
+
+/** A way back in the shipping list: the same tile as a rate (pickup in Ridgewood, or "ship them back" beside a prepaid label). */
+function PickupChoice({ on, onPick, title, line, price }: { on: boolean; onPick: () => void; title: string; line?: string; price?: string }) {
+  return (
+    <button type="button" onClick={onPick} aria-pressed={on}
+      className={`flex min-h-14 w-full items-center justify-between gap-3 rounded-xl px-4 py-3 text-left transition-[background-color,box-shadow] focus-visible:outline-3 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-cobalt ${on ? "bg-cobalt-wash shadow-[inset_0_0_0_2px_var(--cobalt)]" : "bg-white shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
+      <div className="flex items-center gap-3">
+        <div className={`flex size-5 shrink-0 items-center justify-center rounded-full ${on ? "bg-cobalt" : "bg-white shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
+          {on && <div className="size-2 rounded-full bg-white" />}
+        </div>
+        <div>
+          <p className="text-sm font-bold text-ink">{title}</p>
+          {line && <p className="text-xs text-ink-soft">{line}</p>}
+        </div>
+      </div>
+      {price && <span className="shrink-0 font-display text-[24px] font-black leading-none text-ink tabular-nums">{price}</span>}
+    </button>
   );
 }

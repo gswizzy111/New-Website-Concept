@@ -12,6 +12,8 @@ import { StatusUpdater } from "./status-updater";
 import { PhotoUploader } from "./photo-uploader";
 import { CompletionNotesEditor } from "./completion-notes-editor";
 import { ReturnLabelButton } from "./return-label-button";
+import { PickupPanel } from "./pickup-panel";
+import { isPickupOrder } from "@/lib/pickup";
 import { CheckpointAdder } from "./checkpoint-adder";
 import { InboundTrackingEditor } from "./inbound-tracking-editor";
 import { OrderEditor } from "./order-editor";
@@ -950,7 +952,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 <p className="text-sm text-muted-foreground mb-3">
                   {order.inbound_method === "self_ship" || order.inbound_method === "dropoff_appt"
                     ? `Return shipping paid: ${formatCurrency(order.shipping_cents)}${order.return_carrier ? ` (${order.return_carrier} ${order.return_service_level ?? ""})` : ""}`
-                    : `Label cost: ${formatCurrency(order.shipping_cents)}${order.inbound_carrier ? ` (${order.inbound_carrier} ${order.inbound_service_level ?? ""}, to us and back)` : ""}`}
+                    : `Label cost: ${formatCurrency(order.shipping_cents)}${order.inbound_carrier ? ` (${order.inbound_carrier} ${order.inbound_service_level ?? ""}, ${isPickupOrder(order) ? "to us only" : "to us and back"})` : ""}`}
                   {/* One package back per tier (supabase/migrations/20261128_return_shipments.sql) */}
                   {(order.return_shipments_charged ?? 1) > 1 && ` · ${order.return_shipments_charged} packages back paid for (one per tier)`}
                 </p>
@@ -979,7 +981,9 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               )}
 
               <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-2">Return to Customer</p>
-              {(!byBag || wholeOrderLabelUrl) && (
+              {/* Picked up in Ridgewood (lib/pickup.ts): no return label, so no label buttons */}
+              {isPickupOrder(order) && <PickupPanel orderId={order.id} status={order.status ?? null} readySentAt={order.pickup_ready_sent_at ?? null} />}
+              {!isPickupOrder(order) && (!byBag || wholeOrderLabelUrl) && (
                 <ReturnLabelButton
                   orderId={order.id}
                   existingLabelUrl={wholeOrderLabelUrl}
@@ -990,8 +994,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               )}
               {orderLabelCover && <p className="mt-1.5 mb-2 text-xs font-semibold text-muted-foreground" data-order-label-covers>{orderLabelCover}</p>}
               {/* Each tier bag ships with its own label ("ship each bag when done"; owner, Nov 28: "labels for the seperate tiers") */}
-              {byBag && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} orderStatus={order.status ?? null} together={returnShipping?.ready ? { mode: returnShipping.shipMode, ready: returnShipping.packagesReady, suggested: returnShipping.suggestedTogether } : undefined} />}
-              {byBag && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && everyBagFinished && (
+              {byBag && !isPickupOrder(order) && <OrderBagLabels rows={bagRows} customerEmail={order.customer_email ?? null} paidService={returnPaidService} packagesPaid={packagesPaidFor(order)} orderStatus={order.status ?? null} together={returnShipping?.ready ? { mode: returnShipping.shipMode, ready: returnShipping.packagesReady, suggested: returnShipping.suggestedTogether } : undefined} />}
+              {byBag && !isPickupOrder(order) && !wholeOrderLabelUrl && bagRows.length >= 2 && !bagRows.some((b) => b.hadLabel) && everyBagFinished && (
                 <details className="mt-3">
                   <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Or one label for the whole order (every bag in one package)</summary>
                   <div className="mt-2">

@@ -139,3 +139,37 @@ export function dropoffSmsText(
       return `The Card Doc: Reminder: your drop-off is ${slot}${where}.${pay} Reply STOP to opt out.`;
   }
 }
+
+// ── Pickup in Ridgewood (lib/pickup.ts, lib/dropoff/notify.ts) ──────────────
+
+export type PickupSmsKind = "pickup_ready" | "pickup_received" | "pickup_approved" | "pickup_declined" | "pickup_reminder";
+
+/**
+ * Pickup texts (cards picked up in Ridgewood instead of shipped back). `url`:
+ * the one-time link to request a pickup time (ready) or pick a new one
+ * (declined); `slot` the formatted time; `address` the exact address
+ * (approved and reminder only). GSM-7 only.
+ */
+export function pickupSmsText(
+  kind: PickupSmsKind,
+  v: { orderNumber?: string | null; slot?: string | null; address?: string | null; url?: string | null },
+): string {
+  const order = gsm(String(v.orderNumber ?? "").trim());
+  const forOrder = order ? ` for order ${order}` : "";
+  const slot = gsm((v.slot ?? "").trim());
+  const address = gsm((v.address ?? "").trim());
+  const where = address ? ` at ${address}` : ". We'll send the exact address separately";
+  const url = (v.url ?? "").trim();
+  switch (kind) {
+    case "pickup_ready":
+      return `The Card Doc: Your cards${forOrder} are ready for pickup in Ridgewood, NJ. Request a pickup time: ${url} Reply STOP to opt out.`;
+    case "pickup_received":
+      return `The Card Doc: We got your pickup request${forOrder} for ${slot}. We'll text you once it's approved. Reply STOP to opt out.`;
+    case "pickup_approved":
+      return `The Card Doc: Your pickup${forOrder} is confirmed for ${slot}${where}. Reply STOP to opt out.`;
+    case "pickup_declined":
+      return `The Card Doc: We can't do your pickup on ${slot}. Pick a new time: ${url} Reply STOP to opt out.`;
+    case "pickup_reminder":
+      return `The Card Doc: Reminder: your pickup is ${slot}${where}. Reply STOP to opt out.`;
+  }
+}
