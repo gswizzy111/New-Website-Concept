@@ -5,6 +5,7 @@ import { MAX_CARD_PHOTOS } from "@/lib/site-config";
 import { applyDbOverride, getCardPriceCents, RESTORATION_TIERS, type RestorationTierId } from "@/lib/restoration-tiers";
 import { formatCurrency } from "@/lib/utils";
 import { z } from "zod";
+import { canAccessOrder } from "@/lib/order-account-links";
 
 const CardPatch = z.object({
   card_name: z.string().min(1).max(200),
@@ -95,9 +96,9 @@ export async function PATCH(
     .single();
 
   if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
-  // Only the owner: a confirmed account email equal to the order's email (both must exist)
-  const accountEmail = user.email_confirmed_at ? user.email?.trim().toLowerCase() : undefined;
-  if (!accountEmail || order.customer_email?.trim().toLowerCase() !== accountEmail) {
+  // Only the owner: a confirmed account email equal to the order's email (both must
+  // exist), or an order the account added (lib/order-account-links.ts)
+  if (!(await canAccessOrder(admin, user, order))) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 

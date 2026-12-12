@@ -65,6 +65,8 @@ export type DropoffAppointment = {
   reminder_sent_at: string | null;
   approval_sent_at: string | null;
   reschedule_token_hash: string | null;
+  /** The order's inbound_method when the customer switched it to a drop-off (lib/dropoff/switch.ts) */
+  switched_from?: string | null;
   created_at: string;
 };
 
@@ -297,6 +299,8 @@ export async function rescheduleWithToken(token: string, iso: string): Promise<R
       sms_consent: prev.sms_consent,
       cards: prev.cards ?? [],
       customer_note: prev.customer_note,
+      // A switched order stays a switch (approval then sets its inbound_method)
+      ...(prev.switched_from ? { switched_from: prev.switched_from } : {}),
     })
     .select("*")
     .single();
