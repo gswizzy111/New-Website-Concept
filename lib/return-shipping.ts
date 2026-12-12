@@ -100,14 +100,15 @@ export function addsReturnShipment(existing: readonly (string | null | undefined
  * each package back, or each package back for self-ship). `returnShipments`
  * is how many packages back checkout charged (1 for every order before this
  * rule, and for one tier). 0 when it can't be told (no shipping paid, a
- * drop-off or an order entered by hand). Rounded down, never up.
+ * show drop-off ('dropoff') or an order entered by hand). Rounded down, never up.
  */
 export function chargedTripCents(order: { inbound_method?: string | null; shipping_cents?: number | null }, returnShipments = 1): number {
   const shipping = order.shipping_cents ?? 0;
   if (!(shipping > 0)) return 0;
   const returns = Number.isFinite(returnShipments) ? Math.max(1, Math.floor(returnShipments)) : 1;
   if (order.inbound_method === "buy_label") return Math.floor(shipping / (returns + 1));
-  if (order.inbound_method === "self_ship") return Math.floor(shipping / returns);
+  // A drop-off appointment ('dropoff_appt', docs/dropoff/SPEC.md) paid for the trips back only, as self_ship
+  if (order.inbound_method === "self_ship" || order.inbound_method === "dropoff_appt") return Math.floor(shipping / returns);
   return 0;
 }
 

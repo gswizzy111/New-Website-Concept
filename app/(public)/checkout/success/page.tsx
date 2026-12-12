@@ -157,6 +157,16 @@ export default async function CheckoutSuccessPage({
             </div>
           )}
 
+          {/* Drop-off appointment paid online: still a request until approved; no address here */}
+          {order.inbound_method === "dropoff_appt" && (
+            <div className="mb-7 rounded-[18px] bg-cobalt-wash p-5 md:p-6">
+              <p className="mb-2 text-[16px] font-bold text-ink">Your drop-off request is in</p>
+              <p className="text-[15px] leading-relaxed text-ink-soft">
+                We&apos;ll review your requested time and email you once it&apos;s approved, with the exact address in Ridgewood, NJ.
+              </p>
+            </div>
+          )}
+
           <div className="flex w-full flex-col gap-3.5">
             {order.order_number && (
               <Link href={`/orders/${order.order_number}`} className={cta({ size: "lg", className: "w-full" })}>
