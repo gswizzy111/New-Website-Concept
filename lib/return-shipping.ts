@@ -58,12 +58,15 @@ export interface ShippingCharge {
  * What shipping costs: with a prepaid label, the rate for the trip to us plus
  * the same rate for each package back; shipping your own way, the rate back
  * for each package. `returnShipments` 1 gives exactly what checkout always
- * charged (rate × 2, or rate × 1).
+ * charged (rate × 2, or rate × 1). `pickup`: the cards are picked up in
+ * Ridgewood, so no trip back is charged (a prepaid label's trip to us still is).
  */
-export function shippingCharge(method: ShippingMethod, tripCents: number, returnShipments = 1): ShippingCharge {
+export function shippingCharge(method: ShippingMethod, tripCents: number, returnShipments = 1, pickup = false): ShippingCharge {
   const trip = Math.max(0, Math.round(tripCents));
-  const returns = Number.isFinite(returnShipments) ? Math.max(1, Math.floor(returnShipments)) : 1;
   const inboundCents = method === "buy_label" ? trip : 0;
+  // Picked up in Ridgewood (lib/pickup.ts): nothing ships back, so only the prepaid label's trip to us is charged
+  if (pickup) return { tripCents: trip, returnShipments: 0, inboundCents, returnCents: 0, totalCents: inboundCents };
+  const returns = Number.isFinite(returnShipments) ? Math.max(1, Math.floor(returnShipments)) : 1;
   const returnCents = trip * returns;
   return { tripCents: trip, returnShipments: returns, inboundCents, returnCents, totalCents: inboundCents + returnCents };
 }

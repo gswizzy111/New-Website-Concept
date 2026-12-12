@@ -32,6 +32,7 @@ import { TierAvailabilityNotice, tierAvailabilityProblems, useTierAvailability }
 import { chosenReturnShipMode, returnBagsLabel, returnGroups, returnShipmentsCharged, type ReturnShipMode, type ShippingMethod } from "@/lib/return-shipping";
 import { tierFor } from "@/lib/order-totals";
 import { ReturnShipChoice } from "./return-ship-choice";
+import { isPickupRate } from "@/lib/pickup";
 
 function defaultCard(serviceId: string, tier?: RestorationTierId): CardEntry {
   return {
@@ -72,6 +73,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
   // Drop off in Ridgewood: requested time, payment, cash card form (docs/dropoff/SPEC.md)
   const [dropoff, setDropoff] = useState<DropoffChoice>(emptyDropoff());
   const [selectedRate, setSelectedRate] = useState<ShippingRate | null>(null);
+  // Pick up in Ridgewood instead of shipping back (lib/pickup.ts); with self-ship or a drop-off, selectedRate is PICKUP_RATE
+  const [returnPickup, setReturnPickup] = useState(false);
   const [customerNotes, setCustomerNotes] = useState("");
   const [affiliateCode, setAffiliateCode] = useState("");
   const [discountPercent, setDiscountPercent] = useState(0);
@@ -109,6 +112,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
       setShippingMethod(saved.shippingMethod);
       if (saved.dropoff) setDropoff(saved.dropoff);
       setSelectedRate(saved.selectedRate);
+      setReturnPickup(saved.returnPickup === true);
       setCustomerNotes(saved.customerNotes);
       setAffiliateCode(saved.affiliateCode);
       setDiscountPercent(saved.discountPercent);
@@ -145,8 +149,9 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
       addSignatureConfirmation,
       returnShipMode: returnShipModeAsked,
       dropoff,
+      returnPickup,
     });
-  }, [restored, selectedTier, step, cards, customer, shippingMethod, selectedRate, customerNotes, affiliateCode, discountPercent, giftCardCode, giftCardAmountCents, tipCents, insuranceElection, insurance, addSignatureConfirmation, returnShipModeAsked, dropoff]);
+  }, [restored, selectedTier, step, cards, customer, shippingMethod, selectedRate, customerNotes, affiliateCode, discountPercent, giftCardCode, giftCardAmountCents, tipCents, insuranceElection, insurance, addSignatureConfirmation, returnShipModeAsked, dropoff, returnPickup]);
 
   // Paying cash at a drop-off: gift cards only apply to online payment (the
   // Stripe webhook redeems them), so one entered earlier comes off
@@ -226,6 +231,14 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
     track("blocked", { code: "slab_unsigned" });
     return true;
   }
+  // Pickup: no trip back to insure (only a prepaid label's trip to us), so a return or round-trip choice is undone
+  function changeReturnPickup(pickup: boolean) {
+    setReturnPickup(pickup);
+    if (pickup && (insurance.type === "return" || insurance.type === "round_trip")) {
+      setInsurance((ins) => ({ ...ins, type: "none", chargeCents: 0 }));
+      if (insuranceElection === "purchased") setInsuranceElection(null);
+    }
+  }
   function changeInsuranceElection(e: Exclude<InsuranceElection, null>) {
     setInsuranceElection(e);
     if (e === "declined") setInsurance((ins) => ({ ...ins, type: "none", chargeCents: 0 }));
@@ -235,8 +248,10 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
   // the shipping step; cards on 2+ tiers may come back together in one instead
   const cardTierIds = cards.map((c) => c.tier ?? selectedTier);
   const returnTierGroups = returnGroups(cardTierIds);
-  const offerShipTogether = shipTogether && returnTierGroups.length > 1;
+  // Picked up in Ridgewood: nothing ships back, so no together-or-separate question
+  const offerShipTogether = shipTogether && returnTierGroups.length > 1 && !returnPickup;
   const returnShipMode = offerShipTogether ? chosenReturnShipMode(returnShipModeAsked, cardTierIds) : "separate";
+  // The packages back if shipped (the shipping step prices its rates with it; pickup charges none)
   const returnShipments = returnShipmentsCharged(cardTierIds, returnShipMode);
   const returnBags = returnBagsLabel(returnTierGroups, (t) => tierFor(t as RestorationTierId, tiers)?.name);
 
@@ -398,7 +413,9 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
                 },
               }
             : {}),
-          shipping_rate: selectedRate
+          // Picked up in Ridgewood (lib/pickup.ts): with self-ship or a drop-off there is no rate to send
+          ...(returnPickup ? { return_method: "pickup" } : {}),
+          shipping_rate: selectedRate && !isPickupRate(selectedRate)
             ? {
                 object_id: selectedRate.object_id,
                 amount_cents: selectedRate.amount_cents,
@@ -504,6 +521,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
               onDropoffChange={setDropoff}
               dropoffPrefill={dropoffPrefill}
               onRateChange={setSelectedRate}
+              returnPickup={returnPickup}
+              onReturnPickupChange={changeReturnPickup}
               showMissing={showMissing}
               returnShipments={returnShipments}
               returnBags={returnBags}
@@ -566,6 +585,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
               tiers={tiers}
               showMissing={showMissing}
               returnShipMode={returnShipMode}
+              returnPickup={returnPickup}
               dropoff={shippingMethod === "dropoff" ? dropoff : undefined}
             />
           )}
@@ -667,6 +687,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
               tipCents={tipCents}
               tiers={tiers}
               returnShipMode={returnShipMode}
+              returnPickup={returnPickup}
               // Phones: the total pinned to the bottom of the screen (./mobile-total-bar.tsx)
               phoneBar
             />

@@ -22,7 +22,8 @@ type Appt = {
   kind: string;
   slot_start: string;
   status: "requested" | "approved" | "declined" | "cancelled" | "expired";
-  payment: "online" | "cash";
+  /** "none": a pickup of finished cards (kind 'pickup', lib/pickup.ts) */
+  payment: "online" | "cash" | "none";
   customer_name: string;
   customer_email: string;
   customer_phone: string | null;
@@ -52,6 +53,8 @@ const usd = (cents: number | null | undefined) =>
   cents == null ? "—" : (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 
 const isPaid = (a: Appt) => a.orders?.payment_status === "paid";
+/** A pickup of finished cards in Ridgewood (lib/pickup.ts), not a drop-off */
+const isPickup = (a: Appt) => a.kind === "pickup";
 
 function cashCards(a: Appt): CashCard[] {
   return Array.isArray(a.cards) ? (a.cards as CashCard[]).filter((c) => c && typeof c === "object") : [];
@@ -141,6 +144,7 @@ export default async function DropoffsPage({ searchParams }: { searchParams: Pro
           <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
             Customers request a time to drop cards off in Ridgewood (Monday to Saturday, 11:00 AM to 3:00 PM, New York time). Approving emails them the exact address.
             Online requests can be approved once the order is paid; cash is paid at drop-off, before work starts.
+            Pickups (marked Pickup) are customers collecting finished cards: approve them the same way, and set the order to Delivered once they have their cards.
           </p>
         </div>
 
@@ -181,7 +185,7 @@ function RequestsTab({ appts, sums }: { appts: Appt[]; sums: Map<string, Summary
   if (appts.length === 0) {
     return <section className="bg-white rounded-xl border border-border p-6 text-sm text-muted-foreground">No drop-off requests waiting.</section>;
   }
-  const ready = appts.filter((a) => a.payment === "cash" || isPaid(a)).length;
+  const ready = appts.filter((a) => a.payment === "cash" || isPickup(a) || isPaid(a)).length;
   return (
     <section className="flex flex-col gap-3">
       <p className="text-sm text-muted-foreground">
@@ -199,6 +203,7 @@ function RequestsTab({ appts, sums }: { appts: Appt[]; sums: Map<string, Summary
                 <p className="text-xs text-muted-foreground">Requested {whenText(a.created_at)} · New York time</p>
               </div>
               <div className="flex flex-wrap gap-1.5">
+                {isPickup(a) && <Chip tone="blue">Pickup</Chip>}
                 {awaiting ? (
                   <Chip tone="amber">{lapsed ? "Awaiting payment (hold lapsed)" : "Awaiting payment"}</Chip>
                 ) : (
@@ -339,16 +344,16 @@ function SlotBlock({ a, sum, wide }: { a: Appt; sum?: Summary; wide?: boolean })
   const cashDue = a.payment === "cash" && !isPaid(a);
   const inner = (
     <>
-      <span className="block font-semibold text-foreground truncate">{a.customer_name}</span>
+      <span className="block font-semibold text-foreground truncate">{isPickup(a) ? "Pickup: " : ""}{a.customer_name}</span>
       <span className="block text-[11px] text-muted-foreground truncate">
         {a.orders?.order_number ? `#${a.orders.order_number} · ` : ""}
         {sum ? `${sum.cardCount} card${sum.cardCount === 1 ? "" : "s"} · ` : ""}
-        {cashDue ? `Cash due ${usd(a.orders?.total_cents)}` : a.payment === "cash" ? "Cash, paid" : "Paid online"}
+        {isPickup(a) ? "Picking up finished cards" : cashDue ? `Cash due ${usd(a.orders?.total_cents)}` : a.payment === "cash" ? "Cash, paid" : "Paid online"}
       </span>
       {!a.approval_sent_at && <span className="block text-[11px] font-semibold text-red-700">Approval not sent</span>}
     </>
   );
-  const cls = `block rounded-md px-2 py-1 ${cashDue ? "bg-amber-50 border border-amber-300" : "bg-green-50 border border-green-300"} ${wide ? "flex-1 min-w-0" : ""}`;
+  const cls = `block rounded-md px-2 py-1 ${isPickup(a) ? "bg-blue-50 border border-blue-300" : cashDue ? "bg-amber-50 border border-amber-300" : "bg-green-50 border border-green-300"} ${wide ? "flex-1 min-w-0" : ""}`;
   return a.order_id ? (
     <AdminLink href={`/admin/orders/${a.order_id}`} className={`${cls} hover:brightness-95`}>{inner}</AdminLink>
   ) : (
@@ -380,9 +385,10 @@ function PastTab({ appts, sums, nowIso }: { appts: Appt[]; sums: Map<string, Sum
               <summary className="cursor-pointer list-none flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="text-sm font-bold text-foreground">{slotText(a.slot_start)}</span>
                 <Chip tone={chip.tone}>{a.status === "approved" && a.slot_start < nowIso ? "Approved, time passed" : chip.label}</Chip>
+                {isPickup(a) && <Chip tone="blue">Pickup</Chip>}
                 <span className="text-sm text-foreground">{a.customer_name}</span>
                 {a.orders?.order_number && <span className="text-xs text-muted-foreground">#{a.orders.order_number}</span>}
-                <span className="text-xs text-muted-foreground">{a.payment === "cash" ? "Cash" : "Online"}</span>
+                <span className="text-xs text-muted-foreground">{isPickup(a) ? "Pickup" : a.payment === "cash" ? "Cash" : "Online"}</span>
                 <span className="ml-auto text-xs text-primary group-open:hidden">Details</span>
               </summary>
               <div className="mt-3 flex flex-col gap-3">
@@ -413,7 +419,8 @@ function Details({ a, sum }: { a: Appt; sum?: Summary }) {
 
       <div className="flex flex-col gap-0.5">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Payment</p>
-        <p className="text-foreground">{a.payment === "cash" ? "Cash at drop-off" : "Online (Stripe)"}</p>
+        {isPickup(a) && <p className="font-semibold text-blue-800">Pickup of finished cards (nothing to pay at pickup). Set the order to Delivered once they have them.</p>}
+        <p className="text-foreground">{isPickup(a) ? `Order status: ${a.orders?.status ?? "unknown"}` : a.payment === "cash" ? "Cash at drop-off" : "Online (Stripe)"}</p>
         <p className={paid ? "font-semibold text-green-700" : a.payment === "cash" ? "font-semibold text-amber-800" : "font-semibold text-amber-800"}>
           {paid ? "Paid" : a.payment === "cash" ? `Cash due at drop-off: ${usd(a.orders?.total_cents)}` : "Awaiting payment"}
         </p>
@@ -484,13 +491,14 @@ function Decision({ a }: { a: Appt }) {
   );
 }
 
-type ChipTone = "green" | "amber" | "red" | "gray";
+type ChipTone = "green" | "amber" | "red" | "gray" | "blue";
 function Chip({ tone, children }: { tone: ChipTone; children: React.ReactNode }) {
   const cls = {
     green: "bg-green-100 text-green-800",
     amber: "bg-amber-100 text-amber-900",
     red: "bg-red-100 text-red-800",
     gray: "bg-secondary text-foreground",
+    blue: "bg-blue-100 text-blue-800",
   }[tone];
   return <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${cls}`}>{children}</span>;
 }

@@ -52,6 +52,8 @@ export default function ReschedulePage({
 }) {
   const params = use(searchParams);
   const token = typeof params.token === "string" ? params.token : "";
+  // A declined pickup (lib/pickup.ts): the same slots, worded for a pickup
+  const pickup = params.for === "pickup";
 
   const [days, setDays] = useState<Days | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -97,13 +99,13 @@ export default function ReschedulePage({
         setDone(slot);
         return;
       }
-      setError(typeof json.error === "string" ? json.error : "We couldn't change your drop-off time. Please try again.");
+      setError(typeof json.error === "string" ? json.error : pickup ? "We couldn't change your pickup time. Please try again." : "We couldn't change your drop-off time. Please try again.");
       if (json.reason === "slot_taken") {
         setSlot(null);
         load();
       }
     } catch {
-      setError("We couldn't change your drop-off time. Please try again.");
+      setError(pickup ? "We couldn't change your pickup time. Please try again." : "We couldn't change your drop-off time. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -117,10 +119,12 @@ export default function ReschedulePage({
           Home
         </Link>
         <h1 className="font-display text-[clamp(2.75rem,11vw,4rem)] leading-[0.9] font-black text-ink md:text-[clamp(4rem,6vw,5.25rem)]">
-          Pick a new drop-off time
+          {pickup ? "Pick a new pickup time" : "Pick a new drop-off time"}
         </h1>
         <p className="lead mt-5 text-ink-soft">
-          Drop-offs are in Ridgewood, NJ, Monday to Saturday from 11:00 AM to 3:00 PM. Your new time is a request until we approve it. We&apos;ll send the exact address once it&apos;s confirmed.
+          {pickup
+            ? "Pickups are in Ridgewood, NJ, Monday to Saturday from 11:00 AM to 3:00 PM. Your new time is a request until we approve it. We'll send the exact address once it's confirmed."
+            : <>Drop-offs are in Ridgewood, NJ, Monday to Saturday from 11:00 AM to 3:00 PM. Your new time is a request until we approve it. We&apos;ll send the exact address once it&apos;s confirmed.</>}
         </p>
 
         <div className="panel mt-10 p-6 md:p-8">

@@ -41,9 +41,11 @@ interface SlotPickerProps {
   value: string | null;
   onChange: (iso: string | null) => void;
   className?: string;
+  /** "pickup": the pickup request page (lib/pickup.ts) words its notes for a pickup; same slots */
+  purpose?: "dropoff" | "pickup";
 }
 
-export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
+export function SlotPicker({ value, onChange, className, purpose = "dropoff" }: SlotPickerProps) {
   const [days, setDays] = useState<Days | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -105,7 +107,7 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
   if (error) {
     return (
       <div className={cn(NOTE_ERROR, className)} role="alert">
-        We couldn&apos;t load drop-off times right now.{" "}
+        {purpose === "pickup" ? "We couldn't load pickup times right now." : <>We couldn&apos;t load drop-off times right now.</>}{" "}
         <button type="button" onClick={() => setAttempt((n) => n + 1)} className={cn(TEXT_ACTION, "text-destructive")}>
           Try again
         </button>
@@ -115,7 +117,7 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
 
   if (!days) {
     return (
-      <div className={cn("flex flex-col gap-3", className)} aria-busy="true" aria-label="Loading drop-off times">
+      <div className={cn("flex flex-col gap-3", className)} aria-busy="true" aria-label={purpose === "pickup" ? "Loading pickup times" : "Loading drop-off times"}>
         <div className="flex gap-2 overflow-hidden">
           {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-[4.25rem] w-14 shrink-0 rounded-2xl" />)}
         </div>
@@ -129,7 +131,9 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
   if (dayKeys.length === 0 || dayKeys.every((k) => openCount(k) === 0)) {
     return (
       <p className={cn("rounded-[14px] bg-chalk px-4 py-3 text-sm text-ink", className)}>
-        No drop-off times are open in the next two weeks. Please choose another way to send your cards, or check back soon.
+        {purpose === "pickup"
+          ? "No pickup times are open in the next two weeks. Please check back soon, or reply to our email."
+          : "No drop-off times are open in the next two weeks. Please choose another way to send your cards, or check back soon."}
       </p>
     );
   }
