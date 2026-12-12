@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { applyDbOverride, RESTORATION_TIERS, type RestorationTier, type RestorationTierId } from "@/lib/restoration-tiers";
+import { applyDbOverride, tierTurnaroundText, RESTORATION_TIERS, type RestorationTier, type RestorationTierId } from "@/lib/restoration-tiers";
 
 // The order tiers are shown in, cheapest first, with Fast Pass last
 const ORDER: RestorationTierId[] = ["regular", "expedited", "premium", "ultra_premium", "elite", "fast_pass"];
@@ -26,8 +26,7 @@ export async function getLiveTiers(): Promise<RestorationTier[]> {
 
 /** Same wording as the booking page (app/(public)/tier-selection). */
 export function tierTurnaround(tier: RestorationTier): string {
-  if (tier.turnaround_label) return tier.turnaround_label;
-  return `${tier.turnaround_min_days}–${tier.turnaround_max_days} days`;
+  return tierTurnaroundText(tier);
 }
 
 export function tierPrice(tier: RestorationTier): string {

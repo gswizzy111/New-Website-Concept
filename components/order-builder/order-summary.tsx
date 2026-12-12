@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 import { formatCurrency } from "@/lib/utils";
-import { getCardPriceCents, formatCents } from "@/lib/restoration-tiers";
+import { getCardPriceCents, formatCents, tierTurnaroundText } from "@/lib/restoration-tiers";
 import type { CardEntry, ShippingRate, InsuranceSelection } from "@/lib/types";
 import { INSURANCE_ENABLED } from "@/lib/site-config";
 import { computeOrderTotals, tierFor } from "@/lib/order-totals";
@@ -72,7 +72,7 @@ export function summarizeOrder({ cards, shippingMethod, selectedRate, discountPe
   });
 
   // Same wording as the tier's card on the booking page (lib/live-tiers.ts tierTurnaround)
-  const turnaroundOf = (t: RestorationTier) => t.turnaround_label ?? `${t.turnaround_min_days}–${t.turnaround_max_days} days`;
+  const turnaroundOf = (t: RestorationTier) => tierTurnaroundText(t);
   const turnaroundText = isMixed
     ? "Turnaround varies by tier"
     : tierEntries[0]

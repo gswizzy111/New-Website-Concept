@@ -271,6 +271,9 @@ export function TierRow({
                   />
                   <span className="text-sm text-muted-foreground">days</span>
                 </div>
+                <p className="text-xs text-muted-foreground mt-1.5">
+                  Customers see this range on the booking page, order form and upgrade options, and due dates in the queue use the max.
+                </p>
               </div>
 
               {/* Description */}

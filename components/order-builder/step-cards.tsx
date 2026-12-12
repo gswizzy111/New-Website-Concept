@@ -11,7 +11,7 @@ import { CardIdentityFields, emptyIdentity, type CardIdentity } from "@/componen
 import { Need, Req } from "@/components/checkout/required";
 import { VALUE_HELP } from "@/lib/legal/current-terms";
 import type { Service, CardEntry } from "@/lib/types";
-import { getAllTiers, formatCents, diamondMinCents } from "@/lib/restoration-tiers";
+import { getAllTiers, formatCents, diamondMinCents, tierTurnaroundText } from "@/lib/restoration-tiers";
 import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers";
 import { CHOICE, CHOICE_FOCUS, CHOICE_OFF, CHOICE_ON, FORM_PANEL, STEP_TITLE } from "@/components/checkout/form-styles";
 import { cn } from "@/lib/utils";
@@ -251,7 +251,7 @@ export function StepCards({ cards, services, selectedServiceIds, onChange, defau
                             ? `${((t.pricing_rate ?? 0) * 100).toFixed(0)}% of value`
                             : `${formatCents(t.price_cents)}/card`}
                           {" · "}
-                          {t.turnaround_label ?? `${t.turnaround_min_days}–${t.turnaround_max_days} days`}
+                          {tierTurnaroundText(t)}
                         </span>
                       </button>
                     );

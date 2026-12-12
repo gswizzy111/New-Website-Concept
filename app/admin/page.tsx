@@ -8,7 +8,8 @@ import { RefundRequestsTab } from "./refund-requests-tab";
 import { pendingRefundRequestCount } from "@/lib/refund-requests";
 import { CardSearch } from "./card-search";
 import { Suspense } from "react";
-import type { RestorationTierId } from "@/lib/restoration-tiers";
+import { tierDueBusinessDays, type RestorationTierId } from "@/lib/restoration-tiers";
+import { getLiveTiers } from "@/lib/live-tiers";
 import { cachedTrackingStatus, type TrackingSnapshot } from "@/lib/tracking-cache";
 import { SyncTrackingButton } from "./sync-tracking-button";
 import { SyncDeliveredButton } from "./sync-delivered-button";
@@ -264,17 +265,6 @@ type PregradeOrderRow = {
   restoration_tier: string | null;
 };
 
-// Max business days per tier (used to compute due date from cards-received timestamp).
-// regular/expedited promise "months" of calendar time; converted here to approx business days
-// (22 business days ≈ 1 calendar month): regular = 3 months → 65 bd, expedited = 1.5 months → 33 bd.
-const TIER_TURNAROUND_DAYS: Record<string, number> = {
-  regular:       65,   // Bronze  — 2–3 months  (≈ 65 business days)
-  expedited:     33,   // Silver  — 1–1.5 months (≈ 33 business days)
-  premium:       20,   // Gold    — 15–20 business days
-  ultra_premium: 15,   // Platinum — 10–15 business days
-  elite:         10,   // Diamond  — 5–10 business days
-  fast_pass:      7,   // Fast Pass — skip the queue (≤ 7 business days)
-};
 
 /** Holds the Refund Requests tab's place while its requests load. */
 function RefundRequestsFallback() {
@@ -295,6 +285,10 @@ export default async function AdminPage({
   await requireAdmin();
   const { q, tab, tier: tierFilter, period: shippedPeriod, notes: notesFilter, sort: sortMode, method: methodFilter, past: pastParam } = await searchParams;
   const admin = createAdminClient();
+  // Business days per tier for due dates; follows the turnarounds set in Store Settings
+  const TIER_TURNAROUND_DAYS: Record<string, number> = Object.fromEntries(
+    (await getLiveTiers()).map((t) => [t.id, tierDueBusinessDays(t)]),
+  );
   // A handheld scanner's prefix ("S2CD-2549-P") comes off a scan first (lib/intake/scanners.ts)
   const query = (await withoutScannerPrefix(admin, q))?.trim() ?? "";
   const activeTab = tab === "fulfillment" ? "fulfillment" : tab === "shipped" ? "shipped" : tab === "awaiting" ? "awaiting" : tab === "insured" ? "insured" : tab === "videos" ? "videos" : tab === "gift-cards" ? "gift-cards" : tab === "updates" ? "updates" : tab === "pregrades" ? "pregrades" : tab === "refunds" ? "refunds" : "orders";

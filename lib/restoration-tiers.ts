@@ -121,19 +121,45 @@ export interface TierDbOverride {
 /** Merge a DB row's overrides on top of a hardcoded tier; null fields fall back to defaults. */
 export function applyDbOverride(tier: RestorationTier, row?: TierDbOverride | null): RestorationTier {
   if (!row) return tier;
+  const minDays = row.turnaround_min_days ?? tier.turnaround_min_days;
+  const maxDays = row.turnaround_max_days ?? tier.turnaround_max_days;
+  // The hardcoded label ("2–3 months") only describes the default days: once the
+  // admin changes the days in Store Settings, customers see the new range instead.
+  const turnaroundEdited = minDays !== tier.turnaround_min_days || maxDays !== tier.turnaround_max_days;
   return {
     ...tier,
+    turnaround_label:    turnaroundEdited ? undefined : tier.turnaround_label,
     name:                row.display_name         ?? tier.name,
     price_cents:         row.price_cents           ?? tier.price_cents,
     pricing_rate:        row.pricing_rate          ?? tier.pricing_rate,
     min_card_value_cents: row.min_card_value_cents ?? tier.min_card_value_cents,
-    turnaround_min_days: row.turnaround_min_days   ?? tier.turnaround_min_days,
-    turnaround_max_days: row.turnaround_max_days   ?? tier.turnaround_max_days,
+    turnaround_min_days: minDays,
+    turnaround_max_days: maxDays,
     description:         row.description           ?? tier.description,
     includes_notes:      row.includes_notes        ?? tier.includes_notes,
     includes_video:      row.includes_video        ?? tier.includes_video,
     badge:               row.badge != null         ? (row.badge || undefined) : tier.badge,
   };
+}
+
+/** What customers see for a tier's turnaround: the default label, else the admin's day range. */
+export function tierTurnaroundText(tier: RestorationTier): string {
+  if (tier.turnaround_label) return tier.turnaround_label;
+  return `${tier.turnaround_min_days}–${tier.turnaround_max_days} business days`;
+}
+
+/**
+ * Business days the shop has for a tier, for due dates. Unedited tiers keep the
+ * figures the admin queue always used (Bronze and Silver are quoted in months);
+ * a tier whose days were changed in Store Settings uses its new maximum.
+ */
+const DEFAULT_DUE_BUSINESS_DAYS: Record<RestorationTierId, number> = {
+  regular: 65, expedited: 33, premium: 20, ultra_premium: 15, elite: 10, fast_pass: 7,
+};
+export function tierDueBusinessDays(tier: RestorationTier): number {
+  const def = RESTORATION_TIERS[tier.id];
+  const edited = tier.turnaround_min_days !== def.turnaround_min_days || tier.turnaround_max_days !== def.turnaround_max_days;
+  return edited ? tier.turnaround_max_days : DEFAULT_DUE_BUSINESS_DAYS[tier.id];
 }
 
 export function getTierById(id: RestorationTierId): RestorationTier {

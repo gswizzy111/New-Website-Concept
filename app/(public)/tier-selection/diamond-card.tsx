@@ -19,10 +19,13 @@ const CLOSED_DARK = "bg-white/10 text-on-dark-muted shadow-[inset_0_0_0_1.5px_va
  * calculator. Printed on ink (the dark card in the grid) with its price in sun.
  */
 export function DiamondCard({
+  turnaround,
   slotsLeft,
   isSoldOut,
   restorationsOpen,
 }: {
+  /** The tier's turnaround as set in Store Settings (lib/restoration-tiers.ts tierTurnaroundText) */
+  turnaround: string;
   slotsLeft: number | null;
   isSoldOut: boolean;
   restorationsOpen: boolean;
@@ -79,7 +82,7 @@ export function DiamondCard({
             <div className={FACT_ROW}>
               <dt className="label-caps text-[14px] text-on-dark-muted @min-[16.5rem]:self-center">Turnaround</dt>
               <dd className="font-bold text-white @min-[16.5rem]:text-right">
-                5–10 business days <span className="text-xs font-medium text-on-dark-muted">(est.)</span>
+                {turnaround} <span className="text-xs font-medium text-on-dark-muted">(est.)</span>
               </dd>
             </div>
             <div className={`${FACT_ROW} @min-[16.5rem]:items-center`}>

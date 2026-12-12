@@ -5,7 +5,7 @@ import { TrustPills } from "@/components/marketing/trust-pills";
 import { ReviewsBand } from "@/components/marketing/comic-reviews";
 import { JsonLd } from "@/components/seo/json-ld";
 import { ORG_ID, SITE, breadcrumbs, canonical, withOg } from "@/lib/seo";
-import { getAllTiers, applyDbOverride, type RestorationTier } from "@/lib/restoration-tiers";
+import { getAllTiers, applyDbOverride, tierTurnaroundText, type RestorationTier } from "@/lib/restoration-tiers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getRestorationsOpen, getSlotsOpenedAt } from "@/lib/store-config";
 import { TIER_MAX_SLOTS } from "@/lib/site-config";
@@ -83,8 +83,7 @@ function tierSoldOut(id: string, settingsMap: SettingsMap, slotCounts: Record<st
 }
 
 function formatTurnaround(tier: RestorationTier): string {
-  if (tier.turnaround_label) return tier.turnaround_label;
-  return `${tier.turnaround_min_days}–${tier.turnaround_max_days} days`;
+  return tierTurnaroundText(tier);
 }
 
 function TierCard({
@@ -354,7 +353,7 @@ export default async function TierSelectionPage() {
     ...(eliteTier
       ? [{
           id: eliteTier.id,
-          node: <DiamondCard slotsLeft={eliteSlotsLeft} isSoldOut={eliteIsSoldOut} restorationsOpen={restorationsOpen} />,
+          node: <DiamondCard turnaround={formatTurnaround(eliteTier)} slotsLeft={eliteSlotsLeft} isSoldOut={eliteIsSoldOut} restorationsOpen={restorationsOpen} />,
         }]
       : []),
   ]);

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { formatCents } from "@/lib/restoration-tiers";
+import { formatCents, tierTurnaroundText } from "@/lib/restoration-tiers";
 import { formatCurrency } from "@/lib/utils";
 import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers";
 import { Zap } from "lucide-react";
@@ -58,7 +58,7 @@ export function UpgradeForm({ orderNumber, customerEmail, offers }: Props) {
               <div className="min-w-0 flex-1">
                 <p className="font-heading text-[1.4rem] leading-none font-extrabold">{tier.name}</p>
                 <p className="mt-1 text-xs text-ink-soft">
-                  {tier.turnaround_min_days}–{tier.turnaround_max_days} business days · {formatCents(tier.price_cents)}/card
+                  {tierTurnaroundText(tier)} · {formatCents(tier.price_cents)}/card
                 </p>
                 <p className="mt-1 text-sm font-bold text-cobalt-deep">
                   +{formatCurrency(total)} upgrade fee <span className="text-xs font-normal text-ink-soft">(incl. tax{bulkPercent > 0 ? `, ${bulkPercent}% bulk discount` : ""})</span>
