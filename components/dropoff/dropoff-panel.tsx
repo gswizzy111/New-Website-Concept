@@ -63,7 +63,7 @@ export function DropoffPanel({
 
       <section className="flex flex-col gap-2">
         <h3 className={cn(MINI_LABEL, "text-ink")}>Request a drop-off time<Req /></h3>
-        <p className="text-xs text-muted-foreground">Every day, 11 AM to 3 PM. Each time is a 15-minute window.</p>
+        <p className="text-xs text-muted-foreground">Monday to Saturday, 11 AM to 3 PM. Each time is a 15-minute window.</p>
         <Need missing={showMissing && !slotIso} note="Choose a drop-off time.">
           <SlotPicker value={slotIso} onChange={setSlotIso} />
         </Need>

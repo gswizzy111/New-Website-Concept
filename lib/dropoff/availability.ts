@@ -2,12 +2,14 @@ import "server-only";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { addCalendarDays, isDay } from "@/lib/intake/business-days";
 import { CHECKOUT_SESSION_MINUTES } from "@/lib/tier-slots";
-import { BOOKING_DAYS_AHEAD, isSlotInWindow, normalizeSlotIso, slotsForDay } from "@/lib/dropoff/area";
+import { BOOKING_DAYS_AHEAD, isClosedDay, isSlotInWindow, normalizeSlotIso, slotDay, slotsForDay } from "@/lib/dropoff/area";
+import { getClosedDays } from "@/lib/dropoff/closed-days";
 
 /**
  * Drop-off slot availability (docs/dropoff/SPEC.md). A slot is free when it is
- * inside the booking window and no appointment holds it (requested or
- * approved). Online-pay requests whose order is still unpaid after the
+ * inside the booking window, not on a closed day (Sundays and the owner's
+ * blocked days, lib/dropoff/closed-days.ts) and no appointment holds it
+ * (requested or approved). Online-pay requests whose order is still unpaid after the
  * checkout hour + 5 minutes are expired first, which frees their slots.
  */
 
@@ -16,7 +18,8 @@ type Admin = ReturnType<typeof createAdminClient>;
 /** How long an unpaid online request holds its slot. */
 export const ONLINE_HOLD_MINUTES = CHECKOUT_SESSION_MINUTES + 5;
 
-export type SlotAvailability = { iso: string; available: boolean };
+/** closed: the whole day is closed (Sunday or blocked), so the UI can say "Closed". */
+export type SlotAvailability = { iso: string; available: boolean; closed?: boolean };
 
 /**
  * Sets stale online holds to 'expired' and returns their ids. Safe to call
@@ -88,26 +91,40 @@ export async function getAvailability(fromYmd: string, days: number): Promise<Re
   const now = new Date();
   const admin = createAdminClient();
   let held: Set<string> | null = null;
+  let closedList: string[] | null = null;
   try {
     const expired = new Set(await expireStaleHolds(admin, now));
-    held = await heldSlots(admin, all[0], all[all.length - 1], expired);
+    [held, closedList] = await Promise.all([heldSlots(admin, all[0], all[all.length - 1], expired), getClosedDays(admin)]);
   } catch (e) {
     console.error("dropoff: availability read failed", e);
   }
 
   const out: Record<string, SlotAvailability[]> = {};
   for (const [day, slots] of slotsByDay) {
-    out[day] = slots.map((iso) => ({ iso, available: held !== null && !held.has(iso) && isSlotInWindow(iso, now) }));
+    if (isClosedDay(day, closedList ?? [])) {
+      out[day] = slots.map((iso) => ({ iso, available: false, closed: true }));
+      continue;
+    }
+    out[day] = slots.map((iso) => ({ iso, available: held !== null && closedList !== null && !held.has(iso) && isSlotInWindow(iso, now) }));
   }
   return out;
 }
 
-/** A valid slot start, inside the booking window and not held by anyone. */
+/** True when the slot's New York day is closed (Sunday or blocked), or the closed days can't be read. */
+export async function isSlotOnClosedDay(iso: string, admin: Admin = createAdminClient()): Promise<boolean> {
+  const day = slotDay(iso);
+  if (!day) return true;
+  const closed = await getClosedDays(admin);
+  return closed === null || isClosedDay(day, closed);
+}
+
+/** A valid slot start, inside the booking window, not on a closed day and not held by anyone. */
 export async function isSlotBookable(iso: string): Promise<boolean> {
   const norm = normalizeSlotIso(iso);
   if (!norm || !isSlotInWindow(norm)) return false;
   const admin = createAdminClient();
   try {
+    if (await isSlotOnClosedDay(norm, admin)) return false;
     const expired = new Set(await expireStaleHolds(admin));
     const held = await heldSlots(admin, norm, norm, expired);
     return held !== null && !held.has(norm);

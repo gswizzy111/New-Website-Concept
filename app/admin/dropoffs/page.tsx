@@ -4,7 +4,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchAll } from "@/lib/fetch-all";
 import { tierLabel } from "@/lib/support-view";
 import { getDropoffAddress } from "@/lib/dropoff/address";
+import { getClosedDays } from "@/lib/dropoff/closed-days";
 import { DropoffActions } from "./dropoff-actions";
+import { ClosedDaysEditor } from "./closed-days-editor";
 import { SLOT_TIMES, addDays, dayLabel, hmLabel, isYmd, nyParts, slotText, todayNy, weekStart, whenText } from "./time";
 
 export const dynamic = "force-dynamic";
@@ -129,6 +131,7 @@ export default async function DropoffsPage({ searchParams }: { searchParams: Pro
   const sums = await summaries(admin, appts);
 
   const address = tab === "calendar" ? getDropoffAddress() : null;
+  const closedDays = await getClosedDays(admin);
 
   return (
     <div className="min-h-screen bg-secondary/30">
@@ -136,10 +139,12 @@ export default async function DropoffsPage({ searchParams }: { searchParams: Pro
         <div>
           <h1 className="font-heading font-black text-3xl text-foreground">Drop-offs</h1>
           <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
-            Customers request a time to drop cards off in Ridgewood (every day, 11:00 AM to 3:00 PM, New York time). Approving emails them the exact address.
+            Customers request a time to drop cards off in Ridgewood (Monday to Saturday, 11:00 AM to 3:00 PM, New York time). Approving emails them the exact address.
             Online requests can be approved once the order is paid; cash is paid at drop-off, before work starts.
           </p>
         </div>
+
+        <ClosedDaysEditor initialDays={closedDays ?? []} today={today} loadFailed={closedDays === null} />
 
         <nav className="flex gap-1 rounded-xl border border-border bg-white p-1 w-fit" aria-label="Drop-off views">
           {TABS.map((t) => (
