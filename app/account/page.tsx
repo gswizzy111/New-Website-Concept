@@ -12,6 +12,7 @@ import { PAGE_TITLE, PANEL, PANEL_TITLE, Eyebrow, StatusPill } from "@/component
 import { cta } from "@/components/brand";
 import { linkedOrderIds } from "@/lib/order-account-links";
 import { AddPastOrder, RemoveAddedOrder } from "./add-past-order";
+import { switchableOrderIds } from "@/lib/dropoff/switch";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +49,7 @@ export default async function AccountPage() {
   const email = user.email!;
   const admin = createAdminClient();
 
-  const ORDER_FIELDS = "id, order_number, status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method";
+  const ORDER_FIELDS = "id, order_number, status, payment_status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method";
   // Orders the customer added from another email (lib/order-account-links.ts)
   const addedIds = await linkedOrderIds(admin, user.id);
 
@@ -81,6 +82,8 @@ export default async function AccountPage() {
     (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
   );
   const kitOrders = kitResult.data ?? [];
+  // Orders that can still switch to a drop-off (the order page makes the final check)
+  const canDropOff = await switchableOrderIds(admin, restorationOrders).catch(() => new Set<string>());
 
   const displayName = (user.user_metadata?.name as string | undefined) ?? email.split("@")[0];
 
@@ -131,6 +134,9 @@ export default async function AccountPage() {
                           <StatusPill tone="wash">Edit cards ✏️</StatusPill>
                         )}
                         {added && <StatusPill tone="muted">Added</StatusPill>}
+                        {canDropOff.has(order.id) && (
+                          <StatusPill tone="cobalt">Drop off instead</StatusPill>
+                        )}
                       </div>
                       <p className="text-sm text-ink-soft">
                         {new Date(order.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
