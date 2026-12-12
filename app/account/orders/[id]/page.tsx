@@ -22,6 +22,7 @@ import { customerCardPill } from "@/components/account/card-status";
 import { CardPriceSheet } from "@/components/orders/card-price-sheet";
 import { loadCardSheet } from "@/lib/card-price-sheet-server";
 import { DropoffAppointmentCard } from "@/components/dropoff/appointment-card";
+import { canAccessOrder } from "@/lib/order-account-links";
 
 export const dynamic = "force-dynamic";
 
@@ -61,10 +62,9 @@ export default async function AccountOrderPage({
     .single();
 
   if (!order) notFound();
-  // Only the owner: a confirmed account email equal to the order's email. Both must
-  // exist (a missing email on each side used to compare equal: undefined === undefined)
-  const accountEmail = user.email_confirmed_at ? user.email?.trim().toLowerCase() : undefined;
-  if (!accountEmail || order.customer_email?.trim().toLowerCase() !== accountEmail) notFound();
+  // Only the owner: a confirmed account email equal to the order's email (both must
+  // exist), or an order the account added (lib/order-account-links.ts)
+  if (!(await canAccessOrder(admin, user, order))) notFound();
 
   const [cardsResult, servicesResult, updateState] = await Promise.all([
     admin.from("cards").select("*").eq("order_id", id).order("created_at"),

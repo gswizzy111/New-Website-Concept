@@ -10,6 +10,8 @@ import { likeExact } from "@/lib/like-exact";
 import { ArrowRight } from "lucide-react";
 import { PAGE_TITLE, PANEL, PANEL_TITLE, Eyebrow, StatusPill } from "@/components/account/portal";
 import { cta } from "@/components/brand";
+import { linkedOrderIds } from "@/lib/order-account-links";
+import { AddPastOrder, RemoveAddedOrder } from "./add-past-order";
 
 export const dynamic = "force-dynamic";
 
@@ -46,13 +48,24 @@ export default async function AccountPage() {
   const email = user.email!;
   const admin = createAdminClient();
 
-  const [restResult, kitResult] = await Promise.all([
+  const ORDER_FIELDS = "id, order_number, status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method";
+  // Orders the customer added from another email (lib/order-account-links.ts)
+  const addedIds = await linkedOrderIds(admin, user.id);
+
+  const [restResult, addedResult, kitResult] = await Promise.all([
     admin
       .from("orders")
-      .select("id, order_number, status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method")
+      .select(ORDER_FIELDS)
       .ilike("customer_email", likeExact(email))
       .not("status", "eq", "awaiting_payment")
       .order("created_at", { ascending: false }),
+    addedIds.length
+      ? admin
+          .from("orders")
+          .select(ORDER_FIELDS)
+          .in("id", addedIds)
+          .not("status", "eq", "awaiting_payment")
+      : null,
     admin
       .from("shop_orders")
       .select("id, order_number, status, total_cents, created_at, items, tracking_number, carrier")
@@ -60,7 +73,13 @@ export default async function AccountPage() {
       .order("created_at", { ascending: false }),
   ]);
 
-  const restorationOrders = restResult.data ?? [];
+  // Own orders first, then added ones not already among them, newest first
+  const ownIds = new Set((restResult.data ?? []).map((o) => o.id));
+  const addedOrders = (addedResult?.data ?? []).filter((o) => !ownIds.has(o.id));
+  const addedSet = new Set(addedOrders.map((o) => o.id));
+  const restorationOrders = [...(restResult.data ?? []), ...addedOrders].sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
   const kitOrders = kitResult.data ?? [];
 
   const displayName = (user.user_metadata?.name as string | undefined) ?? email.split("@")[0];
@@ -84,6 +103,9 @@ export default async function AccountPage() {
         {/* Restoration Orders */}
         <section>
           <Eyebrow as="h2">Restoration Orders</Eyebrow>
+          <div className="mt-1 mb-4">
+            <AddPastOrder />
+          </div>
           {restorationOrders.length === 0 ? (
             <div className={`${PANEL} mt-2 flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between`}>
               <p className="text-[15px] text-ink-soft">No restoration orders found.</p>
@@ -98,8 +120,9 @@ export default async function AccountPage() {
                   ? `R${order.order_number}`
                   : order.order_number;
 
-                return (
-                  <Link key={order.id} href={`/account/orders/${order.id}`} className={ROW}>
+                const added = addedSet.has(order.id);
+                const row = (
+                  <Link key={order.id} href={`/account/orders/${order.id}`} className={added ? `${ROW} min-w-0 flex-1` : ROW}>
                     <div className="flex min-w-0 flex-col gap-2">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <span className={PANEL_TITLE}>{orderLabel}</span>
@@ -107,6 +130,7 @@ export default async function AccountPage() {
                         {order.status === "awaiting_cards" && (
                           <StatusPill tone="wash">Edit cards ✏️</StatusPill>
                         )}
+                        {added && <StatusPill tone="muted">Added</StatusPill>}
                       </div>
                       <p className="text-sm text-ink-soft">
                         {new Date(order.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
@@ -117,6 +141,13 @@ export default async function AccountPage() {
                       View →
                     </span>
                   </Link>
+                );
+                if (!added) return row;
+                return (
+                  <div key={order.id} className="flex items-stretch gap-2">
+                    {row}
+                    <RemoveAddedOrder orderId={order.id} label={String(orderLabel)} />
+                  </div>
                 );
               })}
             </div>

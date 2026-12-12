@@ -25,7 +25,13 @@ export type AttemptKind =
   | "kit-club-link-email"
   | "loyalty-lookup"
   | "show-dropoff"
-  | "sold-out-waitlist";
+  | "sold-out-waitlist"
+  // "Add a past order" (lib/order-account-links.ts): code requests per
+  // account (the key is the auth user id) and per order email, and code
+  // checks per account
+  | "order-link-start"
+  | "order-link-email"
+  | "order-link-verify";
 
 export type AttemptRule = { max: number; windowMinutes: number };
 
