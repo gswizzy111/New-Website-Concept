@@ -29,6 +29,8 @@ import { DNG_BADGE_CLASSES, DNG_NOTE, isDngCard } from "@/lib/intake/no-work";
 import { DNG_TIER, DNG_TIER_NAME } from "@/lib/intake/codes";
 import { DngBadge } from "@/components/intake/dng-badge";
 import { loadRefundPanel } from "@/lib/refund-facts";
+import { CardPriceSheet } from "@/components/orders/card-price-sheet";
+import { loadCardSheet } from "@/lib/card-price-sheet-server";
 import { RestorationStageUpdater } from "./restoration-stage-updater";
 import { PregradePanel } from "./pregrade-panel";
 import { currentStepsOf } from "@/lib/intake/stage-plan";
@@ -126,12 +128,14 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   ]);
   // Send payment link: the links sent, and whether a new one can go (lib/payment-links.ts);
   // Refund or cancel: what each refund gives back and keeps (lib/refund-facts.ts)
-  const [linkPanel, refundPanel] = await Promise.all([
+  // ...and what each card cost, as the customer's order pages show it (lib/card-price-sheet.ts)
+  const [linkPanel, refundPanel, cardSheet] = await Promise.all([
     loadPaymentLinkPanel(admin, order, events ?? [], { showDropoff: !!showDropoff }),
     loadRefundPanel(admin, order, { events: events ?? [], cards: cards ?? [], services: services ?? [] }).catch((e: unknown) => {
       console.error("[order page] refund panel not read:", e instanceof Error ? e.message : e);
       return null;
     }),
+    loadCardSheet(admin, order, "staff", { events: events ?? [], cards: cards ?? [], services: services ?? [] }),
   ]);
   const versionIds = [...new Set((sigRows ?? []).map((s) => s.terms_version_id))];
   const { data: versionRows } = versionIds.length ? await admin.from("terms_versions").select("id, version").in("id", versionIds) : { data: [] };
@@ -1074,6 +1078,13 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             </div>
           </div>
         </div>
+
+        {/* What each card cost (the customer sees the same on their order pages) */}
+        {cardSheet && (
+          <div className="mt-6">
+            <CardPriceSheet sheet={cardSheet} variant="admin" />
+          </div>
+        )}
       </div>
     </div>
   );

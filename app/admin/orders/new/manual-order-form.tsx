@@ -13,7 +13,10 @@ import { ShowDropoffStarter } from "./show-dropoff-starter";
 import { SMS_MANUAL_CONSENT_TEXT } from "@/lib/sms/consent-text";
 import { DNG_TIER, DNG_TIER_NAME, isDngTier } from "@/lib/intake/codes";
 import { DNG_OPTION_CLASSES, dngSelectClasses } from "@/lib/staff-tiers";
-import { manualFormCardCents } from "@/lib/manual-order-pricing";
+import { dollarsToCents, manualFormCardCents, manualFormPriceCents } from "@/lib/manual-order-pricing";
+
+/** The most a card's typed price can be ($100,000), as /api/admin/orders takes it */
+const MAX_CARD_PRICE_CENTS = 10_000_000;
 
 /** Today's date in New York (the business's day), as YYYY-MM-DD for the date picker. */
 function newYorkToday(): string {
@@ -22,7 +25,7 @@ function newYorkToday(): string {
 
 /**
  * A card's service: a restoration tier, "custom" (the custom price), "prep"
- * (PSA Prep at the custom price, saved as tier 'prep': its own Prep bag and
+ * (PSA Prep at PSA Prep's price, saved as tier 'prep': its own Prep bag and
  * label, never the order's restoration tier), "dng" (DO NOT WORK / DNG: a
  * card that isn't worked on, $0, its own bag; set card by card, never the
  * order's tier) or "" (the order's).
@@ -39,21 +42,12 @@ type CardRow = {
   catalog?: { id: string; imageUrl: string | null; caption: string };
   // Photos of the customer's card, uploaded as soon as they are picked
   photos?: string[];
+  // The price the admin typed for this card, over its service's (absent: its service's price)
+  price?: string;
 };
 
 function emptyCard(defaultTier: TierOrCustom): CardRow {
   return { id: crypto.randomUUID(), name: "", tier: defaultTier };
-}
-
-/**
- * A tier's per-card price as the admin set it, priced as /api/admin/orders prices it (no declared value, so Diamond is $0).
- * DO NOT WORK / DNG: $0. Custom and PSA Prep: null (the custom price).
- */
-function tierPrice(tiers: RestorationTier[], tier: TierOrCustom): number | null {
-  if (isDngTier(tier)) return 0;
-  if (!tier || tier === "custom" || tier === "prep") return null;
-  const t = tiers.find((x) => x.id === tier);
-  return t ? getCardPriceCents(t) : null;
 }
 
 /** A tier option's own colours (the select turns white on red when a card is DO NOT WORK / DNG) */
@@ -155,6 +149,72 @@ Charizard Base Set Holo #4,
 1986 Fleer Michael Jordan #57,
 Pikachu 1st Edition Base Set #58,`;
 
+// ─── Card price ───────────────────────────────────────────────────────────────
+
+/**
+ * A card row's price: its service's price until the admin types its own
+ * (owner, Dec 11 2026: "I should also have the option in the site to change
+ * the price manually even if I choose a tier with a corresponding price").
+ * A typed price is marked, and Reset gives the card its service's price back.
+ */
+function CardPrice({ cardNumber, typed, serviceCents, priceCents, onChange }: {
+  cardNumber: number;
+  /** What the admin typed (undefined: the service's price) */
+  typed: string | undefined;
+  serviceCents: number;
+  priceCents: number;
+  onChange: (value: string | undefined) => void;
+}) {
+  const edited = typed !== undefined;
+  const invalid = edited && (dollarsToCents(typed) === null || dollarsToCents(typed)! > MAX_CARD_PRICE_CENTS);
+  const changed = edited && !invalid && priceCents !== serviceCents;
+  const value = edited ? typed : serviceCents > 0 ? (serviceCents / 100).toFixed(2) : "";
+  return (
+    <div className="flex items-center gap-1.5 shrink-0">
+      <div className="relative w-24">
+        <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">$</span>
+        <input
+          aria-label={`Card ${cardNumber} price`}
+          aria-invalid={invalid || undefined}
+          title={changed ? `Typed price (this service is ${fmt(serviceCents)})` : "Type a price for this card"}
+          className={`w-full h-8 rounded-lg border pl-5 pr-2 text-right text-xs font-semibold tabular-nums focus:outline-none transition-colors ${
+            invalid
+              ? "border-red-400 bg-red-50 text-red-700 focus:border-red-500"
+              : changed
+              ? "border-amber-400 bg-amber-50 text-amber-900 focus:border-amber-500"
+              : "border-border bg-white text-primary focus:border-primary"
+          }`}
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder="0.00"
+          value={value}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => onChange(e.target.value.replace(/[^0-9.,$]/g, ""))}
+          onBlur={() => {
+            // Tidy a typed price ("20" → "20.00"); typing the service's own price is no change
+            const cents = edited ? dollarsToCents(typed) : null;
+            if (cents === null) return;
+            onChange(cents === serviceCents ? undefined : (cents / 100).toFixed(2));
+          }}
+        />
+      </div>
+      {edited ? (
+        <button
+          type="button"
+          onClick={() => onChange(undefined)}
+          className="w-10 text-[11px] font-semibold text-muted-foreground hover:text-primary"
+          aria-label={`Card ${cardNumber}: back to ${fmt(serviceCents)}`}
+        >
+          Reset
+        </button>
+      ) : (
+        <span className="w-10" aria-hidden="true" />
+      )}
+    </div>
+  );
+}
+
 // ─── Card photos ──────────────────────────────────────────────────────────────
 
 /** A card row's photos: thumbnails with a remove button, and a picker (camera or library on a phone). */
@@ -218,7 +278,7 @@ function CardPhotos({ cardNumber, photos, uploading, error, onAdd, onRemove }: {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationTier[]; prefill?: DropoffPrefill | null }) {
+export function ManualOrderForm({ tiers, prepCents, prefill = null }: { tiers: RestorationTier[]; prepCents: number; prefill?: DropoffPrefill | null }) {
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -284,7 +344,7 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
     } : c));
   }
   function clearCatalogCard(id: string) {
-    setCards((p) => p.map((c) => c.id === id ? { id: c.id, name: c.name, tier: c.tier, photos: c.photos } : c));
+    setCards((p) => p.map((c) => c.id === id ? { id: c.id, name: c.name, tier: c.tier, photos: c.photos, price: c.price } : c));
   }
 
   function setPhotoError(id: string, message: string) {
@@ -318,13 +378,18 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
     setPhotoError(id, "");
     setCards((p) => p.map((c) => c.id === id ? { ...c, photos: (c.photos ?? []).filter((_, j) => j !== index) } : c));
   }
+  // A new service starts at its own price: a price typed for the old one is let go
   function updateCardTier(id: string, tier: TierOrCustom) {
-    setCards((p) => p.map((c) => c.id === id ? { ...c, tier } : c));
+    setCards((p) => p.map((c) => c.id === id ? { ...c, tier, price: undefined } : c));
+  }
+  /** The admin types the card's own price (owner, Dec 11 2026: "choose prep and then adjust it to $20 for a specific card or $100") */
+  function updateCardPrice(id: string, price: string | undefined) {
+    setCards((p) => p.map((c) => c.id === id ? { ...c, price } : c));
   }
 
   function applyTierToAll(tier: TierOrCustom) {
     setDefaultTier(tier);
-    setCards((p) => p.map((c) => ({ ...c, tier })));
+    setCards((p) => p.map((c) => ({ ...c, tier, price: undefined })));
   }
 
   function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -360,9 +425,17 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
   const filledCards = cards.filter((c) => c.name.trim());
   const customPriceCents = Math.round((parseFloat(customPricePerCard.replace(/[^0-9.]/g, "")) || 0) * 100);
 
-  // A tier's price, DO NOT WORK / DNG $0, else the custom price (lib/manual-order-pricing.ts)
+  // A card's service's price: a tier's, PSA Prep's, DO NOT WORK / DNG $0, else the custom price (lib/manual-order-pricing.ts)
+  function servicePriceCents(card: CardRow): number {
+    return manualFormCardCents(tiers, card.tier, customPriceCents, prepCents);
+  }
+  // The price the admin typed for a card, in cents (null: none, or not a price yet)
+  function typedCents(card: CardRow): number | null {
+    return card.price === undefined || isDngTier(card.tier) ? null : dollarsToCents(card.price);
+  }
+  // What the card costs: DNG $0, else the typed price, else its service's
   function cardPriceCents(card: CardRow): number {
-    return manualFormCardCents(tiers, card.tier, customPriceCents);
+    return manualFormPriceCents(tiers, { tier: card.tier, overrideCents: typedCents(card) }, customPriceCents, prepCents);
   }
 
   const totalCents = filledCards.reduce((sum, c) => sum + cardPriceCents(c), 0);
@@ -378,6 +451,10 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
     const unnamedWithPhotos = cards.findIndex((c) => !c.name.trim() && c.photos?.length);
     if (unnamedWithPhotos !== -1) { setError(`Card ${unnamedWithPhotos + 1} has photos but no name. Add its name or remove the photos.`); return; }
     if (filledCards.length === 0) { setError("Add at least one card."); return; }
+    // Every typed price must be a price: never a card saved at a price the admin didn't mean
+    const badPrice = cards.findIndex((c) => c.name.trim() && c.price !== undefined && !isDngTier(c.tier)
+      && ((typedCents(c) ?? MAX_CARD_PRICE_CENTS + 1) > MAX_CARD_PRICE_CENTS));
+    if (badPrice !== -1) { setError(`Card ${badPrice + 1}'s price isn't a dollar amount (up to $100,000). Fix it or reset it.`); return; }
     if (orderType === "online" && !email) { setError("Email is required for online orders — needed to send the confirmation email."); return; }
     if (orderType === "online" && inboundMethod === "buy_label" && (!street1 || !city || !stateCode || !zip)) {
       setError("Full shipping address is required to generate a prepaid label.");
@@ -417,7 +494,9 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
           cards: filledCards.map((c) => ({
             card_name: c.name.trim(),
             tier: (c.tier && c.tier !== "custom") ? c.tier : undefined,
-            price_per_card_cents: (tierPrice(tiers, c.tier) === null && customPriceCents > 0) ? customPriceCents : undefined,
+            // The custom price is for Custom cards and those left to the order's tier (PSA Prep has its own price)
+            price_per_card_cents: ((c.tier === "custom" || c.tier === "") && customPriceCents > 0) ? customPriceCents : undefined,
+            price_override_cents: typedCents(c) ?? undefined,
             ...(c.catalog ? {
               card_set: c.card_set || undefined,
               card_year: c.card_year || undefined,
@@ -645,11 +724,11 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                 {t.name} — {fmt(getCardPriceCents(t))}/card
               </option>
             ))}
-            <option value="prep">PSA Prep (custom price)</option>
+            <option value="prep">PSA Prep — {fmt(prepCents)}/card</option>
             <option value="custom">Custom Price</option>
           </select>
         </div>
-        {(defaultTier === "custom" || defaultTier === "prep" || defaultTier === "" || cards.some((c) => c.tier === "custom" || c.tier === "prep")) && (
+        {(defaultTier === "custom" || defaultTier === "" || cards.some((c) => c.tier === "custom")) && (
           <div>
             <label className={label}>
               Custom Price per Card{" "}
@@ -779,15 +858,21 @@ export function ManualOrderForm({ tiers, prefill = null }: { tiers: RestorationT
                       {t.name} — {fmt(getCardPriceCents(t))}
                     </option>
                   ))}
-                  <option value="prep" className={PLAIN_OPTION}>PSA Prep</option>
+                  <option value="prep" className={PLAIN_OPTION}>PSA Prep — {fmt(prepCents)}</option>
                   <option value="custom" className={PLAIN_OPTION}>Custom</option>
                   {/* Staff only, last: a card that isn't worked on ($0, its own bag) */}
                   <option value={DNG_TIER} className={DNG_OPTION_CLASSES}>{DNG_TIER_NAME} — {fmt(0)}</option>
                 </select>
                 {isDngTier(card.tier) ? (
-                  <span className="text-xs font-black text-red-700 shrink-0">{fmt(0)}</span>
-                ) : price > 0 && (
-                  <span className="text-xs font-semibold text-primary shrink-0">{fmt(price)}</span>
+                  <span className="w-24 text-right text-xs font-black text-red-700 shrink-0">{fmt(0)}</span>
+                ) : (
+                  <CardPrice
+                    cardNumber={i + 1}
+                    typed={card.price}
+                    serviceCents={servicePriceCents(card)}
+                    priceCents={price}
+                    onChange={(value) => updateCardPrice(card.id, value)}
+                  />
                 )}
               </div>
               <CardPhotos
