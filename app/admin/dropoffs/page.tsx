@@ -12,7 +12,7 @@ import { SLOT_TIMES, addDays, dayLabel, hmLabel, isYmd, nyParts, slotText, today
 export const dynamic = "force-dynamic";
 
 const COLUMNS =
-  "id, order_id, kind, slot_start, status, payment, customer_name, customer_email, customer_phone, cards, customer_note, admin_note, decided_at, decided_by, approval_sent_at, created_at, orders:orders!dropoff_appointments_order_id_fkey(order_number, payment_status, total_cents, restoration_tier, status)";
+  "id, order_id, kind, slot_start, status, payment, customer_name, customer_email, customer_phone, cards, customer_note, admin_note, decided_at, decided_by, approval_sent_at, switched_from, created_at, orders:orders!dropoff_appointments_order_id_fkey(order_number, payment_status, total_cents, restoration_tier, status)";
 
 type CashCard = { name?: string | null; set?: string | null; year?: string | number | null; value_cents?: number | null; notes?: string | null };
 
@@ -32,6 +32,8 @@ type Appt = {
   decided_at: string | null;
   decided_by: string | null;
   approval_sent_at: string | null;
+  /** Set when the customer switched a shipped order to a drop-off (lib/dropoff/switch.ts) */
+  switched_from: string | null;
   created_at: string;
   orders: { order_number: string | null; payment_status: string | null; total_cents: number | null; restoration_tier: string | null; status: string | null } | null;
 };
@@ -204,6 +206,7 @@ function RequestsTab({ appts, sums }: { appts: Appt[]; sums: Map<string, Summary
                 ) : (
                   <Chip tone="green">Ready to review</Chip>
                 )}
+                {a.switched_from && <Chip tone="gray">{a.switched_from === "buy_label" ? "Switched from shipping (prepaid label)" : "Switched from shipping"}</Chip>}
                 {slotPast && <Chip tone="red">Time has passed</Chip>}
               </div>
             </div>
@@ -383,6 +386,7 @@ function PastTab({ appts, sums, nowIso }: { appts: Appt[]; sums: Map<string, Sum
                 <span className="text-sm text-foreground">{a.customer_name}</span>
                 {a.orders?.order_number && <span className="text-xs text-muted-foreground">#{a.orders.order_number}</span>}
                 <span className="text-xs text-muted-foreground">{a.payment === "cash" ? "Cash" : "Online"}</span>
+                {a.switched_from && <Chip tone="gray">Switched from shipping</Chip>}
                 <span className="ml-auto text-xs text-primary group-open:hidden">Details</span>
               </summary>
               <div className="mt-3 flex flex-col gap-3">

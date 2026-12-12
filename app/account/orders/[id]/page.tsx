@@ -22,6 +22,8 @@ import { customerCardPill } from "@/components/account/card-status";
 import { CardPriceSheet } from "@/components/orders/card-price-sheet";
 import { loadCardSheet } from "@/lib/card-price-sheet-server";
 import { DropoffAppointmentCard } from "@/components/dropoff/appointment-card";
+import { SwitchToDropoff } from "@/components/dropoff/switch-to-dropoff";
+import { dropoffSwitchEligibility } from "@/lib/dropoff/switch";
 
 export const dynamic = "force-dynamic";
 
@@ -138,6 +140,9 @@ export default async function AccountOrderPage({
 
   const canEdit = !locked && order.status === "awaiting_cards";
 
+  // "Prefer to drop them off?": shipped orders whose cards haven't left yet (lib/dropoff/switch.ts)
+  const dropoffSwitch = await dropoffSwitchEligibility(admin, order, { inboundStatus }).catch(() => null);
+
   const orderLabel = /^\d+$/.test(String(order.order_number))
     ? `R${order.order_number}`
     : String(order.order_number);
@@ -188,6 +193,9 @@ export default async function AccountOrderPage({
 
             {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the owner check above */}
             <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
+
+            {/* Switch a shipped order to a drop-off (only while nothing is on its way and no request is active) */}
+            {dropoffSwitch?.eligible && <SwitchToDropoff orderId={order.id} prepaidLabel={dropoffSwitch.prepaidLabel} />}
 
             {/* Request an update (once a week) */}
             {canAsk && (

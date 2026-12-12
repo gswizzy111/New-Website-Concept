@@ -10,6 +10,7 @@ import { likeExact } from "@/lib/like-exact";
 import { ArrowRight } from "lucide-react";
 import { PAGE_TITLE, PANEL, PANEL_TITLE, Eyebrow, StatusPill } from "@/components/account/portal";
 import { cta } from "@/components/brand";
+import { switchableOrderIds } from "@/lib/dropoff/switch";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +50,7 @@ export default async function AccountPage() {
   const [restResult, kitResult] = await Promise.all([
     admin
       .from("orders")
-      .select("id, order_number, status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method")
+      .select("id, order_number, status, payment_status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method")
       .ilike("customer_email", likeExact(email))
       .not("status", "eq", "awaiting_payment")
       .order("created_at", { ascending: false }),
@@ -62,6 +63,8 @@ export default async function AccountPage() {
 
   const restorationOrders = restResult.data ?? [];
   const kitOrders = kitResult.data ?? [];
+  // Orders that can still switch to a drop-off (the order page makes the final check)
+  const canDropOff = await switchableOrderIds(admin, restorationOrders).catch(() => new Set<string>());
 
   const displayName = (user.user_metadata?.name as string | undefined) ?? email.split("@")[0];
 
@@ -106,6 +109,9 @@ export default async function AccountPage() {
                         <StatusPill tone={STATUS_TONE[order.status] ?? "muted"}>{statusInfo.label}</StatusPill>
                         {order.status === "awaiting_cards" && (
                           <StatusPill tone="wash">Edit cards ✏️</StatusPill>
+                        )}
+                        {canDropOff.has(order.id) && (
+                          <StatusPill tone="cobalt">Drop off instead</StatusPill>
                         )}
                       </div>
                       <p className="text-sm text-ink-soft">

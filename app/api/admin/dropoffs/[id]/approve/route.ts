@@ -43,6 +43,23 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   if (approved.status !== "approved") return Response.json({ error: `Couldn't approve: the request is ${approved.status}.` }, { status: 409 });
 
   const warnings: string[] = [];
+
+  // A customer switched this order from shipping (lib/dropoff/switch.ts): it
+  // becomes a drop-off appointment order now, only if it still ships the way it
+  // did when they asked. A prepaid label is left alone (the admin decides).
+  const switchedFrom = typeof approved.switched_from === "string" ? approved.switched_from : null;
+  if (switchedFrom && approved.order_id) {
+    const { data: moved, error: moveErr } = await admin
+      .from("orders")
+      .update({ inbound_method: "dropoff_appt" })
+      .eq("id", approved.order_id)
+      .eq("inbound_method", switchedFrom)
+      .select("id");
+    if (moveErr) warnings.push(`The order couldn't be changed to a drop-off appointment: ${moveErr.message}`);
+    else if (!moved?.length) warnings.push("The order's shipping method changed since the customer asked, so it was left as it is.");
+    else if (switchedFrom === "buy_label") warnings.push("This order had a prepaid inbound label. It wasn't voided or refunded: decide on the order page.");
+  }
+
   if (!getDropoffAddress()) {
     warnings.push("DROPOFF_ADDRESS isn't set, so the customer was told the exact address will be sent separately. Send it to them yourself.");
     await logCheckoutError({
