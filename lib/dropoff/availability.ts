@@ -1,0 +1,117 @@
+import "server-only";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { addCalendarDays, isDay } from "@/lib/intake/business-days";
+import { CHECKOUT_SESSION_MINUTES } from "@/lib/tier-slots";
+import { BOOKING_DAYS_AHEAD, isSlotInWindow, normalizeSlotIso, slotsForDay } from "@/lib/dropoff/area";
+
+/**
+ * Drop-off slot availability (docs/dropoff/SPEC.md). A slot is free when it is
+ * inside the booking window and no appointment holds it (requested or
+ * approved). Online-pay requests whose order is still unpaid after the
+ * checkout hour + 5 minutes are expired first, which frees their slots.
+ */
+
+type Admin = ReturnType<typeof createAdminClient>;
+
+/** How long an unpaid online request holds its slot. */
+export const ONLINE_HOLD_MINUTES = CHECKOUT_SESSION_MINUTES + 5;
+
+export type SlotAvailability = { iso: string; available: boolean };
+
+/**
+ * Sets stale online holds to 'expired' and returns their ids. Safe to call
+ * often (availability reads, booking, the reminder cron). If the write is
+ * refused (preview mode) the ids are still returned, so callers can treat
+ * those slots as free.
+ */
+export async function expireStaleHolds(admin: Admin = createAdminClient(), now: Date = new Date()): Promise<string[]> {
+  const cutoff = new Date(now.getTime() - ONLINE_HOLD_MINUTES * 60_000).toISOString();
+  const { data: rows, error } = await admin
+    .from("dropoff_appointments")
+    .select("id, order_id")
+    .eq("status", "requested")
+    .eq("payment", "online")
+    .lt("created_at", cutoff)
+    .limit(500);
+  if (error || !rows?.length) return [];
+
+  const orderIds = [...new Set(rows.map((r) => r.order_id).filter((v): v is string => !!v))];
+  const paid = new Set<string>();
+  if (orderIds.length) {
+    const { data: orders, error: ordersErr } = await admin.from("orders").select("id, payment_status").in("id", orderIds);
+    if (ordersErr) return []; // can't tell who paid: expire nothing
+    for (const o of orders ?? []) if (o.payment_status === "paid") paid.add(o.id);
+  }
+  const stale = rows.filter((r) => !r.order_id || !paid.has(r.order_id)).map((r) => r.id);
+  if (!stale.length) return [];
+
+  const { error: updErr } = await admin
+    .from("dropoff_appointments")
+    .update({ status: "expired" })
+    .in("id", stale)
+    .eq("status", "requested");
+  if (updErr && updErr.code !== "PREVIEW") console.error("dropoff: could not expire stale holds", updErr.message);
+  return stale;
+}
+
+/** Slot starts (normalized ISO) held between two instants, minus the given expired ids. */
+async function heldSlots(admin: Admin, fromIso: string, toIso: string, ignoreIds: ReadonlySet<string>): Promise<Set<string> | null> {
+  const { data, error } = await admin
+    .from("dropoff_appointments")
+    .select("id, slot_start")
+    .in("status", ["requested", "approved"])
+    .gte("slot_start", fromIso)
+    .lte("slot_start", toIso)
+    .limit(1000);
+  if (error) return null;
+  const held = new Set<string>();
+  for (const r of data ?? []) {
+    if (ignoreIds.has(r.id)) continue;
+    const iso = normalizeSlotIso(r.slot_start);
+    if (iso) held.add(iso);
+  }
+  return held;
+}
+
+/**
+ * Each New York day from fromYmd (days of them, 1-31) with its 16 slots and
+ * whether each can be booked. If the database can't be read every slot shows
+ * as unavailable (the unique index still guards bookings).
+ */
+export async function getAvailability(fromYmd: string, days: number): Promise<Record<string, SlotAvailability[]>> {
+  const count = Math.min(Math.max(Math.floor(Number(days) || 0), 1), BOOKING_DAYS_AHEAD + 1);
+  if (!isDay(fromYmd)) return {};
+  const dayList = Array.from({ length: count }, (_, i) => addCalendarDays(fromYmd, i));
+  const slotsByDay = dayList.map((d) => [d, slotsForDay(d)] as const);
+  const all = slotsByDay.flatMap(([, s]) => s);
+
+  const now = new Date();
+  const admin = createAdminClient();
+  let held: Set<string> | null = null;
+  try {
+    const expired = new Set(await expireStaleHolds(admin, now));
+    held = await heldSlots(admin, all[0], all[all.length - 1], expired);
+  } catch (e) {
+    console.error("dropoff: availability read failed", e);
+  }
+
+  const out: Record<string, SlotAvailability[]> = {};
+  for (const [day, slots] of slotsByDay) {
+    out[day] = slots.map((iso) => ({ iso, available: held !== null && !held.has(iso) && isSlotInWindow(iso, now) }));
+  }
+  return out;
+}
+
+/** A valid slot start, inside the booking window and not held by anyone. */
+export async function isSlotBookable(iso: string): Promise<boolean> {
+  const norm = normalizeSlotIso(iso);
+  if (!norm || !isSlotInWindow(norm)) return false;
+  const admin = createAdminClient();
+  try {
+    const expired = new Set(await expireStaleHolds(admin));
+    const held = await heldSlots(admin, norm, norm, expired);
+    return held !== null && !held.has(norm);
+  } catch {
+    return false;
+  }
+}
