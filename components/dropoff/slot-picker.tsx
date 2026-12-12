@@ -28,6 +28,9 @@ function todayNy(): string {
 /** A YYYY-MM-DD day at New York noon, safe to format with the NY time zone. */
 const dayDate = (ymd: string) => new Date(`${ymd}T17:00:00Z`);
 const weekday = (ymd: string) => dayDate(ymd).toLocaleDateString("en-US", { timeZone: TZ, weekday: "short" });
+const dayNum = (ymd: string) => dayDate(ymd).toLocaleDateString("en-US", { timeZone: TZ, day: "numeric" });
+const hourNy = (iso: string) => Number(new Date(iso).toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", hourCycle: "h23" }));
+const monthYear = (ymd: string) => dayDate(ymd).toLocaleDateString("en-US", { timeZone: TZ, month: "long", year: "numeric" });
 const monthDay = (ymd: string) => dayDate(ymd).toLocaleDateString("en-US", { timeZone: TZ, month: "short", day: "numeric" });
 const longDay = (ymd: string) => dayDate(ymd).toLocaleDateString("en-US", { timeZone: TZ, weekday: "long", month: "long", day: "numeric" });
 const timeLabel = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
@@ -38,9 +41,11 @@ interface SlotPickerProps {
   value: string | null;
   onChange: (iso: string | null) => void;
   className?: string;
+  /** "pickup": the pickup request page (lib/pickup.ts) words its notes for a pickup; same slots */
+  purpose?: "dropoff" | "pickup";
 }
 
-export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
+export function SlotPicker({ value, onChange, className, purpose = "dropoff" }: SlotPickerProps) {
   const [days, setDays] = useState<Days | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -102,7 +107,7 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
   if (error) {
     return (
       <div className={cn(NOTE_ERROR, className)} role="alert">
-        We couldn&apos;t load drop-off times right now.{" "}
+        {purpose === "pickup" ? "We couldn't load pickup times right now." : <>We couldn&apos;t load drop-off times right now.</>}{" "}
         <button type="button" onClick={() => setAttempt((n) => n + 1)} className={cn(TEXT_ACTION, "text-destructive")}>
           Try again
         </button>
@@ -112,12 +117,12 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
 
   if (!days) {
     return (
-      <div className={cn("flex flex-col gap-3", className)} aria-busy="true" aria-label="Loading drop-off times">
+      <div className={cn("flex flex-col gap-3", className)} aria-busy="true" aria-label={purpose === "pickup" ? "Loading pickup times" : "Loading drop-off times"}>
         <div className="flex gap-2 overflow-hidden">
-          {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-16 w-[4.5rem] shrink-0 rounded-[14px]" />)}
+          {Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-[4.25rem] w-14 shrink-0 rounded-2xl" />)}
         </div>
         <div className="grid grid-cols-4 gap-2">
-          {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-11 rounded-[14px]" />)}
+          {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-9 rounded-full" />)}
         </div>
       </div>
     );
@@ -126,7 +131,9 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
   if (dayKeys.length === 0 || dayKeys.every((k) => openCount(k) === 0)) {
     return (
       <p className={cn("rounded-[14px] bg-chalk px-4 py-3 text-sm text-ink", className)}>
-        No drop-off times are open in the next two weeks. Please choose another way to send your cards, or check back soon.
+        {purpose === "pickup"
+          ? "No pickup times are open in the next two weeks. Please check back soon, or reply to our email."
+          : "No drop-off times are open in the next two weeks. Please choose another way to send your cards, or check back soon."}
       </p>
     );
   }
@@ -135,17 +142,18 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
 
   return (
     <div className={cn("flex flex-col gap-3", className)}>
-      <p className={cn(MINI_LABEL, "text-ink")} id="dropoff-day-label">Day</p>
+      <p className="text-sm font-semibold text-ink" id="dropoff-day-label">{monthYear(day ?? dayKeys[0])}</p>
       <div
         ref={chipRow}
         role="radiogroup"
         aria-labelledby="dropoff-day-label"
-        className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 py-1 [scrollbar-width:thin]"
+        className="-mx-1 flex snap-x gap-1.5 overflow-x-auto px-1 py-1 [scrollbar-width:none]"
       >
         {dayKeys.map((k) => {
           const on = k === day;
           const open = openCount(k);
           const closed = isClosed(k);
+          const off = closed || open === 0;
           return (
             <button
               key={k}
@@ -158,48 +166,65 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
               onKeyDown={(e) => onChipKey(e, k)}
               aria-label={`${longDay(k)}, ${closed ? "closed" : open === 0 ? "full" : `${open} ${open === 1 ? "time" : "times"} open`}`}
               className={cn(
-                "flex min-h-16 w-[4.5rem] shrink-0 snap-start flex-col items-center justify-center px-2 py-2 text-center",
-                closed
-                  ? cn(CHOICE_OFF, "rounded-[14px]")
-                  : cn(CHOICE, CHOICE_FOCUS, on && CHOICE_ON, open === 0 && !on && "bg-chalk text-ink-soft"),
+                "flex h-[4.25rem] w-14 shrink-0 snap-start flex-col items-center justify-center gap-1 rounded-2xl text-center transition-[background-color,box-shadow,color] duration-150",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cobalt focus-visible:ring-offset-2",
+                on
+                  ? "bg-cobalt text-white shadow-[0_6px_16px_-6px_rgb(33_65_216/0.55)]"
+                  : off
+                    ? "cursor-not-allowed text-ink-soft/50"
+                    : "bg-white text-ink shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--cobalt)]",
               )}
             >
-              <span className="label-caps text-[13px] leading-none">{weekday(k)}</span>
-              <span className="mt-1 text-[15px] font-bold leading-none tabular-nums">{monthDay(k)}</span>
-              <span className={cn("mt-1 text-[11px] leading-none", on ? "text-cobalt-deep" : "text-ink-soft")}>
-                {closed ? "Closed" : open === 0 ? "Full" : `${open} open`}
-              </span>
+              <span className={cn("text-[11px] font-semibold uppercase tracking-wide leading-none", on ? "text-white/80" : off ? "" : "text-ink-soft")}>{weekday(k)}</span>
+              <span className={cn("text-[19px] font-bold leading-none tabular-nums", off && !on && "line-through decoration-1")}>{dayNum(k)}</span>
             </button>
           );
         })}
       </div>
 
       {day && (
-        <fieldset className="mt-1">
-          <legend className={cn(MINI_LABEL, "mb-2 text-ink")}>Time on {longDay(day)} (New York time)</legend>
-          <div className="grid grid-cols-4 gap-2">
-            {slots.map((s) => {
-              const on = s.iso === value;
-              return (
-                <button
-                  key={s.iso}
-                  type="button"
-                  disabled={!s.available}
-                  aria-pressed={on}
-                  onClick={() => onChange(on ? null : s.iso)}
-                  aria-label={`${timeLabel(s.iso)}${s.available ? "" : ", unavailable"}`}
-                  className={cn(
-                    "min-h-11 px-1 text-[14px] font-bold tabular-nums sm:text-[15px]",
-                    s.available ? cn(CHOICE, CHOICE_FOCUS, on && CHOICE_ON) : cn(CHOICE_OFF, "rounded-[14px] line-through"),
-                  )}
-                >
-                  {timeLabel(s.iso).replace(" ", " ")}
-                </button>
-              );
-            })}
-          </div>
-          {openCount(day) === 0 && <p className="mt-2 text-sm text-ink-soft">This day is full. Pick another day above.</p>}
-        </fieldset>
+        <div className="flex flex-col gap-3">
+          {openCount(day) === 0 ? (
+            <p className="text-sm text-ink-soft">No open times on {longDay(day)}. Pick another day.</p>
+          ) : (
+            [
+              { label: "Morning", list: slots.filter((s) => s.available && hourNy(s.iso) < 12) },
+              { label: "Afternoon", list: slots.filter((s) => s.available && hourNy(s.iso) >= 12) },
+            ].filter((g) => g.list.length > 0).map((g) => (
+              <fieldset key={g.label} className="flex flex-col gap-2">
+                <legend className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-soft">{g.label}{g.label === "Morning" ? " (AM)" : " (PM)"}</legend>
+                <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                  {g.list.map((s) => {
+                    const on = s.iso === value;
+                    return (
+                      <button
+                        key={s.iso}
+                        type="button"
+                        aria-pressed={on}
+                        aria-label={timeLabel(s.iso)}
+                        onClick={() => onChange(on ? null : s.iso)}
+                        className={cn(
+                          "h-9 rounded-full px-2 text-sm font-semibold tabular-nums whitespace-nowrap transition-[background-color,box-shadow,color] duration-150 sm:px-3.5",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cobalt focus-visible:ring-offset-2",
+                          on
+                            ? "bg-cobalt text-white"
+                            : "bg-white text-ink shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--cobalt)] hover:text-cobalt",
+                        )}
+                      >
+                        {timeLabel(s.iso).replace(/\s?[AP]M$/, "")}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            ))
+          )}
+          {value && dayOf(value) === day && (
+            <p className="text-sm text-ink" aria-live="polite">
+              Requested: <span className="font-semibold">{longDay(day)}, {timeLabel(value)}</span> (New York time)
+            </p>
+          )}
+        </div>
       )}
     </div>
   );

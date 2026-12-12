@@ -2,6 +2,7 @@ import type { createAdminClient } from "@/lib/supabase/admin";
 import { effectiveTier } from "@/lib/intake/codes";
 import { addsReturnShipment, chargedTripCents, isMissingColumnError } from "@/lib/return-shipping";
 import { readReturnShipMode } from "@/lib/return-ship-mode";
+import { isPickupOrder } from "@/lib/pickup";
 
 type Admin = ReturnType<typeof createAdminClient>;
 
@@ -54,6 +55,13 @@ export async function addCardsReturnShipping(
   }
   const newBag = addsReturnShipment(rows.map((c) => effectiveTier(c.tier, order.restoration_tier)), addedTier);
   if (!newBag) return { newBag: false, cents: 0 };
+
+  // Picked up in Ridgewood (orders.return_method 'pickup', lib/pickup.ts): nothing ships back, nothing more to pay
+  const { data: method, error: methodError } = await admin.from("orders").select("return_method").eq("id", order.id).maybeSingle();
+  if (methodError && !isMissingColumnError(methodError, "return_method")) {
+    return { error: `the order could not be read (${methodError.message})` };
+  }
+  if (isPickupOrder(method as { return_method?: string | null } | null)) return { newBag: true, cents: 0 };
 
   // Everything back together: one package, already paid for ('separate' before the migration)
   const mode = await readReturnShipMode(admin, order.id);

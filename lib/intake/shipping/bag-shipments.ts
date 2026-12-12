@@ -1,4 +1,5 @@
 import "server-only";
+import { isPickupOrder, PICKUP_NO_LABEL } from "@/lib/pickup";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fetchAll } from "@/lib/fetch-all";
 import { PREVIEW_MESSAGE, PREVIEW_MODE } from "@/lib/preview";
@@ -1346,6 +1347,8 @@ export async function buyBagLabel(
     return refuse(500, `Couldn't load this bag. Nothing was bought. (${errText(e)})`);
   }
   if (!c) return refuse(404, "Bag not found");
+  // Picked up in Ridgewood (orders.return_method 'pickup', lib/pickup.ts): never a return label
+  if (isPickupOrder(c.order as unknown as { return_method?: string | null })) return refuse(409, PICKUP_NO_LABEL);
   if (!c.shipmentsReady) return refuse(500, SHIPMENTS_MIGRATION_ERROR, { shipmentsReady: false });
   const requestedBag = c.bag;
   let together = [...new Set((input.together ?? []).filter((id) => id !== requestedBag.id))];

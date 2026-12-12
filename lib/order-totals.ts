@@ -51,6 +51,8 @@ interface OrderTotalsInput {
    * 'separate': one package per tier, as before; 'together': one package.
    */
   returnShipMode?: ReturnShipMode;
+  /** Picked up in Ridgewood (lib/pickup.ts): no trip back is charged */
+  returnPickup?: boolean;
 }
 
 /** A tier with the admin's prices when they're known, else its defaults. */
@@ -94,10 +96,12 @@ export function computeOrderTotals(input: OrderTotalsInput) {
   // before trip_cents existed keeps its own amount.
   const cardTiers = cards.map((c) => c.tier ?? selectedTier);
   const returnTierGroups = returnGroups(cardTiers);
-  const returnShipMode = chosenReturnShipMode(input.returnShipMode, cardTiers);
-  const returnShipments = returnShipmentsCharged(cardTiers, returnShipMode);
+  const returnPickup = !!input.returnPickup;
+  // Picked up: nothing ships back, so there is no together-or-separate choice
+  const returnShipMode = returnPickup ? "separate" : chosenReturnShipMode(input.returnShipMode, cardTiers);
+  const returnShipments = returnPickup ? 0 : returnShipmentsCharged(cardTiers, returnShipMode);
   const shipping: ShippingCharge | null = input.shippingMethod && input.selectedRate && input.selectedRate.trip_cents != null
-    ? shippingCharge(input.shippingMethod, input.selectedRate.trip_cents, returnShipments)
+    ? shippingCharge(input.shippingMethod, input.selectedRate.trip_cents, returnShipments, returnPickup)
     : null;
   const shippingCents = input.shippingMethod && input.selectedRate ? (shipping ? shipping.totalCents : input.selectedRate.amount_cents) : 0;
   const signatureCents = input.addSignatureConfirmation && input.shippingMethod === "buy_label" ? SIGNATURE_FEE_CENTS : 0;
@@ -132,6 +136,8 @@ export function computeOrderTotals(input: OrderTotalsInput) {
     returnShipments,
     /** How the cards come back: 'together' only when asked for on 2+ tiers */
     returnShipMode,
+    /** Picked up in Ridgewood: no return shipping charged */
+    returnPickup,
     signatureCents,
     insuranceCents: input.insuranceCents,
     slabCrackCount,

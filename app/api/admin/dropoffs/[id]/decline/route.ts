@@ -62,6 +62,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     rescheduleUrl = `${siteUrl()}/dropoff/reschedule`;
     warnings.push("No reschedule link was made, so the customer's link won't open a new time for this order. Reach out to them to rebook.");
   }
+  // A pickup (lib/pickup.ts): the same page, worded for a pickup
+  if (declined.kind === "pickup") rescheduleUrl += `${rescheduleUrl.includes("?") ? "&" : "?"}for=pickup`;
 
   try {
     const sent = await sendDropoffDeclined(declined as unknown as Parameters<typeof sendDropoffDeclined>[0], rescheduleUrl);
@@ -74,7 +76,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     await logStaffEvent(admin, {
       orderId: declined.order_id,
       eventType: "dropoff_declined",
-      description: `Drop-off for ${slotText(declined.slot_start)} declined by ${who}${note ? `: ${note}` : ""}${warnings.length ? " (message problems: see Drop-offs)" : ""}`,
+      description: `${declined.kind === "pickup" ? "Pickup" : "Drop-off"} for ${slotText(declined.slot_start)} declined by ${who}${note ? `: ${note}` : ""}${warnings.length ? " (message problems: see Drop-offs)" : ""}`,
       by,
     });
   }

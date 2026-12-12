@@ -1,4 +1,5 @@
 import "server-only";
+import { isPickupOrder, PICKUP_NO_LABEL } from "@/lib/pickup";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PREVIEW_MESSAGE, PREVIEW_MODE } from "@/lib/preview";
 import { DONE_STATUSES, emailCompletionNotesOnce } from "@/lib/completion-notes-email";
@@ -382,6 +383,8 @@ export async function buyOrderReturnLabel(
   const { data } = await admin.from("orders").select("*").eq("id", id).single();
   const order = data as OrderLabelOrder | null;
   if (!order) return { status: 404, body: { error: "Order not found" } };
+  // Picked up in Ridgewood (orders.return_method 'pickup', lib/pickup.ts): never a return label
+  if (isPickupOrder(order as unknown as { return_method?: string | null })) return { status: 409, body: { error: PICKUP_NO_LABEL } };
 
   // "Buy another return label": why, and which label the page showed
   let replace: { reason: ReplaceReason; note: string | null; labelUrl: string } | null = null;

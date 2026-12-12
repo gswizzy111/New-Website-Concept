@@ -188,6 +188,8 @@ export default async function AccountOrderPage({
 
             {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the owner check above */}
             <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
+            {/* Picked up in Ridgewood (lib/pickup.ts): how it works, then the pickup time (address only once approved) */}
+            {order.return_method === "pickup" && <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} pickup />}
 
             {/* Request an update (once a week) */}
             {canAsk && (

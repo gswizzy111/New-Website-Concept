@@ -39,6 +39,8 @@ export interface SavedOrder {
   returnShipMode?: "separate" | "together";
   /** Drop-off choices (the server checks the time again at checkout) */
   dropoff?: DropoffChoice;
+  /** Picked up in Ridgewood instead of shipped back (lib/pickup.ts; missing: shipped back) */
+  returnPickup?: boolean;
 }
 
 const KEY = "carddoc:order-builder:v1";

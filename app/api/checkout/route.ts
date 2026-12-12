@@ -36,6 +36,7 @@ import { isSlotBookable, releaseOwnUnpaidHolds } from "@/lib/dropoff/availabilit
 import { createDropoffRequest } from "@/lib/dropoff/booking";
 import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
 import { formatSlot } from "@/lib/dropoff/area";
+import { PICKUP_RATE, PICKUP_RATE_ID, PICKUP_RETURN_LINE, PICKUP_RETURN_METHOD, PICKUP_STRIPE_NOTE } from "@/lib/pickup";
 import { unpaidFields, todayNewYork } from "@/lib/unpaid-orders";
 
 const AddressSchema = z.object({
@@ -107,6 +108,8 @@ const BodySchema = z.object({
   tip_cents: z.number().int().min(0).max(MAX_TIP_CENTS).optional(),
   // Cards on 2+ tiers: how they come back (lib/return-shipping.ts). Missing: 'separate', as before
   return_ship_mode: z.enum(["separate", "together"]).optional(),
+  // "pickup": picked up in Ridgewood, NJ, $0 (lib/pickup.ts). Missing or "ship": shipped back, as before
+  return_method: z.enum(["ship", "pickup"]).optional(),
 }).extend(SigningSchema.shape);
 
 // Records refusals for the admin's Checkout Funnel (lib/checkout-funnel-server.ts)
@@ -154,6 +157,8 @@ async function createRestorationCheckout(request: Request) {
     }
   }
   const payCash = dropoff?.payment === "cash";
+  // Picked up in Ridgewood (lib/pickup.ts): no trip back is charged and no return label is ever bought
+  const pickup = data.return_method === "pickup";
 
   // Terms of Service v1.0 (lib/checkout-signing.ts): the master signature and
   // e-sign consent are required; nothing below trusts the browser's totals.
@@ -188,6 +193,10 @@ async function createRestorationCheckout(request: Request) {
     // We can only insure the trip to us when we buy that label
     if (data.shipping_method !== "buy_label" && data.insurance_type !== "return") {
       return Response.json({ error: "With your own shipping, only the trip back to you can be insured through us.", code: "INSURANCE_INVALID" }, { status: 400 });
+    }
+    // Picked up: nothing ships back, so only a prepaid label's trip to us can be insured
+    if (pickup && data.insurance_type !== "inbound") {
+      return Response.json({ error: "Your cards are picked up in Ridgewood, so there is no trip back to insure. Decline shipping insurance, or insure only the prepaid label's trip to us.", code: "INSURANCE_INVALID" }, { status: 400 });
     }
   } else {
     data.insurance_declared_value_cents = undefined;
@@ -229,7 +238,8 @@ async function createRestorationCheckout(request: Request) {
   // (the owner, Dec 1 2026), once orders.return_ship_mode exists to record it
   // (supabase/migrations/20261201_ship_together.sql).
   const returnTierGroups = returnGroups(cardTiers);
-  let returnShipMode: ReturnShipMode = chosenReturnShipMode(data.return_ship_mode, cardTiers);
+  // Picked up: nothing ships back, so there is nothing to send together
+  let returnShipMode: ReturnShipMode = pickup ? "separate" : chosenReturnShipMode(data.return_ship_mode, cardTiers);
   /** 'together' was asked for and can't be recorded yet (the column is missing): priced per tier, as before */
   let togetherUnavailable = false;
   if (returnShipMode === "together") {
@@ -251,8 +261,9 @@ async function createRestorationCheckout(request: Request) {
    * the question, or when 'together' couldn't be recorded yet, the text is
    * exactly as before: it never claims a choice the customer didn't make.
    */
-  const shipModeChosen = returnTierGroups.length > 1 && data.return_ship_mode !== undefined && !togetherUnavailable;
-  const returnShipments = returnShipmentsCharged(cardTiers, returnShipMode);
+  const shipModeChosen = returnTierGroups.length > 1 && data.return_ship_mode !== undefined && !togetherUnavailable && !pickup;
+  // Picked up: no package back is charged
+  const returnShipments = pickup ? 0 : returnShipmentsCharged(cardTiers, returnShipMode);
 
   // The admin's tier settings: open or closed, slots, and the prices charged
   // (restoration_settings over the defaults). Never priced without them.
@@ -397,7 +408,11 @@ async function createRestorationCheckout(request: Request) {
   // more than one tier come back in one package per tier, and each package
   // back is charged at that same rate (lib/return-shipping.ts).
   const isBuyLabel = data.shipping_method === "buy_label";
-  const rate = data.shipping_rate
+  // Picked up and sent our own way (self-ship or drop-off): no rate to look up, $0.
+  // With a prepaid label, its rate is still the trip to us (charged once).
+  const rate = pickup && !isBuyLabel
+    ? { amountCents: 0, carrier: PICKUP_RATE.carrier, serviceLevel: PICKUP_RATE.service_level }
+    : data.shipping_rate
     ? await shippingRate(data.shipping_rate.object_id, data.customer.address.zip ?? "", isBuyLabel ? "in" : "back")
     : null;
   if (!rate) {
@@ -406,13 +421,13 @@ async function createRestorationCheckout(request: Request) {
       { status: 400 }
     );
   }
-  const shipping = shippingCharge(data.shipping_method, rate.amountCents, returnShipments);
+  const shipping = shippingCharge(data.shipping_method, rate.amountCents, returnShipments, pickup);
   const shippingCents = shipping.totalCents;
   // "Gold bag, Silver bag" (the tiers as the admin names them)
   const returnBags = returnBagsLabel(returnTierGroups, (t) => liveTier(t as RestorationTierId).name);
   // The signed text's return line when everything comes back together
   const togetherLineName = `Return shipping, 1 package (everything together: ${returnBags})`;
-  data.shipping_rate = { ...data.shipping_rate!, amount_cents: shippingCents, carrier: rate.carrier, service_level: rate.serviceLevel };
+  data.shipping_rate = { object_id: data.shipping_rate?.object_id ?? PICKUP_RATE_ID, amount_cents: shippingCents, carrier: rate.carrier, service_level: rate.serviceLevel };
   const isDomesticBuyLabel = data.shipping_method === "buy_label" && !isInternational;
   const signatureFeeCents = isDomesticBuyLabel && data.add_signature_confirmation ? SIGNATURE_FEE_CENTS : 0;
 
@@ -523,7 +538,11 @@ async function createRestorationCheckout(request: Request) {
     // own shipping it's the trip back they paid for.
     ...(data.shipping_method === "buy_label"
       ? { inbound_carrier: data.shipping_rate.carrier, inbound_service_level: data.shipping_rate.service_level }
+      : pickup
+      ? {}
       : { return_carrier: data.shipping_rate.carrier, return_service_level: data.shipping_rate.service_level }),
+    // Picked up in Ridgewood (supabase/migrations/20261213_pickup_return.sql): never a return label
+    ...(pickup ? { return_method: PICKUP_RETURN_METHOD } : {}),
     ...(discountCents > 0 ? { discount_cents: discountCents, discount_percent: discountPercent } : {}),
     ...(validatedAffiliateCode ? { affiliate_code: validatedAffiliateCode } : {}),
     ...(giftCardDiscountCents > 0 ? {
@@ -716,7 +735,17 @@ async function createRestorationCheckout(request: Request) {
       // One tier: one package back, as always. More: one package back per
       // tier, each at the same rate ("Return shipping × 2 (Gold bag, Silver bag)"),
       // or all of them in one package when the customer asked for that
-      ...(data.shipping_method === "buy_label"
+      // Picked up in Ridgewood: the prepaid label's trip to us (if any), and the $0 pickup
+      ...(pickup
+        ? [
+            data.shipping_method === "buy_label"
+              ? { name: `Prepaid shipping label, to us, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`, cents: shippingCents }
+              : dropoff
+              ? { name: `Getting your cards to us: drop-off in Ridgewood, NJ, requested for ${formatSlot(dropoff.slot_start)} (a request until we approve it); payment ${payCash ? "in cash at drop-off, before any work starts" : "online now"}` }
+              : { name: "Shipping to us: you send the cards yourself" },
+            { name: PICKUP_RETURN_LINE, cents: 0 },
+          ]
+        : data.shipping_method === "buy_label"
         ? returnShipments > 1
           ? [
               { name: "Prepaid shipping label, to us", cents: shipping.inboundCents },
@@ -940,6 +969,8 @@ async function createRestorationCheckout(request: Request) {
   } else if (shippingCents > 0) {
     const shippingLabel = data.shipping_method !== "buy_label"
       ? `Return Shipping — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`
+      : pickup
+      ? `Shipping to Us — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`
       : `Shipping — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`;
     lineItems.push({
       price_data: {
@@ -1036,6 +1067,8 @@ async function createRestorationCheckout(request: Request) {
       expires_at: giftCardDiscountCents > 0 ? expiry.stripeExpiresAt : Math.floor(Date.now() / 1000) + CHECKOUT_SESSION_MINUTES * 60,
       success_url: `${appUrl}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${appUrl}/checkout/cancel`,
+      // Picked up in Ridgewood: said on the payment page (no $0 line item)
+      ...(pickup ? { custom_text: { submit: { message: PICKUP_STRIPE_NOTE } } } : {}),
       metadata: {
         order_id: order.id,
         order_number: order.order_number ?? "",
@@ -1066,6 +1099,8 @@ async function createRestorationCheckout(request: Request) {
         ...(returnShipments > 1 ? { return_shipments: String(returnShipments), return_bags: returnBags.slice(0, 500) } : {}),
         // Everything back together in one package: the confirmation email says so
         ...(together ? { return_ship_mode: "together", return_tiers: String(returnTierGroups.length), return_bags: returnBags.slice(0, 500) } : {}),
+        // Picked up in Ridgewood (lib/pickup.ts): no return label
+        ...(pickup ? { return_method: PICKUP_RETURN_METHOD } : {}),
       },
     });
   } catch (err) {
