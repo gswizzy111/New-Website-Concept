@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRight, ChevronDown, CircleUserRound, Menu, ShoppingCart, X } from "lucide-react";
+import { ArrowRight, ChevronDown, Menu, ShoppingCart, User, X } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { AnimatePresence, LazyMotion, m } from "motion/react";
@@ -63,13 +63,26 @@ const TAB_HINTS: Record<string, string> = {
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
+// Signed in? A Supabase session leaves an `sb-<project>-auth-token` cookie
+// (split into .0, .1 when long), readable in the browser. Only a hint for the
+// label: /account still checks the session and sends signed-out visitors to
+// the sign-in page. Signed out on the server and before hydration.
+const AUTH_COOKIE = /(?:^|;\s*)sb-[^=;]+-auth-token(?:\.\d+)?=/;
+const noSubscribe = () => () => {};
+function useSignedIn() {
+  return useSyncExternalStore(noSubscribe, () => AUTH_COOKIE.test(document.cookie), () => false);
+}
+
 // Motion's domMax, split into its own chunk (module scope: one stable loader).
 const loadMotionFeatures = () => import("@/components/motion/features").then((r) => r.default);
 
 /**
  * The site header: the framed logo and wordmark, three service tabs and
  * Explore, cart and account, and the sun "Book a Restoration" pill, which
- * stays on phones as a compact "Book" pill beside the cart and menu.
+ * stays on phones as a compact "Book" pill beside the cart and menu. The
+ * account button (Sign in, or My account when signed in) shows at every
+ * width; under 430px the wordmark hides so the mark, Book, cart, account and
+ * menu fit on one row.
  * `sprite` is accepted for older callers and no longer drawn.
  */
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -82,6 +95,10 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
   const { itemCount } = useCart();
   const pathname = usePathname();
   const reduce = usePrefersReducedMotion();
+  const signedIn = useSignedIn();
+  const account = signedIn
+    ? { href: "/account", label: "My account" }
+    : { href: "/account/login", label: "Sign in" };
 
   // Close on navigation (derived during render), then lock page scroll and
   // listen for Escape while open.
@@ -147,7 +164,7 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
     <header className="relative border-b border-line bg-white/[0.94] backdrop-blur-md backdrop-saturate-150">
       <nav aria-label="Main" className="wrap flex h-16 items-center gap-2 md:h-[74px] lg:grid lg:grid-cols-[1fr_auto_1fr] lg:gap-6">
         <Link href="/" aria-label="The Card Doc, home" className="mr-auto flex min-h-11 shrink-0 items-center rounded-xl justify-self-start lg:mr-0">
-          <BrandLogo size={40} mdSize={46} priority className="gap-2.5 max-[379px]:gap-2 md:gap-3" wordmarkClassName="text-[22px] max-[379px]:text-[19px] max-[349px]:hidden md:text-[30px]" />
+          <BrandLogo size={40} mdSize={46} priority className="gap-2.5 md:gap-3" wordmarkClassName="text-[22px] max-[479px]:text-[20px] max-[429px]:hidden md:text-[30px]" />
         </Link>
 
         {/* Desktop: three service tabs and Explore */}
@@ -276,12 +293,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
           </Link>
           {cartLink}
           <Link
-            href="/account"
-            aria-label="My Account"
-            title="My Account"
-            className="press hidden h-11 w-11 items-center justify-center rounded-full text-ink transition-colors duration-150 hover:bg-chalk lg:inline-flex"
+            href={account.href}
+            aria-label={account.label}
+            title={account.label}
+            className="press inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-ink transition-colors duration-150 hover:bg-chalk"
           >
-            <CircleUserRound className="h-[22px] w-[22px]" strokeWidth={1.75} />
+            <User className="h-[22px] w-[22px]" strokeWidth={1.75} aria-hidden />
           </Link>
           <Link href="/tier-selection" className={cta({ size: "sm", className: "ml-2 hidden sm:inline-flex" })}>
             Book a Restoration
@@ -328,7 +345,27 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
               </button>
             </div>
 
-            <nav aria-label="Menu" className="wrap mt-7 flex-1">
+            <nav aria-label="Menu" className="wrap mt-6 flex-1">
+              <m.div
+                initial={reduce ? false : { opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.45, ease: EASE }}
+                className="mb-8"
+              >
+                <Link
+                  href={account.href}
+                  onClick={() => setOpen(false)}
+                  aria-current={isCurrent(account.href) ? "page" : undefined}
+                  className={cta({ tone: "white", className: "w-full justify-between px-5" })}
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <User className="h-5 w-5" strokeWidth={1.75} aria-hidden />
+                    {account.label}
+                  </span>
+                  <ArrowRight className="h-5 w-5" strokeWidth={2} aria-hidden />
+                </Link>
+              </m.div>
+
               <p className="eyebrow mb-3 text-sun">Services</p>
               <ul className="flex flex-col border-t border-line-dark">
                 {TABS.map((tab, i) => {
@@ -392,12 +429,12 @@ export function Nav(_props: { sprite?: React.ReactNode } = {}) {
                 transition={{ duration: 0.45, ease: EASE, delay: 0.26 }}
                 className="mt-8 grid grid-cols-2 gap-3"
               >
-                {[...ACCOUNT_LINKS, { href: "/cart", label: "Cart" }].map((l) => (
+                {[...SEC_LINKS, { href: "/cart", label: "Cart" }].map((l) => (
                   <Link
                     key={l.href}
                     href={l.href}
                     onClick={() => setOpen(false)}
-                    className={cta({ tone: "outline-light", size: "sm", className: "justify-between px-5" })}
+                    className={cta({ tone: "outline-light", size: "sm", className: `justify-between px-5 ${l.href === "/cart" ? "col-span-2" : ""}` })}
                   >
                     {l.label}
                     {l.href === "/cart" && itemCount > 0 && (
