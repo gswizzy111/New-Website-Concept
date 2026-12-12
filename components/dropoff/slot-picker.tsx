@@ -57,7 +57,8 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
       })
       .then((data) => {
         if (stale) return;
-        const found: Days | undefined = data?.days ?? data?.availability ?? data;
+        // The API answers { from, days: <count>, availability: { day: slots } }
+        const found: Days | undefined = data?.availability;
         if (!found || typeof found !== "object" || Array.isArray(found)) throw new Error("bad availability");
         setDays(found);
       })

@@ -35,6 +35,9 @@ function loadMaps(apiKey: string): Promise<MapsLibrary> {
       }, 100);
       return;
     }
+    // A key or referrer problem never rejects: Google calls gm_authFailure instead
+    w.gm_authFailure = () => reject(new Error("Google Maps key was refused"));
+    setTimeout(() => reject(new Error("Google Maps took too long")), 15000);
     w.__googleMapsReady = () => resolve();
     const script = document.createElement("script");
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&loading=async&callback=__googleMapsReady`;
