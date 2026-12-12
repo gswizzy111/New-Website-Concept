@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { requireAdmin } from "@/lib/admin-auth";
+import { isAdmin } from "@/lib/admin-auth";
 import { isDay } from "@/lib/intake/business-days";
 import { getClosedDays, saveClosedDays } from "@/lib/dropoff/closed-days";
 
@@ -11,7 +11,7 @@ import { getClosedDays, saveClosedDays } from "@/lib/dropoff/closed-days";
 const noStore = { "Cache-Control": "no-store" };
 
 export async function GET() {
-  await requireAdmin();
+  if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const days = await getClosedDays();
   if (days === null) return Response.json({ error: "Couldn't read the closed days." }, { status: 500, headers: noStore });
   return Response.json({ days }, { headers: noStore });
@@ -20,7 +20,7 @@ export async function GET() {
 const Body = z.object({ days: z.array(z.string().refine(isDay, "Dates must be written YYYY-MM-DD.")).max(1000) });
 
 export async function PUT(request: Request) {
-  await requireAdmin();
+  if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const parsed = Body.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return Response.json({ error: parsed.error.issues[0]?.message ?? "Invalid body" }, { status: 400, headers: noStore });
