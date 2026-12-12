@@ -39,7 +39,8 @@ export function returnShipmentCount(tiers: readonly (string | null | undefined)[
   return Math.max(1, returnGroups(tiers).length);
 }
 
-export type ShippingMethod = "buy_label" | "self_ship";
+/** How the cards reach us: a drop-off (docs/dropoff/SPEC.md) is priced like self_ship (no trip to us, the trip back paid) */
+export type ShippingMethod = "buy_label" | "self_ship" | "dropoff";
 
 export interface ShippingCharge {
   /** One trip's price: the prepaid label's rate (charged for the trip to us and each trip back), or the self-ship rate back */

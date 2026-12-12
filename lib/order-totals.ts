@@ -38,7 +38,8 @@ interface OrderTotalsInput {
   selectedTier?: RestorationTierId;
   /** The tiers with the admin's prices (lib/live-tiers.ts); missing: the defaults */
   tiers?: RestorationTier[];
-  shippingMethod: "buy_label" | "self_ship" | null;
+  /** A drop-off is priced like self_ship: only the trip back (docs/dropoff/SPEC.md) */
+  shippingMethod: "buy_label" | "self_ship" | "dropoff" | null;
   selectedRate: ShippingRate | null;
   discountPercent: number; // the higher of the affiliate and loyalty discounts
   insuranceCents: number;
