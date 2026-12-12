@@ -4,6 +4,7 @@ import { ORDER_STATUSES } from "@/lib/constants";
 import type { OrderStatus } from "@/lib/constants";
 import { orderLabel } from "@/lib/card-inquiries";
 import { createUpdateRequest } from "@/lib/order-update-requests";
+import { canAccessOrder } from "@/lib/order-account-links";
 
 // "Request an update" on a restoration order: once a week, one open at a time
 // (lib/order-update-requests.ts).
@@ -25,9 +26,9 @@ export async function POST(
     .single();
 
   if (!order) return Response.json({ error: "Order not found" }, { status: 404 });
-  // Only the owner: a confirmed account email equal to the order's email (both must exist)
-  const accountEmail = user.email_confirmed_at ? user.email?.trim().toLowerCase() : undefined;
-  if (!accountEmail || order.customer_email?.trim().toLowerCase() !== accountEmail) {
+  // Only the owner: a confirmed account email equal to the order's email (both must
+  // exist), or an order the account added (lib/order-account-links.ts)
+  if (!(await canAccessOrder(admin, user, order))) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
   if (order.status === "cancelled" || order.status === "awaiting_payment") {
