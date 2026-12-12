@@ -8,7 +8,16 @@ import type { CustomerInfo, ShippingRate } from "@/lib/types";
 import { Need, Req } from "@/components/checkout/required";
 import { CHOICE, CHOICE_FOCUS, CHOICE_ON, FORM_PANEL, MINI_LABEL, STEP_TITLE, radioMark } from "@/components/checkout/form-styles";
 import { cn } from "@/lib/utils";
-import { shippingCharge } from "@/lib/return-shipping";
+import { shippingCharge, type ShippingMethod } from "@/lib/return-shipping";
+import { DropoffPanel, cashCardsValid, type DropoffCard, type DropoffSelection } from "@/components/dropoff";
+
+export type { DropoffCard };
+/** The drop-off choices (docs/dropoff/SPEC.md): the requested slot (ISO instant), how they pay, and the cash card form */
+export type DropoffChoice = DropoffSelection;
+export const emptyDropoff = (): DropoffChoice => ({ slotIso: null, payment: "online", cards: [] });
+/** Ready to continue: a time, a payment choice, and the card form when paying cash */
+export const dropoffReady = (d: DropoffChoice) =>
+  !!d.slotIso && (d.payment === "online" || (d.payment === "cash" && cashCardsValid(d.cards)));
 
 // A shipping-method card: a wrapper whose header is the button, with the rate
 // buttons as its siblings (a button can't hold other buttons).
@@ -20,9 +29,14 @@ const METHOD_RATES =
   "-mt-1 flex flex-col gap-2 pr-5 pb-5 pl-[calc(1.25rem+20px+0.875rem)] sm:-mt-2 sm:pr-6 sm:pb-6 sm:pl-[calc(1.5rem+20px+0.875rem)]";
 interface StepShippingProps {
   customer: CustomerInfo;
-  shippingMethod: "buy_label" | "self_ship" | null;
+  shippingMethod: ShippingMethod | null;
   selectedRate: ShippingRate | null;
-  onMethodChange: (method: "buy_label" | "self_ship") => void;
+  onMethodChange: (method: ShippingMethod) => void;
+  /** Drop off in Ridgewood: the requested time, payment and cash card form (components/dropoff) */
+  dropoff?: DropoffChoice;
+  onDropoffChange?: (d: DropoffChoice) => void;
+  /** The cash card form's starting rows: the cards from step 1 */
+  dropoffPrefill?: DropoffCard[];
   onRateChange: (rate: ShippingRate | null) => void;
   /** The customer pressed Continue with something missing: outline it in red */
   showMissing?: boolean;
@@ -44,6 +58,9 @@ export function StepShipping({
   returnShipments = 1,
   returnBags = "",
   returnShipChoice = null,
+  dropoff,
+  onDropoffChange,
+  dropoffPrefill = [],
 }: StepShippingProps) {
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [loadingRates, setLoadingRates] = useState(false);
@@ -57,7 +74,7 @@ export function StepShipping({
   // us and back); shipping your own way pays for the trip back, once, quoted
   // from us to you. Cards on more than one tier come back in one package per
   // tier, each at the same rate. The server looks the rate up again at checkout.
-  const priced = (r: ShippingRate, method: "buy_label" | "self_ship"): ShippingRate =>
+  const priced = (r: ShippingRate, method: ShippingMethod): ShippingRate =>
     ({ ...r, trip_cents: r.amount_cents, amount_cents: shippingCharge(method, r.amount_cents, returnShipments).totalCents });
   const priceOf = (r: ShippingRate) => (shippingMethod ? priced(r, shippingMethod).amount_cents : r.amount_cents);
   // Several packages back: said under the rates (one tier: nothing more is shown)
@@ -138,7 +155,8 @@ export function StepShipping({
           email: customer.email,
         },
         parcel: { length: 7, width: 5, height: 1, weight: 16 },
-        from_business: shippingMethod === "self_ship",
+        // Self-ship and drop-off: only the trip back, quoted from us to them
+        from_business: shippingMethod !== "buy_label",
       }),
     })
       .then((r) => r.json())
@@ -356,6 +374,42 @@ export function StepShipping({
               <p className={`${MINI_LABEL} text-ink`}>Return shipping back to you<Req /></p>
               {rateOptions("You pay for the trip back now; we ship your restored cards back with a tracked label.", (days) => `Est. ${days} business days`)}
             </Need>
+          )}
+        </div>
+        {/* Drop off in Ridgewood (docs/dropoff/SPEC.md): the town only, never the address */}
+        <div className={cn("w-full rounded-[22px]", CHOICE, shippingMethod === "dropoff" ? METHOD_ON : "shadow-[inset_0_0_0_1.5px_var(--line-strong)]")}>
+          <button
+            type="button"
+            onClick={() => onMethodChange("dropoff")}
+            aria-pressed={shippingMethod === "dropoff"}
+            className={METHOD_HEAD}
+          >
+            <div className="flex items-start gap-3.5">
+              <span aria-hidden className={cn(radioMark(shippingMethod === "dropoff"), "mt-1")} />
+              <div className="flex-1">
+                <p className="font-heading text-[1.5rem] leading-none font-extrabold text-ink">Drop off in Ridgewood, NJ</p>
+                <p className="text-sm text-muted-foreground mt-1">
+                  Request a time to hand your cards over in person. We&apos;ll send the exact address once your time is approved.
+                </p>
+              </div>
+            </div>
+          </button>
+          {shippingMethod === "dropoff" && (
+            <div className={METHOD_RATES}>
+              {/* Its own required notes for the time and the cash card list */}
+              <DropoffPanel
+                initialCards={dropoff?.cards.length ? dropoff.cards : dropoffPrefill}
+                initialSlotIso={dropoff?.slotIso ?? null}
+                initialPayment={dropoff?.payment ?? "online"}
+                showMissing={showMissing}
+                onChange={(d) => onDropoffChange?.(d)}
+                className="mb-2"
+              />
+              <Need missing={showMissing && !selectedRate} note="Choose a return shipping option." className="flex flex-col gap-2">
+                <p className={`${MINI_LABEL} text-ink`}>Return shipping back to you<Req /></p>
+                {rateOptions("You pay for the trip back now; we ship your restored cards back with a tracked label.", (days) => `Est. ${days} business days`)}
+              </Need>
+            </div>
           )}
         </div>
       </Need>

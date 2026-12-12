@@ -48,6 +48,7 @@ const INBOUND: Record<string, string> = {
   self_ship: "Mail-in (customer ships)",
   buy_label: "Mail-in (prepaid label)",
   dropoff: "In-person drop-off",
+  dropoff_appt: "Drop-off appointment",
 };
 
 const COMPLETION_STYLES: Record<string, string> = {

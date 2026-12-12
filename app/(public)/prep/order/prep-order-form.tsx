@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Camera, Check, Hammer, Mailbox, Package, Plus, Sparkles, X } from "lucide-react";
+import { ArrowLeft, Camera, Check, Hammer, Mailbox, MapPin, Package, Plus, Sparkles, X } from "lucide-react";
 import { SigningSection, emptySigning, signingReady, slabSigned, submittedSigning, type SigningState, type SlabCard } from "@/components/checkout/signing-section";
 import { SlabAuthorizationDialog } from "@/components/checkout/slab-authorization-dialog";
 import { Need, Req, revealMissing } from "@/components/checkout/required";
@@ -8,8 +8,9 @@ import { CardIdentityFields, emptyIdentity, identityPayload, type CardIdentity }
 import { InsuranceElectionBox, type InsuranceElection } from "@/components/checkout/insurance-election";
 import { SIGN_BUTTON_LABEL, VALUE_HELP } from "@/lib/legal/current-terms";
 import { useAccountPrefill } from "@/lib/use-account-prefill";
+import type { DropoffCard as PanelCard } from "@/components/dropoff/cash-card-form";
 import { trackCheckout } from "@/lib/checkout-funnel";
-import { useState, useCallback, useEffect, useId } from "react";
+import { useState, useCallback, useEffect, useId, useMemo } from "react";
 import Link from "next/link";
 import { PhotoUploader } from "@/components/order-builder/photo-uploader";
 import { MobileTotalBar } from "@/components/order-builder/mobile-total-bar";
@@ -19,6 +20,11 @@ import { bulkDiscountCentsOf, bulkDiscountPercent } from "@/lib/bulk-pricing";
 import { FIELD_MESSAGES, isUSState, isValidEmail, isValidPhone } from "@/lib/checkout-validation";
 import { FieldNote } from "@/components/checkout/field-note";
 import { SmsOrderNotice } from "@/components/checkout/sms-opt-in";
+import { DropoffPanel } from "@/components/dropoff";
+
+/** What the drop-off panel reports (docs/dropoff/SPEC.md): the requested slot, how they'll pay, the cards they'll bring. */
+type DropoffCard = { name: string; set?: string | null; year?: string | null; value_cents?: number | null; notes?: string | null };
+type DropoffChoice = { slotIso: string | null; payment: "online" | "cash" | null; cards: DropoffCard[] };
 
 type CardRow = CardIdentity & {
   id: string;
@@ -96,7 +102,11 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   const [insuranceElection, setInsuranceElection] = useState<InsuranceElection>(null);
 
   // Shipping
-  const [shippingMethod, setShippingMethod] = useState<"buy_label" | "self_ship">("buy_label");
+  const [shippingMethod, setShippingMethod] = useState<"buy_label" | "self_ship" | "dropoff">("buy_label");
+  // Drop off in Ridgewood, NJ: priced like self_ship (return shipping only)
+  const [dropoff, setDropoff] = useState<DropoffChoice>({ slotIso: null, payment: null, cards: [] });
+  const isDropoff = shippingMethod === "dropoff";
+  const payCash = isDropoff && dropoff.payment === "cash";
   // PSA Prep is US and Puerto Rico only (Puerto Rico is in the state list)
   const country = "US";
   const [street1, setStreet1] = useState("");
@@ -232,6 +242,15 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   const insuranceDeclaredValueCents = addInsurance ? Math.round((parseFloat(insuranceValueDollars) || 0) * 100) : 0;
   const estimatedInsuranceCents = estimateInsuranceCents(insuranceDeclaredValueCents);
   const totalEstimate = serviceSubtotal - discountCents + taxCents + shippingCents + estimatedInsuranceCents;
+  // The cash form's rows start from the cards entered above (stable between
+  // renders unless a card's details change)
+  const dropoffPrefillKey = JSON.stringify(filledCards.map((c) => [c.name.trim(), c.card_set.trim(), c.card_year.trim(), cardValueCents(c)]));
+  const dropoffPrefill = useMemo<PanelCard[]>(
+    () => (JSON.parse(dropoffPrefillKey) as [string, string, string, number][]).map(([n, set, year, cents]) => ({
+      name: n, set: set || "", year: year || "", valueCents: cents || 0, notes: "",
+    })),
+    [dropoffPrefillKey],
+  );
   const totalDeclaredValueCents = filledCards.reduce((sum, c) => sum + cardValueCents(c), 0);
 
   // Rates are quoted per address and per method (to us, or back to you)
@@ -249,7 +268,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
     try {
       // The prepaid label is quoted from the customer to us; self-ship's paid
       // return is quoted for the trip it pays for, from us to the customer.
-      const res = shippingMethod === "self_ship"
+      const res = shippingMethod !== "buy_label"
         ? await fetch("/api/shipping/rates", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -283,12 +302,12 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
       const data = await res.json();
       const quoted: ShippingRate[] | null = !res.ok || !data.rates?.length
         ? null
-        : shippingMethod === "self_ship"
+        : shippingMethod !== "buy_label"
           ? (data.rates as { object_id: string; carrier: string; service_level: string; amount_cents: number; days: number | null; duration_terms: string }[])
             .map((r) => ({ id: r.object_id, carrier: r.carrier, service: r.service_level, amount_cents: r.amount_cents, estimated_days: r.days, duration_terms: r.duration_terms || null }))
           : data.rates;
       if (!quoted) {
-        setRatesError(data.error && shippingMethod !== "self_ship" ? data.error : "Could not fetch rates. Please try again.");
+        setRatesError(data.error && shippingMethod === "buy_label" ? data.error : "Could not fetch rates. Please try again.");
         setRates([]);
       } else {
         setRates(quoted);
@@ -345,6 +364,9 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   }
   if (!stateCode) problems.push({ key: "state", text: "State is required for US addresses.", target: "prep-state" });
   else if (!isUSState(stateCode)) problems.push({ key: "state", text: "Choose your state.", target: "prep-state" });
+  if (isDropoff && !dropoff.slotIso) problems.push({ key: "dropoff-slot", text: "Choose a drop-off date and time.", target: "prep-dropoff" });
+  if (isDropoff && !dropoff.payment) problems.push({ key: "dropoff-pay", text: "Choose how you'll pay: online now or cash at drop-off.", target: "prep-dropoff" });
+  if (payCash && dropoff.cards.length > 0 && dropoff.cards.some((c) => !c.name?.trim())) problems.push({ key: "dropoff-cards", text: "Enter the name of every card you'll bring.", target: "prep-dropoff" });
   if (!selectedRate) problems.push({ key: "rate", text: "Please check shipping rates and select an option before continuing." });
   if (insuranceElection === null) problems.push({ key: "insurance", text: "Please choose whether to buy or decline shipping insurance.", target: "insurance-election" });
   else if (addInsurance && insuranceDeclaredValueCents <= 0) problems.push({ key: "insurance", text: "Enter the amount to insure, or decline shipping insurance.", target: "prep-insure" });
@@ -407,6 +429,13 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
           zip: zip.trim(),
           shipping_rate_object_id: selectedRate?.id,
           shipping_amount_cents: shippingCents,
+          ...(isDropoff ? {
+            dropoff: {
+              slot_iso: dropoff.slotIso,
+              payment: dropoff.payment,
+              cards: payCash ? dropoff.cards.filter((c) => c.name?.trim()) : [],
+            },
+          } : {}),
           ...(shippingMethod === "buy_label" ? {
             add_insurance: addInsurance,
             insurance_amount_cents: insuranceDeclaredValueCents,
@@ -648,7 +677,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
         {/* Shipping */}
         <div className={`${panel} flex flex-col gap-4`}>
           <h2 className={h2Cls}>Shipping Your Cards To Us<Req /></h2>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <button type="button" onClick={() => { if (shippingMethod !== "buy_label") resetAddress(); setShippingMethod("buy_label"); }}
               aria-pressed={shippingMethod === "buy_label"}
               className={`flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl text-[15px] font-extrabold transition-[background-color,box-shadow] focus-visible:outline-3 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-cobalt ${shippingMethod === "buy_label" ? "bg-ink text-white shadow-[0_10px_20px_-12px_rgba(13,18,51,0.8)]" : "bg-white text-ink shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
@@ -659,7 +688,25 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
               className={`flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl text-[15px] font-extrabold transition-[background-color,box-shadow] focus-visible:outline-3 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-cobalt ${shippingMethod === "self_ship" ? "bg-ink text-white shadow-[0_10px_20px_-12px_rgba(13,18,51,0.8)]" : "bg-white text-ink shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
               <Mailbox className="h-4 w-4" strokeWidth={1.75} />Ship Myself
             </button>
+            <button type="button" onClick={() => { if (shippingMethod !== "dropoff") resetAddress(); setShippingMethod("dropoff"); if (insuranceElection === "purchased") setInsuranceElection(null); }}
+              aria-pressed={shippingMethod === "dropoff"}
+              className={`col-span-2 flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl px-2 text-center text-[15px] font-extrabold transition-[background-color,box-shadow] focus-visible:outline-3 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:col-span-1 ${shippingMethod === "dropoff" ? "bg-ink text-white shadow-[0_10px_20px_-12px_rgba(13,18,51,0.8)]" : "bg-white text-ink shadow-[inset_0_0_0_1.5px_var(--line)] hover:shadow-[inset_0_0_0_1.5px_var(--ink-soft)]"}`}>
+              <MapPin className="h-4 w-4" strokeWidth={1.75} />Drop off in Ridgewood, NJ
+            </button>
           </div>
+
+          {isDropoff && (
+            <div id="prep-dropoff">
+              <DropoffPanel
+                initialCards={dropoffPrefill}
+                onChange={(sel) => setDropoff({
+                  slotIso: sel.slotIso,
+                  payment: sel.payment,
+                  cards: sel.cards.map((c) => ({ name: c.name, set: c.set || null, year: c.year || null, value_cents: c.valueCents || null, notes: c.notes || null })),
+                })}
+              />
+            </div>
+          )}
 
           {shippingMethod === "self_ship" && (
             <p className="text-sm leading-relaxed text-ink-soft">After checkout you&apos;ll receive our mailing address. Ship using any tracked, insured method and include your order number inside the package.</p>
@@ -707,7 +754,11 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
 
             {addressComplete && (
               <Need missing={showMissing && !selectedRate} note="Check shipping rates and choose an option." className="flex flex-col gap-3">
-                {shippingMethod === "self_ship" ? (
+                {isDropoff ? (
+                  <div className="rounded-xl bg-cobalt-wash px-4 py-3 text-sm leading-relaxed text-ink">
+                    <strong>Return shipping is paid up front.</strong> You drop your cards off with us; we ship them back to this address with a tracked label.
+                  </div>
+                ) : shippingMethod === "self_ship" ? (
                   <div className="rounded-xl bg-cobalt-wash px-4 py-3 text-sm leading-relaxed text-ink">
                     <strong>Return shipping is paid now.</strong> You send your cards to us your own way; we ship them back to this address with a tracked label.
                   </div>
@@ -737,7 +788,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
 
                 {rates.length > 0 && !addressChangedSinceFetch && (
                   <div className="flex flex-col gap-2">
-                    <p className="label-caps text-[14px] text-ink-soft">{shippingMethod === "self_ship" ? "Select a return shipping option:" : "Select a shipping option:"}</p>
+                    <p className="label-caps text-[14px] text-ink-soft">{shippingMethod !== "buy_label" ? "Select a return shipping option:" : "Select a shipping option:"}</p>
                     {rates.map((rate) => (
                       <button key={rate.id} type="button" onClick={() => setSelectedRate(rate)}
                         aria-pressed={selectedRate?.id === rate.id}
@@ -775,7 +826,9 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
             purchaseAvailable={shippingMethod === "buy_label"}
             showMissing={showMissing}
             purchaseMissing={insuranceDeclaredValueCents <= 0}
-            unavailableNote="Insurance through us covers our prepaid label's trip to us. Shipping it yourself, you can insure the package with your carrier."
+            unavailableNote={isDropoff
+              ? "Insurance through us covers our prepaid label's trip to us. Dropping your cards off, there's no trip in to insure."
+              : "Insurance through us covers our prepaid label's trip to us. Shipping it yourself, you can insure the package with your carrier."}
           >
             <div>
               <label htmlFor="prep-insure" className={labelCls}>Amount to insure (USD)<Req /></label>
@@ -917,7 +970,9 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
               <p className="text-xs text-muted-foreground">
                 {!selectedRate
                   ? "* Select a shipping option above to see your full total."
-                  : "* Includes NJ sales tax. Confirmed at Stripe checkout."}
+                  : payCash
+                    ? "* Includes NJ sales tax. Paid in cash when you drop off your cards, before any work starts."
+                    : "* Includes NJ sales tax. Confirmed at Stripe checkout."}
               </p>
             </div>
           );
@@ -986,7 +1041,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
 
         <button type="submit" data-total-bar-avoid disabled={submitting}
           className="btn btn-sun btn-lg w-full whitespace-normal px-5 text-center disabled:opacity-60">
-          {submitting ? "Redirecting to checkout…" : SIGN_BUTTON_LABEL}
+          {submitting ? (payCash ? "Sending your request…" : "Redirecting to checkout…") : SIGN_BUTTON_LABEL}
         </button>
       </form>
     </div>

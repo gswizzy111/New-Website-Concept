@@ -13,7 +13,7 @@ export type ConfirmationOrder = {
   customer_name: string | null;
   customer_email: string;
   shipping_label_url: string | null;
-  /** "dropoff": the cards are already here, so the drop-off confirmation goes instead */
+  /** "dropoff": the cards are already here, so the drop-off confirmation goes instead; "dropoff_appt": a drop-off appointment, no shipping address */
   inbound_method?: string | null;
 };
 
@@ -39,7 +39,13 @@ export async function sendOrderConfirmationEmail(order: ConfirmationOrder): Prom
   const trackingUrl = `${appUrl}/orders/${order.order_number}`;
   const labelUrl = order.shipping_label_url ? (order.id ? labelHref(order.id, true) : order.shipping_label_url) : null;
 
-  const shippingSection = labelUrl
+  // A drop-off appointment ('dropoff_appt'): never the shipping address; the
+  // exact drop-off address goes only in the approval email (lib/dropoff/notify.ts)
+  const shippingSection = order.inbound_method === "dropoff_appt"
+    ? `<div style="background:#fefce8;border:2px solid #fbbf24;border-radius:12px;padding:24px;margin:24px 0">
+        <p style="margin:0;color:#92400e;font-size:15px;line-height:1.6">Your drop-off request is received. We'll email you the address once it's approved.</p>
+      </div>`
+    : labelUrl
     ? `<div style="background:#fff5f0;border:2px solid #feb993;border-radius:12px;padding:24px;margin:24px 0">
         <p style="margin:0 0 6px;font-size:18px;font-weight:900;color:#5c1f08">📦 Your Prepaid Shipping Label Is Ready</p>
         <p style="margin:0 0 16px;color:#7c2704;font-size:14px;line-height:1.6">

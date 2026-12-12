@@ -125,7 +125,7 @@ export function paymentBreakdown(input: BreakdownInput, opts: BreakdownOptions =
     rows.push({ label: `Discount${discountPct > 0 ? ` (${discountPct}% off)` : ""}`, cents: -effectiveDiscountCents, tone: "discount" });
   }
   rows.push({ label: "Sales Tax (6.625%)", cents: taxCents, tone: "muted" });
-  if (shippingCents > 0) rows.push({ label: order.inbound_method === "self_ship" ? "Return shipping (customer ships in)" : "Shipping (prepaid label)", cents: shippingCents, tone: "muted" });
+  if (shippingCents > 0) rows.push({ label: order.inbound_method === "self_ship" ? "Return shipping (customer ships in)" : order.inbound_method === "dropoff_appt" ? "Return shipping (drop-off appointment)" : "Shipping (prepaid label)", cents: shippingCents, tone: "muted" });
   if (insuranceCents > 0) rows.push({ label: `Insured Shipping (${insuranceType === "round_trip" ? "round trip" : insuranceType === "return" ? "return" : "inbound"})`, cents: insuranceCents, tone: "muted" });
   if (signatureCents > 0) rows.push({ label: "Signature Confirmation", cents: signatureCents, tone: "muted" });
   if (tipCents > 0) rows.push({ label: "Tip", cents: tipCents, tone: "muted" });

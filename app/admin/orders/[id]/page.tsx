@@ -926,7 +926,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               <h2 className="font-heading font-black text-lg text-foreground mb-3">Shipping</h2>
               <div className="flex items-center justify-between gap-3 mb-3">
                 <p className="text-sm text-foreground font-medium">
-                  {order.inbound_method === "buy_label" ? "Prepaid inbound label purchased" : "Customer shipping own way"}
+                  {order.inbound_method === "buy_label" ? "Prepaid inbound label purchased" : order.inbound_method === "dropoff_appt" ? "Drop-off appointment" : "Customer shipping own way"}
                 </p>
                 {order.inbound_method === "buy_label" && order.shipping_label_url && (
                   <a
@@ -948,7 +948,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               )}
               {order.shipping_cents > 0 && (
                 <p className="text-sm text-muted-foreground mb-3">
-                  {order.inbound_method === "self_ship"
+                  {order.inbound_method === "self_ship" || order.inbound_method === "dropoff_appt"
                     ? `Return shipping paid: ${formatCurrency(order.shipping_cents)}${order.return_carrier ? ` (${order.return_carrier} ${order.return_service_level ?? ""})` : ""}`
                     : `Label cost: ${formatCurrency(order.shipping_cents)}${order.inbound_carrier ? ` (${order.inbound_carrier} ${order.inbound_service_level ?? ""}, to us and back)` : ""}`}
                   {/* One package back per tier (supabase/migrations/20261128_return_shipments.sql) */}

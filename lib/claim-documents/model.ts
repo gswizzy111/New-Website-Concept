@@ -727,6 +727,7 @@ export function buildClaimDoc(d: ClaimData): ClaimDoc {
   const ship: DocElement[] = [];
   const inboundHow = o.inbound_method === "buy_label" ? "Prepaid label bought from The Card Doc at checkout"
     : o.inbound_method === "self_ship" ? "The customer shipped the cards on their own"
+    : o.inbound_method === "dropoff_appt" ? "Drop-off appointment: the customer handed the cards over in person"
     : o.inbound_method ? o.inbound_method : NOT_ON_RECORD;
   const shopAddress = addressLines(o.ship_to_address ?? null, { withName: true });
   ship.push({ type: "subheading", text: "Cards sent to The Card Doc" });

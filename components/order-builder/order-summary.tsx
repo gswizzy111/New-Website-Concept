@@ -10,11 +10,11 @@ import type { RestorationTier, RestorationTierId } from "@/lib/restoration-tiers
 import { Clock } from "lucide-react";
 import { BLOCK_TITLE, FORM_PANEL, SUM_TOTAL } from "@/components/checkout/form-styles";
 import { MobileTotalBar } from "./mobile-total-bar";
-import { RETURN_TOGETHER_NAME, returnBagsLabel, returnShippingName, type ReturnShipMode } from "@/lib/return-shipping";
+import { RETURN_TOGETHER_NAME, returnBagsLabel, returnShippingName, type ReturnShipMode, type ShippingMethod } from "@/lib/return-shipping";
 
 export interface OrderSummaryProps {
   cards: CardEntry[];
-  shippingMethod: "buy_label" | "self_ship" | null;
+  shippingMethod: ShippingMethod | null;
   selectedRate: ShippingRate | null;
   discountPercent?: number;
   /** The customer's loyalty discount; when it's the one applied, the deduction says so */
@@ -164,7 +164,7 @@ function SummaryLines({ cards, shippingMethod, selectedRate, discountPercent = 0
           </>
         ) : (
           <div className="flex justify-between gap-3 text-muted-foreground">
-            <span>{isInternational || shippingMethod === "self_ship" ? "Return shipping" : "Shipping"}</span>
+            <span>{isInternational || shippingMethod === "self_ship" || shippingMethod === "dropoff" ? "Return shipping" : "Shipping"}</span>
             {/* No estimate before a rate is picked: the shipping step quotes it */}
             {selectedRate ? <span>{formatCurrency(shippingCents)}</span> : <span className="text-right text-sm">Added at step 3</span>}
           </div>

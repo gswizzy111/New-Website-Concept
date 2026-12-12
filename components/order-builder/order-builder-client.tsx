@@ -9,7 +9,7 @@ import { ProgressIndicator } from "./progress-indicator";
 import { OrderSummary } from "./order-summary";
 import { StepCards } from "./step-cards";
 import { StepCustomer } from "./step-customer";
-import { StepShipping } from "./step-shipping";
+import { StepShipping, dropoffReady, emptyDropoff, type DropoffCard, type DropoffChoice } from "./step-shipping";
 import { YourInformation } from "./your-information";
 import { StepReview } from "./step-review";
 import { SigningSection, emptySigning, signingReady, slabSigned, submittedSigning, type SigningState, type SlabCard } from "@/components/checkout/signing-section";
@@ -29,7 +29,7 @@ import { isInAppBrowser } from "@/lib/in-app-browser";
 import { INSET, NOTE_SUN } from "@/components/checkout/form-styles";
 import { contactOk } from "@/lib/checkout-validation";
 import { TierAvailabilityNotice, tierAvailabilityProblems, useTierAvailability } from "./tier-availability";
-import { chosenReturnShipMode, returnBagsLabel, returnGroups, returnShipmentsCharged, type ReturnShipMode } from "@/lib/return-shipping";
+import { chosenReturnShipMode, returnBagsLabel, returnGroups, returnShipmentsCharged, type ReturnShipMode, type ShippingMethod } from "@/lib/return-shipping";
 import { tierFor } from "@/lib/order-totals";
 import { ReturnShipChoice } from "./return-ship-choice";
 
@@ -68,7 +68,9 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
     phone: c.phone || p.phone,
     ...(!c.street1 && p.address ? { street1: p.address.street1, street2: p.address.street2, city: p.address.city, state: p.address.state, zip: p.address.zip } : {}),
   })));
-  const [shippingMethod, setShippingMethod] = useState<"buy_label" | "self_ship" | null>(null);
+  const [shippingMethod, setShippingMethod] = useState<ShippingMethod | null>(null);
+  // Drop off in Ridgewood: requested time, payment, cash card form (docs/dropoff/SPEC.md)
+  const [dropoff, setDropoff] = useState<DropoffChoice>(emptyDropoff());
   const [selectedRate, setSelectedRate] = useState<ShippingRate | null>(null);
   const [customerNotes, setCustomerNotes] = useState("");
   const [affiliateCode, setAffiliateCode] = useState("");
@@ -105,6 +107,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
       setCards(saved.cards);
       setCustomer(saved.customer);
       setShippingMethod(saved.shippingMethod);
+      if (saved.dropoff) setDropoff(saved.dropoff);
       setSelectedRate(saved.selectedRate);
       setCustomerNotes(saved.customerNotes);
       setAffiliateCode(saved.affiliateCode);
@@ -141,8 +144,18 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
       insurance,
       addSignatureConfirmation,
       returnShipMode: returnShipModeAsked,
+      dropoff,
     });
-  }, [restored, selectedTier, step, cards, customer, shippingMethod, selectedRate, customerNotes, affiliateCode, discountPercent, giftCardCode, giftCardAmountCents, tipCents, insuranceElection, insurance, addSignatureConfirmation, returnShipModeAsked]);
+  }, [restored, selectedTier, step, cards, customer, shippingMethod, selectedRate, customerNotes, affiliateCode, discountPercent, giftCardCode, giftCardAmountCents, tipCents, insuranceElection, insurance, addSignatureConfirmation, returnShipModeAsked, dropoff]);
+
+  // Paying cash at a drop-off: gift cards only apply to online payment (the
+  // Stripe webhook redeems them), so one entered earlier comes off
+  const payCash = shippingMethod === "dropoff" && dropoff.payment === "cash";
+  useEffect(() => {
+    if (!payCash) return;
+    setGiftCardCode("");
+    setGiftCardAmountCents(0);
+  }, [payCash]);
 
   // Inside Instagram / Facebook / TikTok the address itself carries the cards
   // (#resume=, ./saved-order.ts), so the app's own "Open in browser" and copy
@@ -227,6 +240,15 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
   const returnShipments = returnShipmentsCharged(cardTierIds, returnShipMode);
   const returnBags = returnBagsLabel(returnTierGroups, (t) => tierFor(t as RestorationTierId, tiers)?.name);
 
+  // The cash drop-off form starts from the cards entered on step 1
+  const dropoffPrefill: DropoffCard[] = cards.map((c) => ({
+    name: c.card_name.trim(),
+    set: c.card_set?.trim() ?? "",
+    year: c.card_year?.trim() ?? "",
+    valueCents: cardValueCents(c),
+    ...(c.notes?.trim() ? { notes: c.notes.trim() } : {}),
+  }));
+
   const diamondCards = cards.filter((c) => (c.tier ?? selectedTier) === "elite");
   const isDiamondOrder = diamondCards.length > 0;
   const diamondValueOk = diamondCards.every((c) => cardValueCents(c) >= diamondMin);
@@ -241,7 +263,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
     }
     if (step === 3) {
       // Both ways need a rate: the prepaid label's, or the trip back for self-ship
-      return !!shippingMethod && !!selectedRate;
+      // and drop-off; a drop-off also needs its time, payment and (cash) card form
+      return !!shippingMethod && !!selectedRate && (shippingMethod !== "dropoff" || dropoffReady(dropoff));
     }
     return true;
   }
@@ -264,8 +287,9 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
   const cardsStepOk = cards.every((c) => cardProblems(c, selectedTier, tiers).length === 0) && diamondValueOk;
   const contactStepOk = contactOk(customer);
   /** Sends the customer back to the first earlier step that no longer passes. */
+  const shippingStepOk = !!shippingMethod && !!selectedRate && (shippingMethod !== "dropoff" || dropoffReady(dropoff));
   function backToFailingStep(): boolean {
-    const target = step > 1 && !cardsStepOk ? 1 : step > 2 && !contactStepOk ? 2 : null;
+    const target = step > 1 && !cardsStepOk ? 1 : step > 2 && !contactStepOk ? 2 : step > 3 && !shippingStepOk ? 3 : null;
     if (target === null) return false;
     setStep(target);
     setShowMissing(true);
@@ -363,6 +387,17 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
             },
           },
           shipping_method: shippingMethod,
+          ...(shippingMethod === "dropoff"
+            ? {
+                dropoff: {
+                  slot_start: dropoff.slotIso,
+                  payment: dropoff.payment,
+                  ...(dropoff.payment === "cash"
+                    ? { cards: dropoff.cards.map((c) => ({ name: c.name, set: c.set || undefined, year: c.year || undefined, value_cents: c.valueCents, notes: c.notes || undefined })) }
+                    : {}),
+                },
+              }
+            : {}),
           shipping_rate: selectedRate
             ? {
                 object_id: selectedRate.object_id,
@@ -374,7 +409,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
           customer_notes: customerNotes || undefined,
           affiliate_code: affiliateCode.trim().toUpperCase() || undefined,
           discount_percent: discountPercent > 0 ? discountPercent : undefined,
-          gift_card_code: giftCardCode.trim().toUpperCase() || undefined,
+          gift_card_code: payCash ? undefined : giftCardCode.trim().toUpperCase() || undefined,
           instagram_feature: instagramFeature || undefined,
           tip_cents: tipCents > 0 ? tipCents : undefined,
           // Asked only for cards on 2+ tiers (the checkout re-checks it)
@@ -400,6 +435,8 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
         // A tier that sold out or closed between the last check and Sign: read the
         // tiers again so the notice with "Choose another tier" shows too
         if (code === "TIER_SOLD_OUT" || code === "TIER_CLOSED" || code === "TIER_FULL") tierAvailability.recheck();
+        // The drop-off time was taken meanwhile: pick another on the shipping step
+        if (code === "DROPOFF_SLOT_TAKEN" || code === "DROPOFF_INVALID_SLOT") setDropoff((d) => ({ ...d, slotIso: null }));
         // Use server-generated ref if available; fall back to client-generated
         const ref = typeof data.ref === "string" ? data.ref : `${code}-${Date.now().toString(36).toUpperCase()}`;
         setCheckoutError({ message: msg, ref });
@@ -463,6 +500,9 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
                 // Signature confirmation comes with the prepaid label only
                 if (m !== "buy_label") setAddSignatureConfirmation(false);
               }}
+              dropoff={dropoff}
+              onDropoffChange={setDropoff}
+              dropoffPrefill={dropoffPrefill}
               onRateChange={setSelectedRate}
               showMissing={showMissing}
               returnShipments={returnShipments}
@@ -526,6 +566,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
               tiers={tiers}
               showMissing={showMissing}
               returnShipMode={returnShipMode}
+              dropoff={shippingMethod === "dropoff" ? dropoff : undefined}
             />
           )}
 
@@ -602,7 +643,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
               </Button>
             ) : (
               <Button size="lg" onClick={trySign} disabled={submitting} className="h-auto min-h-14 min-w-0 shrink px-6 py-3 text-center leading-tight whitespace-normal sm:px-8">
-                {submitting ? "Redirecting..." : SIGN_BUTTON_LABEL}
+                {submitting ? (payCash ? "Sending request..." : "Redirecting...") : SIGN_BUTTON_LABEL}
               </Button>
             )}
           </div>
