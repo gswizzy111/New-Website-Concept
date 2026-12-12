@@ -15,8 +15,8 @@ old site, Resend `{ error }` checks, preview mode, no keys in code, owner's word
 - Customer chooses **Pay online now** (Stripe, the existing checkout) or **Pay cash at drop-off**.
   Make clear payment is **upfront**: online now, or cash when they hand the cards over,
   **before** work starts, not after.
-- Customer requests a date and time: every day, 11:00 AM to 3:00 PM New York time,
-  15-minute slots (11:00, 11:15 ... 2:45 start times; 16 per day).
+- Customer requests a date and time: Monday to Saturday, 11:00 AM to 3:00 PM New York
+  time, 15-minute slots (11:00, 11:15 ... 2:45 start times; 16 per day). See "Closed days".
 - Appointments are **requests** until an admin approves them.
 - Cash customers complete a simplified card identification form: the cards they will bring
   (card name, set/year, declared value, notes), prefilled from what they entered in the
@@ -183,3 +183,21 @@ Stripe metadata can still say `shipping_method: "dropoff"`, but anything written
 `awaiting_cards`), with no "ship your cards to <address>" instructions and no inbound label
 (`shipping_rate_object_id` must be absent from Stripe metadata). Display it as "Drop-off appointment".
 No migration constraint exists on inbound_method.
+
+## CHANGE (owner, Dec 12 2026): closed days
+
+- **Sundays** (New York day) are always closed.
+- **Owner-blocked days** live in `store_config` under `dropoff_closed_days`, a JSON array of
+  `YYYY-MM-DD` strings, seeded by `supabase/migrations/20261213_dropoff_closed_days.sql`
+  (Dec 13 and Dec 23-27, 2026; insert only if missing). The admin edits them in the
+  "Closed days" box on `/admin/dropoffs` (`GET`/`PUT /api/admin/dropoffs/closed-days`,
+  `requireAdmin()`, validated, sorted, deduped).
+- `isClosedDay(ymd, closedList)` (pure, client-safe, `lib/dropoff/area.ts`) covers both;
+  `getClosedDays()` / `saveClosedDays()` (server-only, `lib/dropoff/closed-days.ts`) read and
+  write the key. `isSlotInWindow` stays pure and does not know about closed days.
+- Enforced on the server: `getAvailability` returns a closed day's slots as
+  `{ available: false, closed: true }`; `isSlotBookable`, `createDropoffRequest` and
+  `rescheduleWithToken` refuse them (`invalid_slot`) through `isSlotOnClosedDay()`. If the
+  key can't be read, every slot is treated as unbookable.
+- Slot picker: closed days are disabled chips labeled "Closed" and are skipped when it
+  opens the first open day.
