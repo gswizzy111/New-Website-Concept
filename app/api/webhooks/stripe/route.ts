@@ -557,7 +557,9 @@ async function fulfilPaidOrder(
   }
 
   progress.stage = "prepaid label";
-  if (rateObjectId) {
+  // A drop-off appointment never gets an inbound label (docs/dropoff/SPEC.md)
+  const isDropoffAppt = paidOrder.inbound_method === "dropoff_appt";
+  if (rateObjectId && !isDropoffAppt) {
     // Read insurance and signature from Stripe metadata (passed at checkout time,
     // avoids depending on DB columns that may not be migrated yet)
     const insuranceCents = parseInt(session.metadata?.insurance_declared_value_cents ?? "0", 10);
@@ -696,6 +698,8 @@ async function fulfilPaidOrder(
     </div>`
     : labelError
     ? `<p style="font-size:14px;color:#b91c1c;"><strong>Prepaid label failed:</strong> ${esc(labelError.slice(0, 300))}. Open the order and use Regenerate label.</p>`
+    : isDropoffAppt
+    ? `<p style="font-size:14px;color:#666;">Drop-off appointment — no prepaid label.</p>`
     : `<p style="font-size:14px;color:#666;">Customer is self-shipping — no prepaid label.</p>`;
 
   await sendEmail("Admin new order email", {
@@ -712,7 +716,7 @@ async function fulfilPaidOrder(
           <tr><td style="padding:4px 0;color:#666;width:120px">Email</td><td style="font-weight:600">${esc(o.customer_email)}</td></tr>
           <tr><td style="padding:4px 0;color:#666">Phone</td><td style="font-weight:600">${esc(o.customer_phone ?? "—")}</td></tr>
           <tr><td style="padding:4px 0;color:#666">Address</td><td style="font-weight:600">${esc(addressLine)}</td></tr>
-          <tr><td style="padding:4px 0;color:#666">Shipping</td><td style="font-weight:600">${esc(o.inbound_carrier ? `${o.inbound_carrier} — ${o.inbound_service_level}` : o.return_carrier ? `Self-ship; return paid: ${o.return_carrier} — ${o.return_service_level}` : "Self-ship")}</td></tr>
+          <tr><td style="padding:4px 0;color:#666">Shipping</td><td style="font-weight:600">${esc(isDropoffAppt ? (o.return_carrier ? `Drop-off appointment; return paid: ${o.return_carrier} — ${o.return_service_level}` : "Drop-off appointment") : o.inbound_carrier ? `${o.inbound_carrier} — ${o.inbound_service_level}` : o.return_carrier ? `Self-ship; return paid: ${o.return_carrier} — ${o.return_service_level}` : "Self-ship")}</td></tr>
           ${returnRow}
         </table>
         ${inboundShippingBlock}
@@ -733,7 +737,11 @@ async function fulfilPaidOrder(
     console.error("Signed PDFs failed:", err);
     return [];
   });
-  const shippingSection = shippingLabelUrl
+  const shippingSection = isDropoffAppt
+    ? `<div style="background:#fefce8;border:2px solid #fbbf24;border-radius:12px;padding:24px;margin:24px 0">
+      <p style="margin:0;color:#92400e;font-size:15px;line-height:1.6">Your drop-off request is received. We'll email you the address once it's approved.</p>
+    </div>`
+    : shippingLabelUrl
     ? `<div style="background:#fff5f0;border:2px solid #feb993;border-radius:12px;padding:24px;margin:24px 0">
       <p style="margin:0 0 6px;font-size:18px;font-weight:900;color:#5c1f08">📦 Your Prepaid Shipping Label Is Ready</p>
       ${isInternational ? `<div style="background:#fef9c3;border:1px solid #fde047;border-radius:8px;padding:12px;margin-bottom:14px"><p style="margin:0;font-size:13px;font-weight:700;color:#92400e">⚠️ International shipment — you MUST bring this to a carrier counter or post office in person. Do not drop in a mailbox. You may also need to present the customs form to the agent.</p></div>` : ""}

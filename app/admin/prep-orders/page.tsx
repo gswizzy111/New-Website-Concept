@@ -293,7 +293,7 @@ export default async function PrepOrdersPage({
                   {/* Actions row */}
                   <div className="flex items-center gap-3 mt-4 pt-4 border-t border-border flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <span>{order.inbound_method === "buy_label" ? "📦 Prepaid label" : "📬 Self-ship"}</span>
+                      <span>{order.inbound_method === "buy_label" ? "📦 Prepaid label" : order.inbound_method === "dropoff_appt" ? "📍 Drop-off appointment" : "📬 Self-ship"}</span>
                       {order.shipping_cents ? <span>· {formatCurrency(order.shipping_cents)}</span> : null}
                     </div>
                     {hasLabel && (

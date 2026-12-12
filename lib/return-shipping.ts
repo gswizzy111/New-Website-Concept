@@ -39,7 +39,8 @@ export function returnShipmentCount(tiers: readonly (string | null | undefined)[
   return Math.max(1, returnGroups(tiers).length);
 }
 
-export type ShippingMethod = "buy_label" | "self_ship";
+/** "dropoff": a drop-off appointment (stored as inbound_method 'dropoff_appt'); priced like "self_ship" */
+export type ShippingMethod = "buy_label" | "self_ship" | "dropoff";
 
 export interface ShippingCharge {
   /** One trip's price: the prepaid label's rate (charged for the trip to us and each trip back), or the self-ship rate back */
@@ -106,7 +107,7 @@ export function chargedTripCents(order: { inbound_method?: string | null; shippi
   if (!(shipping > 0)) return 0;
   const returns = Number.isFinite(returnShipments) ? Math.max(1, Math.floor(returnShipments)) : 1;
   if (order.inbound_method === "buy_label") return Math.floor(shipping / (returns + 1));
-  if (order.inbound_method === "self_ship") return Math.floor(shipping / returns);
+  if (order.inbound_method === "self_ship" || order.inbound_method === "dropoff_appt") return Math.floor(shipping / returns);
   return 0;
 }
 
