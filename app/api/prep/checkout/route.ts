@@ -429,17 +429,19 @@ async function createPrepCheckout(request: Request) {
       notes: null,
     }));
     const booked = await createDropoffRequest({
-      order_id: order.id,
+      orderId: order.id,
       kind: "prep",
-      slot_start: dropoff.slot_iso,
+      slotIso: dropoff.slot_iso,
       payment: dropoff.payment,
-      customer_name: d.customer_name.trim(),
-      customer_email: d.customer_email.trim(),
-      customer_phone: d.customer_phone.trim() || null,
-      sms_consent: smsConsent !== null,
+      customerName: d.customer_name.trim(),
+      customerEmail: d.customer_email.trim(),
+      customerPhone: d.customer_phone.trim() || null,
+      smsConsent: smsConsent !== null,
       // The cash form's cards; online requests (or an empty form) list the order's cards
-      cards: payCash && dropoff.cards.length > 0 ? dropoff.cards : orderCards,
-      customer_note: d.customer_notes?.trim() || null,
+      cards: (payCash && dropoff.cards.length > 0 ? dropoff.cards : orderCards).map((c) => ({
+        name: c.name, set: c.set ?? undefined, year: c.year ?? undefined, value_cents: c.value_cents ?? undefined, notes: c.notes ?? undefined,
+      })),
+      customerNote: d.customer_notes?.trim() || null,
     });
     if (!booked.ok) {
       // Signed records are permanent, so the order is cancelled, not deleted

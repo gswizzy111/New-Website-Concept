@@ -8,6 +8,7 @@ import { CardIdentityFields, emptyIdentity, identityPayload, type CardIdentity }
 import { InsuranceElectionBox, type InsuranceElection } from "@/components/checkout/insurance-election";
 import { SIGN_BUTTON_LABEL, VALUE_HELP } from "@/lib/legal/current-terms";
 import { useAccountPrefill } from "@/lib/use-account-prefill";
+import type { DropoffCard as PanelCard } from "@/components/dropoff/cash-card-form";
 import { trackCheckout } from "@/lib/checkout-funnel";
 import { useState, useCallback, useEffect, useId, useMemo } from "react";
 import Link from "next/link";
@@ -244,9 +245,9 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   // The cash form's rows start from the cards entered above (stable between
   // renders unless a card's details change)
   const dropoffPrefillKey = JSON.stringify(filledCards.map((c) => [c.name.trim(), c.card_set.trim(), c.card_year.trim(), cardValueCents(c)]));
-  const dropoffPrefill = useMemo<DropoffCard[]>(
+  const dropoffPrefill = useMemo<PanelCard[]>(
     () => (JSON.parse(dropoffPrefillKey) as [string, string, string, number][]).map(([n, set, year, cents]) => ({
-      name: n, set: set || null, year: year || null, value_cents: cents || null, notes: null,
+      name: n, set: set || "", year: year || "", valueCents: cents || 0, notes: "",
     })),
     [dropoffPrefillKey],
   );
@@ -697,8 +698,12 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
           {isDropoff && (
             <div id="prep-dropoff">
               <DropoffPanel
-                prefillCards={dropoffPrefill}
-                onChange={setDropoff}
+                initialCards={dropoffPrefill}
+                onChange={(sel) => setDropoff({
+                  slotIso: sel.slotIso,
+                  payment: sel.payment,
+                  cards: sel.cards.map((c) => ({ name: c.name, set: c.set || null, year: c.year || null, value_cents: c.valueCents || null, notes: c.notes || null })),
+                })}
               />
             </div>
           )}
