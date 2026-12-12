@@ -503,7 +503,7 @@ async function createPrepCheckout(request: Request) {
     });
     recordOrderSmsConsentLater(smsConsent);
     await notifyDropoffRequested();
-    return Response.json({ url: `/dropoff/request-received?order=${encodeURIComponent(String(order.order_number))}` });
+    return Response.json({ url: `${siteUrl()}/checkout/dropoff-requested?token=${dropoffId}` });
   }
 
   const appUrl = siteUrl();
