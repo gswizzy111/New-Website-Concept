@@ -10,7 +10,7 @@ import { likeExact } from "@/lib/like-exact";
 import { ArrowRight } from "lucide-react";
 import { PAGE_TITLE, PANEL, PANEL_TITLE, Eyebrow, StatusPill } from "@/components/account/portal";
 import { cta } from "@/components/brand";
-import { linkedOrderIds } from "@/lib/order-account-links";
+import { confirmedEmail, linkedOrderIds } from "@/lib/order-account-links";
 import { AddPastOrder, RemoveAddedOrder } from "./add-past-order";
 import { switchableOrderIds } from "@/lib/dropoff/switch";
 
@@ -46,7 +46,8 @@ export default async function AccountPage() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/account/login");
 
-  const email = user.email!;
+  // Orders match only a confirmed email; an unconfirmed sign-in sees none
+  const email = confirmedEmail(user) ?? "unconfirmed@invalid.invalid";
   const admin = createAdminClient();
 
   const ORDER_FIELDS = "id, order_number, status, payment_status, restoration_tier, total_cents, created_at, shipping_label_url, inbound_method";
@@ -85,11 +86,11 @@ export default async function AccountPage() {
   // Orders that can still switch to a drop-off (the order page makes the final check)
   const canDropOff = await switchableOrderIds(admin, restorationOrders).catch(() => new Set<string>());
 
-  const displayName = (user.user_metadata?.name as string | undefined) ?? email.split("@")[0];
+  const displayName = (user.user_metadata?.name as string | undefined) ?? (user.email ?? "").split("@")[0];
 
   return (
     <div className="surface-chalk min-h-screen">
-      <AccountHeader email={email} active="orders" />
+      <AccountHeader email={user.email ?? ""} active="orders" />
 
       <div className="mx-auto flex max-w-5xl flex-col gap-10 px-4 py-10 sm:px-6 md:py-14">
         <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
