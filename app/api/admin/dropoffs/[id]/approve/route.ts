@@ -1,0 +1,77 @@
+import { createAdminClient } from "@/lib/supabase/admin";
+import { isAdmin } from "@/lib/admin-auth";
+import { actorText, adminActor, logStaffEvent } from "@/lib/admin-actor";
+import { logCheckoutError } from "@/lib/checkout-error-log";
+import { approveAppointment } from "@/lib/dropoff/booking";
+import { getDropoffAddress } from "@/lib/dropoff/address";
+import { sendDropoffApproved } from "@/lib/dropoff/notify";
+import { slotText } from "@/app/admin/dropoffs/time";
+import { failureOf, loadAppointment, sendProblems } from "../../shared";
+
+/**
+ * Approve a drop-off request: online requests only once the order is paid,
+ * cash requests at once. Then email (and text) the customer the exact
+ * address. Send problems come back as `warnings` for the admin to see.
+ */
+export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const { id } = await params;
+  const admin = createAdminClient();
+
+  const { data: row, error: readError } = await loadAppointment(admin, id);
+  if (readError) return Response.json({ error: readError.message }, { status: 500 });
+  if (!row) return Response.json({ error: "Not found" }, { status: 404 });
+  if (row.status !== "requested") return Response.json({ error: `This request is already ${row.status}.` }, { status: 409 });
+  if (row.payment === "online" && row.orders?.payment_status !== "paid") {
+    return Response.json({ error: "Awaiting payment: approve once the order is paid online." }, { status: 409 });
+  }
+
+  const by = await adminActor();
+  const who = actorText(by);
+  let result: unknown;
+  try {
+    result = await approveAppointment(id, who);
+  } catch (e) {
+    return Response.json({ error: e instanceof Error ? e.message : "Couldn't approve" }, { status: 500 });
+  }
+  const failed = failureOf(result, "Couldn't approve this request.");
+  if (failed) return Response.json({ error: failed }, { status: 409 });
+
+  // The saved row is the truth, whatever the booking call returned
+  const { data: approved, error: reloadError } = await loadAppointment(admin, id);
+  if (reloadError || !approved) return Response.json({ error: reloadError?.message ?? "Approved, but couldn't read it back to send the email." }, { status: 500 });
+  if (approved.status !== "approved") return Response.json({ error: `Couldn't approve: the request is ${approved.status}.` }, { status: 409 });
+
+  const warnings: string[] = [];
+  if (!getDropoffAddress()) {
+    warnings.push("DROPOFF_ADDRESS isn't set, so the customer was told the exact address will be sent separately. Send it to them yourself.");
+    await logCheckoutError({
+      ref: `DROPOFF_ADDRESS_MISSING-${Date.now().toString(36).toUpperCase()}`,
+      timestamp: new Date().toISOString(),
+      code: "DROPOFF_ADDRESS_MISSING",
+      actual_error: `Drop-off ${id} approved by ${who} for ${slotText(approved.slot_start)} without DROPOFF_ADDRESS set; the customer needs the address sent separately.`,
+      customer_name: approved.customer_name,
+      customer_email: approved.customer_email,
+      customer_phone: approved.customer_phone ?? undefined,
+      shipping_method: "dropoff",
+    }).catch(() => {});
+  }
+
+  try {
+    const sent = await sendDropoffApproved(approved as unknown as Parameters<typeof sendDropoffApproved>[0]);
+    warnings.push(...sendProblems(sent, "approval message"));
+  } catch (e) {
+    warnings.push(`The approval message couldn't be sent: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  if (approved.order_id) {
+    await logStaffEvent(admin, {
+      orderId: approved.order_id,
+      eventType: "dropoff_approved",
+      description: `Drop-off for ${slotText(approved.slot_start)} approved by ${who}${warnings.length ? " (message problems: see Drop-offs)" : ""}`,
+      by,
+    });
+  }
+
+  return Response.json({ ok: true, warnings });
+}
