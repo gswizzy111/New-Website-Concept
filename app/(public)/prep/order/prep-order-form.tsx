@@ -105,6 +105,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   const [shippingMethod, setShippingMethod] = useState<"buy_label" | "self_ship" | "dropoff">("buy_label");
   // Drop off in Ridgewood, NJ: priced like self_ship (return shipping only)
   const [dropoff, setDropoff] = useState<DropoffChoice>({ slotIso: null, payment: null, cards: [] });
+  const [dropoffValid, setDropoffValid] = useState(false);
   const isDropoff = shippingMethod === "dropoff";
   const payCash = isDropoff && dropoff.payment === "cash";
   // PSA Prep is US and Puerto Rico only (Puerto Rico is in the state list)
@@ -366,7 +367,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   else if (!isUSState(stateCode)) problems.push({ key: "state", text: "Choose your state.", target: "prep-state" });
   if (isDropoff && !dropoff.slotIso) problems.push({ key: "dropoff-slot", text: "Choose a drop-off date and time.", target: "prep-dropoff" });
   if (isDropoff && !dropoff.payment) problems.push({ key: "dropoff-pay", text: "Choose how you'll pay: online now or cash at drop-off.", target: "prep-dropoff" });
-  if (payCash && dropoff.cards.length > 0 && dropoff.cards.some((c) => !c.name?.trim())) problems.push({ key: "dropoff-cards", text: "Enter the name of every card you'll bring.", target: "prep-dropoff" });
+  if (payCash && dropoff.slotIso && !dropoffValid) problems.push({ key: "dropoff-cards", text: "Finish the list of cards you'll bring.", target: "prep-dropoff" });
   if (!selectedRate) problems.push({ key: "rate", text: "Please check shipping rates and select an option before continuing." });
   if (insuranceElection === null) problems.push({ key: "insurance", text: "Please choose whether to buy or decline shipping insurance.", target: "insurance-election" });
   else if (addInsurance && insuranceDeclaredValueCents <= 0) problems.push({ key: "insurance", text: "Enter the amount to insure, or decline shipping insurance.", target: "prep-insure" });
@@ -699,11 +700,12 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
             <div id="prep-dropoff">
               <DropoffPanel
                 initialCards={dropoffPrefill}
-                onChange={(sel) => setDropoff({
+                showMissing={showMissing}
+                onChange={(sel, valid) => { setDropoffValid(valid); setDropoff({
                   slotIso: sel.slotIso,
                   payment: sel.payment,
                   cards: sel.cards.map((c) => ({ name: c.name, set: c.set || null, year: c.year || null, value_cents: c.valueCents || null, notes: c.notes || null })),
-                })}
+                }); }}
               />
             </div>
           )}

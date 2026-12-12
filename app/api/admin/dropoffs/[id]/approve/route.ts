@@ -60,6 +60,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   try {
     const sent = await sendDropoffApproved(approved as unknown as Parameters<typeof sendDropoffApproved>[0]);
     warnings.push(...sendProblems(sent, "approval message"));
+    if (sent?.email === "ok") await admin.from("dropoff_appointments").update({ approval_sent_at: new Date().toISOString() }).eq("id", id);
   } catch (e) {
     warnings.push(`The approval message couldn't be sent: ${e instanceof Error ? e.message : String(e)}`);
   }

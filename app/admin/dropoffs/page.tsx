@@ -12,7 +12,7 @@ import { SLOT_TIMES, addDays, dayLabel, hmLabel, isYmd, nyParts, slotText, today
 export const dynamic = "force-dynamic";
 
 const COLUMNS =
-  "id, order_id, kind, slot_start, status, payment, customer_name, customer_email, customer_phone, cards, customer_note, admin_note, decided_at, decided_by, approval_sent_at, created_at, orders(order_number, payment_status, total_cents, restoration_tier, status)";
+  "id, order_id, kind, slot_start, status, payment, customer_name, customer_email, customer_phone, cards, customer_note, admin_note, decided_at, decided_by, approval_sent_at, created_at, orders:orders!dropoff_appointments_order_id_fkey(order_number, payment_status, total_cents, restoration_tier, status)";
 
 type CashCard = { name?: string | null; set?: string | null; year?: string | number | null; value_cents?: number | null; notes?: string | null };
 

@@ -23,7 +23,7 @@ export interface DropoffCard {
 
 type Row = { key: number; name: string; set: string; year: string; value: string; notes: string };
 
-const MAX_CARDS = 200;
+const MAX_CARDS = 100;
 const toRow = (c: Partial<DropoffCard>, key: number): Row => ({
   key,
   name: c.name ?? "",

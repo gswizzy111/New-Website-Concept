@@ -51,7 +51,10 @@ function loadPlaces(apiKey: string): Promise<PlacesLibrary> {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const w = window as any;
     if (w.google?.maps?.importLibrary) return resolve();
-    w.__googleMapsReady = () => resolve();
+    const prevReady = w.__googleMapsReady;
+    w.__googleMapsReady = () => { prevReady?.(); resolve(); };
+    // The drop-off map may already be loading the script: its callback now resolves us too
+    if (document.querySelector('script[src*="maps.googleapis.com/maps/api/js"]')) return;
     const script = document.createElement("script");
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&loading=async&callback=__googleMapsReady`;
     script.async = true;
