@@ -103,3 +103,39 @@ export function smsSegments(text: string): number {
   const len = [...text].reduce((n, c) => n + (c.codePointAt(0)! > 0xffff ? 2 : 1), 0);
   return len <= 70 ? 1 : Math.ceil(len / 67);
 }
+
+// ── Drop-off appointments (lib/dropoff/notify.ts) ────────────────────────────
+
+export type DropoffSmsKind = "dropoff_received" | "dropoff_approved" | "dropoff_declined" | "dropoff_reminder";
+
+/**
+ * Drop-off appointment texts. `slot` is the formatted time ("Sat, Dec 13 at
+ * 11:15 AM"); `address` the exact drop-off address (approved and reminder
+ * only, never in the received text); `cashTotal` the amount to bring in cash
+ * ("$123.45") for a cash order, null when it was paid online. These can run
+ * past one segment (the address); GSM-7 only.
+ */
+export function dropoffSmsText(
+  kind: DropoffSmsKind,
+  v: { orderNumber?: string | null; slot: string; address?: string | null; cashTotal?: string | null; paid?: boolean; rescheduleUrl?: string | null },
+): string {
+  const order = gsm(String(v.orderNumber ?? "").trim());
+  const forOrder = order ? ` for order ${order}` : "";
+  const slot = gsm(v.slot);
+  const address = gsm((v.address ?? "").trim());
+  const where = address ? ` at ${address}` : ". We'll send the exact address separately";
+  const pay = v.cashTotal ? ` Please bring ${gsm(v.cashTotal)} in cash.` : " Your order is already paid.";
+  switch (kind) {
+    case "dropoff_received":
+      return `The Card Doc: We got your drop-off request${forOrder} for ${slot}. We'll text you once it's approved. Reply STOP to opt out.`;
+    case "dropoff_approved":
+      return `The Card Doc: Your drop-off${forOrder} is confirmed for ${slot}${where}.${pay} Reply STOP to opt out.`;
+    case "dropoff_declined": {
+      const url = (v.rescheduleUrl ?? "").trim();
+      const lost = v.paid ? " Your paid order is not lost." : "";
+      return `The Card Doc: We can't take your drop-off on ${slot}.${lost} Pick a new time: ${url} Reply STOP to opt out.`;
+    }
+    case "dropoff_reminder":
+      return `The Card Doc: Reminder: your drop-off is ${slot}${where}.${pay} Reply STOP to opt out.`;
+  }
+}
