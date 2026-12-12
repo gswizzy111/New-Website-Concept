@@ -278,7 +278,9 @@ async function createPrepCheckout(request: Request) {
       zip: process.env.BUSINESS_SHIPPING_ZIP ?? "",
       country: "US",
     },
-    inbound_method: d.shipping_method,
+    // A drop-off appointment is stored as 'dropoff_appt' (cards not here yet);
+    // 'dropoff' already means cards in hand (admin and card-show orders)
+    inbound_method: d.shipping_method === "dropoff" ? "dropoff_appt" : d.shipping_method,
     restoration_tier: "prep",
     subtotal_cents: serviceSubtotal,
     shipping_cents: shippingAmountCents,
