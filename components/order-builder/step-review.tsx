@@ -16,7 +16,9 @@ import type { InsuranceType } from "@/lib/types";
 import { CHOICE, CHOICE_FOCUS, CHOICE_ON, FORM_PANEL, BLOCK_TITLE, NOTE_OK, STEP_TITLE, TEXT_ACTION } from "@/components/checkout/form-styles";
 import { cta } from "@/components/brand";
 import { cn } from "@/lib/utils";
-import { returnBagsLabel, type ReturnShipMode } from "@/lib/return-shipping";
+import { returnBagsLabel, type ReturnShipMode, type ShippingMethod } from "@/lib/return-shipping";
+import { formatSlot } from "@/lib/dropoff/area";
+import type { DropoffChoice } from "./step-shipping";
 import { tierFor } from "@/lib/order-totals";
 
 const INSURANCE_OPTION_LABELS: Record<Exclude<InsuranceType, "none">, { label: string; sub: string }> = {
@@ -31,7 +33,7 @@ interface StepReviewProps {
   selectedServiceIds: string[];
   cards: CardEntry[];
   customer: CustomerInfo;
-  shippingMethod: "buy_label" | "self_ship" | null;
+  shippingMethod: ShippingMethod | null;
   selectedRate: ShippingRate | null;
   customerNotes: string;
   onNotesChange: (v: string) => void;
@@ -66,6 +68,8 @@ interface StepReviewProps {
   onLoyaltyDiscountChange: (pct: number) => void;
   /** Cards on 2+ tiers: each tier separately (the default) or everything together in one package */
   returnShipMode?: ReturnShipMode;
+  /** Drop off in Ridgewood: the requested time and payment (only when that's the method) */
+  dropoff?: DropoffChoice;
 }
 
 export function StepReview({
@@ -101,7 +105,10 @@ export function StepReview({
   loyaltyDiscountPercent,
   onLoyaltyDiscountChange,
   returnShipMode,
+  dropoff,
 }: StepReviewProps) {
+  // Gift cards apply to online payment only (the Stripe webhook redeems them)
+  const payCash = shippingMethod === "dropoff" && dropoff?.payment === "cash";
   const [codeStatus, setCodeStatus] = useState<"idle" | "valid" | "invalid">("idle");
   const [codeName, setCodeName] = useState("");
   const [gcStatus, setGcStatus] = useState<"idle" | "valid" | "invalid">("idle");
@@ -319,6 +326,8 @@ export function StepReview({
             ? selectedRate
               ? `Prepaid label — ${selectedRate.carrier} ${selectedRate.service_level} — ${formatCurrency(totals.shippingCents)}${packagesBack}`
               : "Prepaid label"
+            : shippingMethod === "dropoff"
+            ? `Drop-off in Ridgewood, NJ${dropoff?.slotIso ? `, requested for ${formatSlot(dropoff.slotIso)}` : ""}. We'll send the exact address once your time is approved. ${payCash ? "Payment: cash at drop-off, due up front before any work starts" : "Payment: online now"}${selectedRate ? `. Return shipping: ${selectedRate.carrier} ${selectedRate.service_level}, ${formatCurrency(totals.shippingCents)}${packagesBack}` : ""}`
             : `Self-ship — you'll receive our address after checkout${selectedRate ? `. Return shipping: ${selectedRate.carrier} ${selectedRate.service_level}, ${formatCurrency(totals.shippingCents)}${packagesBack}` : ""}`}
         </p>
       </div>
@@ -534,7 +543,13 @@ export function StepReview({
         {codeStatus === "invalid" && <p className="text-sm text-destructive">Invalid code.</p>}
       </div>
 
-      {/* Gift card */}
+      {/* Gift card (online payment only) */}
+      {payCash ? (
+        <div className="flex flex-col gap-1">
+          <p className="text-sm font-semibold text-ink">Gift card code</p>
+          <p className="text-sm text-muted-foreground">Gift cards can only be used when you pay online. To use one, choose Pay online now on the Shipping step.</p>
+        </div>
+      ) : (
       <div className="flex flex-col gap-2">
         <Label htmlFor="gift-card-code">Gift card code <span className="text-muted-foreground font-normal">(optional)</span></Label>
         <div className="flex gap-3">
@@ -564,6 +579,7 @@ export function StepReview({
         )}
         {gcStatus === "invalid" && <p className="text-sm text-destructive">Invalid or already used gift card.</p>}
       </div>
+      )}
 
       </div>
 

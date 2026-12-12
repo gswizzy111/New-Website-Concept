@@ -19,7 +19,7 @@ import { logCheckoutError } from "@/lib/checkout-error-log";
 import { shippingRate } from "@/lib/inbound-rate";
 import { likeExact } from "@/lib/like-exact";
 import { siteUrl } from "@/lib/site-url";
-import { tierMaxSlots, tierSlotUsage, CHECKOUT_SESSION_MINUTES } from "@/lib/tier-slots";
+import { tierMaxSlots, tierSlotUsage, slotTiersOfOrder, CHECKOUT_SESSION_MINUTES, SLOT_HOLD_MINUTES } from "@/lib/tier-slots";
 import { MAX_TIP_CENTS } from "@/lib/order-totals";
 import {
   GIFT_CARD_IN_USE_MESSAGE, attachGiftCardHold, giftCardExpiry, holdGiftCard, releaseGiftCardHold,
@@ -32,6 +32,11 @@ import {
   type ReturnShipMode,
 } from "@/lib/return-shipping";
 import { shipTogetherColumn } from "@/lib/return-ship-mode";
+import { isSlotBookable } from "@/lib/dropoff/availability";
+import { createDropoffRequest } from "@/lib/dropoff/booking";
+import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
+import { formatSlot } from "@/lib/dropoff/area";
+import { unpaidFields, todayNewYork } from "@/lib/unpaid-orders";
 
 const AddressSchema = z.object({
   street1: z.string().min(1),
@@ -64,7 +69,22 @@ const BodySchema = z.object({
     phone: z.string().min(7),
     address: AddressSchema,
   }),
-  shipping_method: z.enum(["buy_label", "self_ship"]),
+  // "dropoff": a drop-off appointment in Ridgewood (docs/dropoff/SPEC.md),
+  // priced like self_ship; stored on the order as inbound_method 'dropoff_appt'
+  shipping_method: z.enum(["buy_label", "self_ship", "dropoff"]),
+  dropoff: z.object({
+    slot_start: z.string().min(1).max(40),
+    payment: z.enum(["online", "cash"]),
+    // The cash card identification form (what they'll bring)
+    cards: z.array(z.object({
+      name: z.string().trim().min(1).max(200),
+      set: z.string().trim().max(120).optional().nullable(),
+      year: z.string().trim().max(20).optional().nullable(),
+      value_cents: z.number().int().positive().max(100_000_000),
+      notes: z.string().trim().max(1000).optional().nullable(),
+    })).max(100).optional(),
+    customer_note: z.string().trim().max(1000).optional(),
+  }).optional(),
   shipping_rate: z
     .object({
       object_id: z.string(),
@@ -117,10 +137,43 @@ async function createRestorationCheckout(request: Request) {
   const data = parsed.data;
   const admin = createAdminClient();
 
+  // Drop-off (docs/dropoff/SPEC.md): a requested time and how they pay are
+  // required; paying cash needs the card identification form. Gift cards are
+  // only redeemed by the Stripe webhook, so they can't apply to a cash order.
+  const isDropoff = data.shipping_method === "dropoff";
+  const dropoff = isDropoff ? data.dropoff ?? null : null;
+  if (isDropoff) {
+    if (!dropoff) {
+      return Response.json({ error: "Pick a drop-off time and how you'll pay.", code: "DROPOFF_INCOMPLETE" }, { status: 400 });
+    }
+    if (dropoff.payment === "cash" && !(dropoff.cards?.length)) {
+      return Response.json({ error: "List the cards you'll bring to the drop-off.", code: "DROPOFF_CARDS_REQUIRED" }, { status: 400 });
+    }
+    if (dropoff.payment === "cash" && data.gift_card_code?.trim()) {
+      return Response.json({ error: "Gift cards can only be used when you pay online. Remove the gift card, or choose Pay online now.", code: "GIFT_CARD_ONLINE_ONLY" }, { status: 400 });
+    }
+  }
+  const payCash = dropoff?.payment === "cash";
+
   // Terms of Service v1.0 (lib/checkout-signing.ts): the master signature and
   // e-sign consent are required; nothing below trusts the browser's totals.
   const signingProblem = signingError(data);
   if (signingProblem) return Response.json(signingProblem, { status: 400 });
+
+  // The requested drop-off time must still be open (createDropoffRequest checks
+  // again when it books it, so two customers can't take the same slot)
+  if (dropoff) {
+    let bookable = false;
+    try {
+      bookable = await isSlotBookable(dropoff.slot_start);
+    } catch (err) {
+      console.error("Drop-off availability check failed:", err);
+      return Response.json({ error: "We couldn't check drop-off times. Please try again in a moment.", code: "DROPOFF_UNAVAILABLE" }, { status: 503 });
+    }
+    if (!bookable) {
+      return Response.json({ error: "That drop-off time was just taken or is no longer available. Go back to the Shipping step and pick another time.", code: "DROPOFF_SLOT_TAKEN" }, { status: 409 });
+    }
+  }
 
   // Shipping insurance is a required choice, bought or declined (Terms 15.2, 15.4)
   const election = INSURANCE_ENABLED ? data.insurance_election : "declined";
@@ -250,7 +303,12 @@ async function createRestorationCheckout(request: Request) {
   if (limitedTiers.length > 0) {
     let usage: Record<string, number>;
     try {
-      usage = await tierSlotUsage(admin, await getSlotsOpenedAt());
+      const slotsOpenedAt = await getSlotsOpenedAt();
+      usage = await tierSlotUsage(admin, slotsOpenedAt);
+      // Cash drop-off orders stay unpaid until the drop-off, past the hour a
+      // pending checkout holds its slot: they keep holding it while their
+      // appointment is active (requested or approved)
+      for (const [tier, n] of Object.entries(await cashDropoffSlotUsage(admin, slotsOpenedAt))) usage[tier] = (usage[tier] ?? 0) + n;
     } catch (err) {
       console.error("Tier slot count failed:", err);
       return Response.json({ error: "We couldn't check how many spots are left. Please try again in a moment.", code: "SLOTS_UNAVAILABLE" }, { status: 503 });
@@ -445,13 +503,15 @@ async function createRestorationCheckout(request: Request) {
     customer_phone: data.customer.phone,
     ship_from_address: shipFromAddress,
     ship_to_address: shipToAddress,
-    inbound_method: data.shipping_method,
+    // A drop-off appointment is 'dropoff_appt': 'dropoff' already means cards in hand (docs/dropoff/SPEC.md)
+    inbound_method: isDropoff ? "dropoff_appt" : data.shipping_method,
     subtotal_cents: subtotalCents,
     shipping_cents: shippingCents,
     total_cents: totalCents,
     customer_notes: data.customer_notes ?? null,
     restoration_tier: restorationTier ?? null,
-    status: "awaiting_payment",
+    // Cash at drop-off: no Stripe page, so the order waits for its cards (and the cash) at once
+    status: payCash ? "awaiting_cards" : "awaiting_payment",
     payment_status: "pending",
     slab_crack_count: slabCrackCount,
     instagram_feature: data.instagram_feature ?? false,
@@ -526,8 +586,14 @@ async function createRestorationCheckout(request: Request) {
 
   // Nothing can be paid for now: the order is kept (signed records are
   // permanent), marked cancelled, and its gift card hold let go
+  let appointmentId: string | null = null;
   const stopCheckout = async (note: string) => {
     await releaseGiftCardHold(admin, holdId, "checkout_failed");
+    // Its drop-off time goes back on offer
+    if (appointmentId) {
+      const { error } = await admin.from("dropoff_appointments").update({ status: "cancelled" }).eq("id", appointmentId).eq("status", "requested");
+      if (error) console.error("Checkout: drop-off request not cancelled:", error.message);
+    }
     await admin.from("orders").update({ status: "cancelled", internal_notes: note }).eq("id", order.id);
   };
 
@@ -662,7 +728,9 @@ async function createRestorationCheckout(request: Request) {
             ]
           : [{ name: "Prepaid shipping label, to us and back", cents: shippingCents }]
         : [
-            { name: "Shipping to us: you send the cards yourself" },
+            dropoff
+              ? { name: `Getting your cards to us: drop-off in Ridgewood, NJ, requested for ${formatSlot(dropoff.slot_start)} (a request until we approve it); payment ${payCash ? "in cash at drop-off, before any work starts" : "online now"}` }
+              : { name: "Shipping to us: you send the cards yourself" },
             returnShipments > 1
               ? { name: `${returnShippingName(returnShipments, returnBags)}, ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}, ${usd(shipping.tripCents)} each`, cents: shipping.returnCents }
               : together
@@ -719,6 +787,104 @@ async function createRestorationCheckout(request: Request) {
     is_customer_visible: false,
   });
 
+  // The drop-off request, linked to the order (docs/dropoff/SPEC.md). The
+  // slot is held from now: one active request per slot (database index).
+  if (dropoff) {
+    const smsConsent = orderSmsConsent({ phone: data.customer.phone, email: data.customer.email, orderId: order.id, source: "restoration_checkout" });
+    let booked: Awaited<ReturnType<typeof createDropoffRequest>>;
+    try {
+      booked = await createDropoffRequest({
+        kind: "restoration",
+        orderId: order.id,
+        slotIso: dropoff.slot_start,
+        payment: dropoff.payment,
+        customerName: data.customer.name,
+        customerEmail: data.customer.email,
+        customerPhone: data.customer.phone,
+        smsConsent: smsConsent !== null,
+        cards: payCash
+          ? (dropoff.cards ?? []).map((c) => ({ name: c.name, set: c.set ?? "", year: c.year ?? "", value_cents: c.value_cents, notes: c.notes ?? "" }))
+          : [],
+        customerNote: dropoff.customer_note || data.customer_notes || null,
+      });
+    } catch (err) {
+      console.error("Drop-off request failed:", err);
+      booked = { ok: false, reason: "error" };
+    }
+    if (!booked.ok) {
+      await stopCheckout(`Checkout stopped: drop-off request not booked (${booked.reason}).`);
+      return booked.reason === "slot_taken"
+        ? Response.json({ error: "That drop-off time was just taken. Go back to the Shipping step and pick another time.", code: "DROPOFF_SLOT_TAKEN" }, { status: 409 })
+        : booked.reason === "invalid_slot"
+        ? Response.json({ error: "That drop-off time isn't available. Go back to the Shipping step and pick another time.", code: "DROPOFF_INVALID_SLOT" }, { status: 409 })
+        : Response.json({ error: "We couldn't book your drop-off time. Please try again in a moment.", code: "DROPOFF_UNAVAILABLE" }, { status: 503 });
+    }
+    appointmentId = booked.id;
+    await admin.from("order_events").insert({
+      created_by: "customer",
+      order_id: order.id,
+      event_type: "dropoff_requested",
+      description: `Drop-off requested for ${formatSlot(dropoff.slot_start)}; paying ${payCash ? "cash at drop-off" : "online"}`,
+      is_customer_visible: false,
+    });
+  }
+
+  // Cash at drop-off: no Stripe session. The order stays payment pending and
+  // goes on Unpaid / To Be Paid, where the admin marks it paid when the cash
+  // is handed over. Then the "Request received" page (no address).
+  if (payCash && dropoff && appointmentId) {
+    const slotDay = todayNewYork(new Date(dropoff.slot_start));
+    const unpaid = unpaidFields({
+      order_id: order.id,
+      customer_name: data.customer.name,
+      customer_email: data.customer.email,
+      customer_phone: data.customer.phone,
+      description: `Order #${order.order_number}: ${data.cards.length} card${data.cards.length === 1 ? "" : "s"}, drop-off ${formatSlot(dropoff.slot_start)}`,
+      amount: (totalCents / 100).toFixed(2),
+      due_date: slotDay,
+      notes: "Cash at drop-off",
+    });
+    const { error: unpaidError } = unpaid.ok
+      ? await admin.from("unpaid_orders").insert({ ...unpaid.fields, status: "unpaid", created_by: "checkout", updated_by: "checkout" })
+      : { error: { message: unpaid.error } };
+    if (unpaidError) {
+      // The order and request stand; the admin is told so the cash is still collected
+      console.error("Cash drop-off: unpaid row not saved:", unpaidError.message);
+      await logCheckoutError({
+        ref: `UNPAID_ROW_FAILED-${Date.now().toString(36).toUpperCase()}`,
+        timestamp: new Date().toISOString(),
+        code: "UNPAID_ROW_FAILED",
+        actual_error: `Order ${order.order_number} (cash at drop-off, ${usd(totalCents)}) is not on Unpaid / To Be Paid: ${unpaidError.message}`,
+        customer_name: data.customer.name,
+        customer_email: data.customer.email,
+        customer_phone: data.customer.phone,
+        tier: restorationTier ?? uniqueTiers.join("+"),
+        card_count: data.cards.length,
+        shipping_method: data.shipping_method,
+        user_agent: userAgent,
+      });
+    }
+
+    recordOrderSmsConsentLater(orderSmsConsent({
+      phone: data.customer.phone,
+      email: data.customer.email,
+      orderId: order.id,
+      source: "restoration_checkout",
+    }));
+
+    // "We got your request" (no address); never fails the order
+    try {
+      const { data: appt } = await admin.from("dropoff_appointments").select("*").eq("id", appointmentId).maybeSingle();
+      if (appt) await sendDropoffRequestReceived(appt);
+    } catch (err) {
+      console.error("Drop-off request-received notice failed:", err);
+    }
+
+    // The appointment id is the page's key (unguessable; a "token" parameter
+    // keeps analytics off that tab, lib/tracking-guard.ts)
+    return Response.json({ url: `${siteUrl()}/checkout/dropoff-requested?token=${appointmentId}` });
+  }
+
   // Build Stripe line items — one per tier
   const lineItems: { price_data: { currency: string; product_data: { name: string }; unit_amount: number }; quantity: number }[] = [];
 
@@ -771,7 +937,7 @@ async function createRestorationCheckout(request: Request) {
       quantity: returnShipments,
     });
   } else if (shippingCents > 0) {
-    const shippingLabel = data.shipping_method === "self_ship"
+    const shippingLabel = data.shipping_method !== "buy_label"
       ? `Return Shipping — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`
       : `Shipping — ${data.shipping_rate.carrier} ${data.shipping_rate.service_level}`;
     lineItems.push({
@@ -873,10 +1039,13 @@ async function createRestorationCheckout(request: Request) {
         order_id: order.id,
         order_number: order.order_number ?? "",
         // only set for domestic buy_label — webhook uses this to purchase inbound label
-        shipping_rate_object_id: (!isInternational && data.shipping_method === "buy_label")
+        // (never for a drop-off: the old site's webhook would buy one)
+        shipping_rate_object_id: (!isInternational && data.shipping_method === "buy_label" && !isDropoff)
           ? (data.shipping_rate?.object_id ?? "")
           : "",
         is_international: isInternational ? "true" : "",
+        // Drop-off paid online: the request waits for this payment (docs/dropoff/SPEC.md)
+        ...(dropoff && appointmentId ? { shipping_method: "dropoff", dropoff_appointment_id: appointmentId } : {}),
         gift_card_id: giftCardId ?? "",
         gift_card_discount_cents: giftCardDiscountCents > 0 ? String(giftCardDiscountCents) : "",
         // Insurance, signature, slab crack — passed via metadata so the webhook can save them
@@ -938,4 +1107,37 @@ async function createRestorationCheckout(request: Request) {
   }));
 
   return Response.json({ url: session.url });
+}
+
+/**
+ * Tier slots held by cash drop-off orders past the hour a pending checkout
+ * holds them (tierSlotUsage already counts younger ones): unpaid, not
+ * cancelled, placed since the slots opened, with an active appointment.
+ * Empty when the drop-off table can't be read (logged).
+ */
+async function cashDropoffSlotUsage(admin: ReturnType<typeof createAdminClient>, slotsOpenedAt: string | null): Promise<Record<string, number>> {
+  const heldSince = Date.now() - SLOT_HOLD_MINUTES * 60 * 1000;
+  type Row = { order_id: string | null; orders: { restoration_tier: string | null; payment_status: string | null; status: string | null; created_at: string; cards: { tier: string | null }[] | null } | null };
+  const { data, error } = await admin
+    .from("dropoff_appointments")
+    .select("order_id, orders(restoration_tier, payment_status, status, created_at, cards(tier))")
+    .eq("kind", "restoration")
+    .eq("payment", "cash")
+    .in("status", ["requested", "approved"])
+    .not("order_id", "is", null)
+    .limit(1000);
+  if (error) {
+    console.warn("Cash drop-off slot count unavailable:", error.message);
+    return {};
+  }
+  const usage: Record<string, number> = {};
+  for (const row of (data ?? []) as unknown as Row[]) {
+    const o = row.orders;
+    if (!o || o.payment_status !== "pending" || o.status === "cancelled") continue;
+    const created = new Date(o.created_at).getTime();
+    if (created >= heldSince) continue;
+    if (slotsOpenedAt && created < new Date(slotsOpenedAt).getTime()) continue;
+    for (const tier of slotTiersOfOrder(o.restoration_tier, (o.cards ?? []).map((c) => c.tier))) usage[tier] = (usage[tier] ?? 0) + 1;
+  }
+  return usage;
 }

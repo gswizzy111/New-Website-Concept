@@ -100,7 +100,7 @@ export function addsReturnShipment(existing: readonly (string | null | undefined
  * each package back, or each package back for self-ship). `returnShipments`
  * is how many packages back checkout charged (1 for every order before this
  * rule, and for one tier). 0 when it can't be told (no shipping paid, a
- * drop-off or an order entered by hand). Rounded down, never up.
+ * show drop-off ('dropoff') or an order entered by hand). Rounded down, never up.
  */
 export function chargedTripCents(order: { inbound_method?: string | null; shipping_cents?: number | null }, returnShipments = 1): number {
   const shipping = order.shipping_cents ?? 0;

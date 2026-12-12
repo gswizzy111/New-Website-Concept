@@ -4,6 +4,8 @@ import { useEffect } from "react";
 import type { CardEntry, CustomerInfo, InsuranceSelection, ShippingRate } from "@/lib/types";
 import type { InsuranceElection } from "@/components/checkout/insurance-election";
 import { getAllTiers, type RestorationTierId } from "@/lib/restoration-tiers";
+import type { ShippingMethod } from "@/lib/return-shipping";
+import type { DropoffChoice } from "./step-shipping";
 
 /**
  * The restoration order builder's answers, kept in this tab (sessionStorage)
@@ -22,7 +24,7 @@ export interface SavedOrder {
   step: number;
   cards: CardEntry[];
   customer: CustomerInfo;
-  shippingMethod: "buy_label" | "self_ship" | null;
+  shippingMethod: ShippingMethod | null;
   selectedRate: ShippingRate | null;
   customerNotes: string;
   affiliateCode: string;
@@ -35,6 +37,8 @@ export interface SavedOrder {
   addSignatureConfirmation: boolean;
   /** Cards on 2+ tiers: how they come back (missing on answers saved before the choice: 'separate') */
   returnShipMode?: "separate" | "together";
+  /** Drop-off choices (the server checks the time again at checkout) */
+  dropoff?: DropoffChoice;
 }
 
 const KEY = "carddoc:order-builder:v1";
