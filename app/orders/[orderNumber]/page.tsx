@@ -33,6 +33,7 @@ import { currentStepsOf } from "@/lib/intake/stage-plan";
 import type { StageEventRow } from "@/lib/intake/types";
 import { CardPriceSheet } from "@/components/orders/card-price-sheet";
 import { loadCardSheet } from "@/lib/card-price-sheet-server";
+import { DropoffAppointmentCard } from "@/components/dropoff/appointment-card";
 
 // "Questions? Email us at …", as on thecarddoc1.com (CONTACT_EMAIL, else the business email)
 const QUESTIONS_EMAIL = process.env.CONTACT_EMAIL?.trim() || process.env.BUSINESS_SHIPPING_EMAIL?.trim() || replyToAddress;
@@ -409,6 +410,9 @@ export default async function OrderDetailPage({
           })}
         />
       </div>
+
+      {/* Drop-off appointment (address only once approved), after the email check above */}
+      {order.inbound_method === "dropoff" && <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />}
 
       {/* Pre-grade results */}
       {pregradeResults.length > 0 && (
