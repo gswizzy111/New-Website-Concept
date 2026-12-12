@@ -338,7 +338,7 @@ export async function sendPickupReady(
   const html = layout(
     "Your cards are ready for pickup",
     `<p>Hi ${escapeHtml(firstName(appt))}, your cards${number ? ` for order ${escapeHtml(number)}` : ""} are done and ready for pickup in Ridgewood, NJ.</p>
-     <p>Pick a day and time that works for you. Pickups are every day from 11:00 AM to 3:00 PM. Your time is a request until we approve it, and we'll send the exact address once it's approved.</p>
+     <p>Pick a day and time that works for you. Pickups are Monday to Saturday from 11:00 AM to 3:00 PM. Your time is a request until we approve it, and we'll send the exact address once it's approved.</p>
      ${button(requestUrl, "Request a pickup time")}
      <p style="font-size:13px;color:#666">This link works once.</p>`,
   );

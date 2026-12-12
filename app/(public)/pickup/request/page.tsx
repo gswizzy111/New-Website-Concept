@@ -36,7 +36,7 @@ export default async function PickupRequestPage({
           Pick a pickup time
         </h1>
         <p className="lead mt-5 text-ink-soft">
-          Pickups are in Ridgewood, NJ, every day from 11:00 AM to 3:00 PM. Your time is a request until we approve it. We&apos;ll send the exact address once it&apos;s approved.
+          Pickups are in Ridgewood, NJ, Monday to Saturday from 11:00 AM to 3:00 PM. Your time is a request until we approve it. We&apos;ll send the exact address once it&apos;s approved.
         </p>
 
         <div className="panel mt-10 p-6 md:p-8">
