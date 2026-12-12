@@ -4,7 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { PREVIEW_MODE } from "@/lib/preview";
 import { siteUrl } from "@/lib/site-url";
 import { isSlotInWindow, normalizeSlotIso } from "@/lib/dropoff/area";
-import { expireStaleHolds } from "@/lib/dropoff/availability";
+import { expireStaleHolds, isSlotOnClosedDay } from "@/lib/dropoff/availability";
 
 /*
  * README: drop-off appointment bookings (docs/dropoff/SPEC.md).
@@ -13,7 +13,8 @@ import { expireStaleHolds } from "@/lib/dropoff/availability";
  * One active appointment (requested or approved) per slot start, enforced by
  * the partial unique index dropoff_one_active_per_slot; an insert that hits it
  * (23505) is reported as 'slot_taken'. Stale unpaid online holds are expired
- * before every insert (lib/dropoff/availability.ts).
+ * before every insert (lib/dropoff/availability.ts). Slots on closed days
+ * (Sundays, the owner's blocked days) are refused as 'invalid_slot'.
  *
  * - createDropoffRequest(input): checkout calls this with the order it just
  *   created (status 'requested'). Prep orders live in public.orders: pass the
@@ -134,6 +135,7 @@ export async function createDropoffRequest(input: DropoffRequestInput): Promise<
   if (PREVIEW_MODE) return { ok: false, reason: "preview" };
 
   const admin = createAdminClient();
+  if (await isSlotOnClosedDay(slot, admin)) return { ok: false, reason: "invalid_slot" };
   await expireStaleHolds(admin).catch(() => []);
   const { data, error } = await admin
     .from("dropoff_appointments")
@@ -257,6 +259,7 @@ export async function rescheduleWithToken(token: string, iso: string): Promise<R
   if (PREVIEW_MODE) return { ok: false, reason: "preview" };
 
   const admin = createAdminClient();
+  if (await isSlotOnClosedDay(slot, admin)) return { ok: false, reason: "invalid_slot" };
   const hash = sha256(token);
   // Claim the token first, so it works once
   const { data: old, error: claimErr } = await admin

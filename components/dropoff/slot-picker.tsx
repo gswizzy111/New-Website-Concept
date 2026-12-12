@@ -9,14 +9,15 @@ import { cn } from "@/lib/utils";
  * Pick a drop-off time: day chips for the next 14 days (scroll sideways on a
  * phone) and a 4-column grid of 15-minute start times, New York time. Taken and
  * past slots come back unavailable from GET /api/dropoff/availability and are
- * disabled. A request is held only once the order is placed; the server checks
- * the slot again then.
+ * disabled; closed days (Sundays, owner-blocked days) come back `closed` and
+ * show as disabled "Closed" chips. A request is held only once the order is
+ * placed; the server checks the slot again then.
  */
 
 const TZ = "America/New_York";
 const DAYS = 14;
 
-type Slot = { iso: string; available: boolean };
+type Slot = { iso: string; available: boolean; closed?: boolean };
 type Days = Record<string, Slot[]>;
 
 /** Today's date in New York, YYYY-MM-DD. */
@@ -70,6 +71,9 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
 
   const dayKeys = useMemo(() => (days ? Object.keys(days).sort().slice(0, DAYS) : []), [days]);
   const openCount = (ymd: string) => days?.[ymd]?.filter((s) => s.available).length ?? 0;
+  const isClosed = (ymd: string) => !!days?.[ymd]?.some((s) => s.closed);
+  // Arrow keys and the first-day pick skip closed days
+  const openKeys = useMemo(() => dayKeys.filter((k) => !days?.[k]?.some((s) => s.closed)), [dayKeys, days]);
 
   // Once loaded: keep the chosen slot if it is still free, else clear it, and
   // open the first day that has a free time.
@@ -79,18 +83,19 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
       const slot = days[dayOf(value)]?.find((s) => s.iso === value);
       if (slot && !slot.available) onChange(null);
     }
-    setDay((d) => (d && days[d] ? d : dayKeys.find((k) => openCount(k) > 0) ?? dayKeys[0] ?? null));
+    setDay((d) => (d && days[d] && !isClosed(d) ? d : dayKeys.find((k) => !isClosed(k) && openCount(k) > 0) ?? openKeys[0] ?? null));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days]);
 
   // Arrow keys move between day chips (one tab stop for the row)
-  function onChipKey(e: React.KeyboardEvent<HTMLButtonElement>, i: number) {
+  function onChipKey(e: React.KeyboardEvent<HTMLButtonElement>, k: string) {
+    const i = openKeys.indexOf(k);
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-    const to = e.key === "Home" ? 0 : e.key === "End" ? dayKeys.length - 1 : i + step;
-    if ((step === 0 && e.key !== "Home" && e.key !== "End") || to < 0 || to >= dayKeys.length) return;
+    const to = e.key === "Home" ? 0 : e.key === "End" ? openKeys.length - 1 : i + step;
+    if ((step === 0 && e.key !== "Home" && e.key !== "End") || i < 0 || to < 0 || to >= openKeys.length) return;
     e.preventDefault();
-    setDay(dayKeys[to]);
-    chipRow.current?.querySelectorAll<HTMLButtonElement>("button")[to]?.focus();
+    setDay(openKeys[to]);
+    chipRow.current?.querySelectorAll<HTMLButtonElement>("button")[dayKeys.indexOf(openKeys[to])]?.focus();
   }
 
   if (error) {
@@ -136,28 +141,32 @@ export function SlotPicker({ value, onChange, className }: SlotPickerProps) {
         aria-labelledby="dropoff-day-label"
         className="-mx-1 flex snap-x gap-2 overflow-x-auto px-1 py-1 [scrollbar-width:thin]"
       >
-        {dayKeys.map((k, i) => {
+        {dayKeys.map((k) => {
           const on = k === day;
           const open = openCount(k);
+          const closed = isClosed(k);
           return (
             <button
               key={k}
               type="button"
               role="radio"
               aria-checked={on}
-              tabIndex={on || (!day && i === 0) ? 0 : -1}
+              disabled={closed}
+              tabIndex={on || (!day && k === openKeys[0]) ? 0 : -1}
               onClick={() => setDay(k)}
-              onKeyDown={(e) => onChipKey(e, i)}
-              aria-label={`${longDay(k)}, ${open === 0 ? "full" : `${open} ${open === 1 ? "time" : "times"} open`}`}
+              onKeyDown={(e) => onChipKey(e, k)}
+              aria-label={`${longDay(k)}, ${closed ? "closed" : open === 0 ? "full" : `${open} ${open === 1 ? "time" : "times"} open`}`}
               className={cn(
                 "flex min-h-16 w-[4.5rem] shrink-0 snap-start flex-col items-center justify-center px-2 py-2 text-center",
-                CHOICE, CHOICE_FOCUS, on && CHOICE_ON, open === 0 && !on && "bg-chalk text-ink-soft",
+                closed
+                  ? cn(CHOICE_OFF, "rounded-[14px]")
+                  : cn(CHOICE, CHOICE_FOCUS, on && CHOICE_ON, open === 0 && !on && "bg-chalk text-ink-soft"),
               )}
             >
               <span className="label-caps text-[13px] leading-none">{weekday(k)}</span>
               <span className="mt-1 text-[15px] font-bold leading-none tabular-nums">{monthDay(k)}</span>
               <span className={cn("mt-1 text-[11px] leading-none", on ? "text-cobalt-deep" : "text-ink-soft")}>
-                {open === 0 ? "Full" : `${open} open`}
+                {closed ? "Closed" : open === 0 ? "Full" : `${open} open`}
               </span>
             </button>
           );

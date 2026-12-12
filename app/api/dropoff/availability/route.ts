@@ -4,7 +4,8 @@ import { isDay, nyToday } from "@/lib/intake/business-days";
 
 /**
  * GET /api/dropoff/availability?from=YYYY-MM-DD&days=14
- * Public: each New York day's 16 drop-off slots and whether each is free.
+ * Public: each New York day's 16 drop-off slots and whether each is free;
+ * closed days (Sundays, owner-blocked days) mark every slot `closed: true`.
  * No address, no customer details. `from` defaults to today (New York) and
  * can't be earlier; days is 1-31 (default 14).
  */

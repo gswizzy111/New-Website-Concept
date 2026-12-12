@@ -3,11 +3,14 @@
  * Only the general area lives here; the exact address is server-only
  * (lib/dropoff/address.ts) and is never in the repo.
  *
- * Slots are 15 minutes, every day, 11:00 AM to 3:00 PM New York time (start
- * times 11:00 ... 2:45, 16 a day). Conversions go through Intl with the
- * America/New_York zone, so they are right on both sides of DST.
+ * Slots are 15 minutes, Monday to Saturday, 11:00 AM to 3:00 PM New York time
+ * (start times 11:00 ... 2:45, 16 a day). Sundays and the days the owner
+ * blocks (store_config 'dropoff_closed_days', read on the server by
+ * lib/dropoff/closed-days.ts) are closed: see isClosedDay(). Conversions go
+ * through Intl with the America/New_York zone, so they are right on both
+ * sides of DST.
  */
-import { NY_TIME_ZONE, addCalendarDays, isDay, nyToday, toNyDate } from "@/lib/intake/business-days";
+import { NY_TIME_ZONE, addCalendarDays, isDay, nyToday, toNyDate, weekday } from "@/lib/intake/business-days";
 
 /** Value stored in orders.inbound_method for appointment orders ('dropoff' means cards already in hand). */
 export const DROPOFF_APPT_INBOUND = "dropoff_appt" as const;
@@ -86,6 +89,21 @@ export function isSlotStart(iso: string | null | undefined): boolean {
   if (!norm) return false;
   const day = toNyDate(norm);
   return !!day && slotsForDay(day).includes(norm);
+}
+
+/** store_config key holding the owner's blocked days: a JSON array of "YYYY-MM-DD" strings. */
+export const DROPOFF_CLOSED_DAYS_KEY = "dropoff_closed_days";
+
+/** Real YYYY-MM-DD calendar days only, sorted and without repeats. */
+export function cleanClosedDays(days: unknown): string[] {
+  if (!Array.isArray(days)) return [];
+  return [...new Set(days.filter(isDay))].sort();
+}
+
+/** True for a Sunday (New York day) or one of the blocked days. */
+export function isClosedDay(ymd: string, closed: ReadonlyArray<string> = []): boolean {
+  if (!isDay(ymd)) return true;
+  return weekday(ymd) === 0 || closed.includes(ymd);
 }
 
 /** The bookable range: from now + 2 hours to the end of the 30th New York day ahead. */

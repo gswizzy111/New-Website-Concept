@@ -120,7 +120,7 @@ export default function ReschedulePage({
           Pick a new drop-off time
         </h1>
         <p className="lead mt-5 text-ink-soft">
-          Drop-offs are in Ridgewood, NJ, every day from 11:00 AM to 3:00 PM. Your new time is a request until we approve it. We&apos;ll send the exact address once it&apos;s confirmed.
+          Drop-offs are in Ridgewood, NJ, Monday to Saturday from 11:00 AM to 3:00 PM. Your new time is a request until we approve it. We&apos;ll send the exact address once it&apos;s confirmed.
         </p>
 
         <div className="panel mt-10 p-6 md:p-8">
