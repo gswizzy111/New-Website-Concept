@@ -16,7 +16,7 @@ import { getClosedDays } from "@/lib/dropoff/closed-days";
 type Admin = ReturnType<typeof createAdminClient>;
 
 /** How long an unpaid online request holds its slot. */
-export const ONLINE_HOLD_MINUTES = CHECKOUT_SESSION_MINUTES + 5;
+export const ONLINE_HOLD_MINUTES = CHECKOUT_SESSION_MINUTES + 30; // room for a late or retried webhook
 
 /** closed: the whole day is closed (Sunday or blocked), so the UI can say "Closed". */
 export type SlotAvailability = { iso: string; available: boolean; closed?: boolean };
@@ -53,7 +53,10 @@ export async function expireStaleHolds(admin: Admin = createAdminClient(), now: 
     .update({ status: "expired" })
     .in("id", stale)
     .eq("status", "requested");
-  if (updErr && updErr.code !== "PREVIEW") console.error("dropoff: could not expire stale holds", updErr.message);
+  if (updErr && updErr.code !== "PREVIEW") {
+    console.error("dropoff: could not expire stale holds", updErr.message);
+    return []; // still held in the database: don't offer those slots
+  }
   return stale;
 }
 
@@ -131,4 +134,37 @@ export async function isSlotBookable(iso: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * A customer who left Stripe and came back still holds their own unpaid online
+ * request for the slot. Cancel those holds (same email, same slot, order not
+ * paid) so they can check out again for the same time.
+ */
+export async function releaseOwnUnpaidHolds(slotIso: string, email: string): Promise<void> {
+  const norm = normalizeSlotIso(slotIso);
+  const mail = (email ?? "").trim().toLowerCase();
+  if (!norm || !mail) return;
+  const admin = createAdminClient();
+  const { data: rows, error } = await admin
+    .from("dropoff_appointments")
+    .select("id, order_id, customer_email")
+    .eq("slot_start", norm)
+    .eq("status", "requested")
+    .eq("payment", "online")
+    .limit(20);
+  if (error || !rows?.length) return;
+  const mine = rows.filter((r) => (r.customer_email ?? "").trim().toLowerCase() === mail);
+  if (!mine.length) return;
+  const orderIds = mine.map((r) => r.order_id).filter((v): v is string => !!v);
+  const paid = new Set<string>();
+  if (orderIds.length) {
+    const { data: orders, error: oErr } = await admin.from("orders").select("id, payment_status").in("id", orderIds);
+    if (oErr) return;
+    for (const o of orders ?? []) if (o.payment_status === "paid") paid.add(o.id);
+  }
+  const ids = mine.filter((r) => !r.order_id || !paid.has(r.order_id)).map((r) => r.id);
+  if (!ids.length) return;
+  const { error: updErr } = await admin.from("dropoff_appointments").update({ status: "cancelled" }).in("id", ids).eq("status", "requested");
+  if (updErr && updErr.code !== "PREVIEW") console.error("dropoff: could not release the customer's own hold", updErr.message);
 }

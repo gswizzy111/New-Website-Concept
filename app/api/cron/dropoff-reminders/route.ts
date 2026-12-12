@@ -98,6 +98,8 @@ export async function GET(request: Request) {
       const r = await sendDropoffReminder(claimed as DropoffNotifyAppointment);
       result.reminded++;
       if (r.email === "error") result.emailFailed++;
+      // Nothing reached them: let the next run try again
+      if (r.email === "error" && r.sms !== "queued") await admin.from("dropoff_appointments").update({ reminder_sent_at: null }).eq("id", id);
       if (r.sms === "queued") result.texted++;
       if (r.sms === "error") result.textFailed++;
     }

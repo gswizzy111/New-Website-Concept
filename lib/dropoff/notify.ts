@@ -120,7 +120,7 @@ async function sendText(
     if (opts.mustSendBefore && now >= opts.mustSendBefore) return "skipped";
     // Quiet hours: never wait (no queued drop-off kind); a reminder that
     // would have to wait past its slot is skipped either way
-    const next = nextSendTime(now, sendWindowForState(order?.state ?? null));
+    const next = nextSendTime(now, sendWindowForState(order?.state ?? "NJ"));
     if (next) return "skipped";
     const r = await sendOneOffSms({ to, text, kind: "reply", orderId: appt.order_id, createdBy: CREATED_BY, allowWithoutConsent: true });
     if (r.ok) return "queued";

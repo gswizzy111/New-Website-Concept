@@ -35,10 +35,9 @@ function loadMaps(apiKey: string): Promise<MapsLibrary> {
       }, 100);
       return;
     }
-    // A key or referrer problem never rejects: Google calls gm_authFailure instead
-    w.gm_authFailure = () => reject(new Error("Google Maps key was refused"));
     setTimeout(() => reject(new Error("Google Maps took too long")), 15000);
-    w.__googleMapsReady = () => resolve();
+    const prevReady = w.__googleMapsReady;
+    w.__googleMapsReady = () => { prevReady?.(); resolve(); };
     const script = document.createElement("script");
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&loading=async&callback=__googleMapsReady`;
     script.async = true;
@@ -80,6 +79,12 @@ export function DropoffMap({ className }: { className?: string }) {
   useEffect(() => {
     if (!API_KEY || !el.current) return;
     let cancelled = false;
+    // A refused key or referrer never rejects the load: Google calls
+    // gm_authFailure later and draws its own error box. Show the area card.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const w = window as any;
+    const prevAuth = w.gm_authFailure;
+    w.gm_authFailure = () => { prevAuth?.(); if (!cancelled) setFailed(true); };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let circle: any = null;
     loadMaps(API_KEY)

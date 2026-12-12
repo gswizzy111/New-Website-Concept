@@ -22,6 +22,7 @@ type Appointment = {
   slot_start: string;
   status: string;
   payment: string;
+  kind: string;
   orders: { order_number: string | number | null; total_cents: number | null } | null;
 };
 
@@ -31,9 +32,8 @@ export default async function DropoffRequestedPage({ searchParams }: { searchPar
   if (token && UUID.test(token)) {
     const { data } = await createAdminClient()
       .from("dropoff_appointments")
-      .select("slot_start, status, payment, orders(order_number, total_cents)")
+      .select("slot_start, status, payment, kind, orders:orders!dropoff_appointments_order_id_fkey(order_number, total_cents)")
       .eq("id", token)
-      .eq("kind", "restoration")
       .maybeSingle();
     appt = (data as unknown as Appointment | null) ?? null;
   }
@@ -43,7 +43,7 @@ export default async function DropoffRequestedPage({ searchParams }: { searchPar
   return (
     <section className="surface-cobalt relative isolate flex min-h-[70vh] flex-1 items-center overflow-hidden">
       {/* The order is placed: the order builder's kept answers go (saved-order.ts) */}
-      {appt && <ClearSavedOrder />}
+      {appt?.kind === "restoration" && <ClearSavedOrder />}
       <span aria-hidden className="halftone-dots -right-[10%] -top-[20%] h-[130%] w-[64%]" />
       <div className={appt ? "wrap grid items-center gap-x-16 gap-y-12 py-16 md:py-24 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]" : "wrap py-20 md:py-28"}>
         <div className={appt ? "min-w-0 text-center lg:text-left" : "min-w-0 text-center"}>

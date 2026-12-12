@@ -22,7 +22,7 @@ export type ApptRow = {
 export async function loadAppointment(admin: ReturnType<typeof createAdminClient>, id: string) {
   return admin
     .from("dropoff_appointments")
-    .select("*, orders(order_number, payment_status)")
+    .select("*, orders:orders!dropoff_appointments_order_id_fkey(order_number, payment_status)")
     .eq("id", id)
     .maybeSingle<ApptRow>();
 }
@@ -70,6 +70,7 @@ export function sendProblems(result: unknown, what: string): string[] {
   if (Array.isArray(r.errors)) for (const e of r.errors) { const t = text(e) ?? (typeof e === "object" ? JSON.stringify(e) : null); if (t) out.push(`${what}: ${t}`); }
   for (const [key, label] of [["email", "Email"], ["sms", "Text"], ["text", "Text"]] as const) {
     const v = r[key];
+    if (v === "error") { out.push(`${label} failed.`); continue; }
     if (v && typeof v === "object") {
       const e = text((v as Record<string, unknown>).error);
       if (e) out.push(`${label} failed: ${e}`);

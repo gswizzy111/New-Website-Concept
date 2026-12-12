@@ -20,7 +20,7 @@ import { withRefusalTracking } from "@/lib/checkout-funnel-server";
 import { CHECKOUT_SESSION_MINUTES } from "@/lib/tier-slots";
 import { orderSmsConsent } from "@/lib/sms-checkout";
 import { recordOrderSmsConsentLater } from "@/lib/sms-checkout-server";
-import { isSlotBookable } from "@/lib/dropoff/availability";
+import { isSlotBookable, releaseOwnUnpaidHolds } from "@/lib/dropoff/availability";
 import { createDropoffRequest } from "@/lib/dropoff/booking";
 import { formatSlot } from "@/lib/dropoff/area";
 import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
@@ -145,6 +145,7 @@ async function createPrepCheckout(request: Request) {
   if (isDropoff && !dropoff) {
     return Response.json({ error: "Choose a drop-off date and time, and how you'll pay.", code: "DROPOFF_INCOMPLETE" }, { status: 400 });
   }
+  if (dropoff) await releaseOwnUnpaidHolds(dropoff.slot_iso, d.customer_email ?? "");
   if (dropoff && !(await isSlotBookable(dropoff.slot_iso))) {
     return Response.json({ error: "That drop-off time was just taken or is no longer available. Please pick another time.", code: "DROPOFF_SLOT_TAKEN" }, { status: 409 });
   }
@@ -290,7 +291,7 @@ async function createPrepCheckout(request: Request) {
       : { return_carrier: rate.carrier, return_service_level: rate.serviceLevel }),
     total_cents: totalCents,
     customer_notes: [d.customer_notes, d.social_handle ? `Social: @${d.social_handle}` : ""].filter(Boolean).join("\n\n") || null,
-    status: "awaiting_payment",
+    status: payCash ? "awaiting_cards" : "awaiting_payment",
     payment_status: "pending",
     slab_crack_count: slabCrackCount,
     terms_version_id: terms.id,

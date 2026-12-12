@@ -32,7 +32,7 @@ import {
   type ReturnShipMode,
 } from "@/lib/return-shipping";
 import { shipTogetherColumn } from "@/lib/return-ship-mode";
-import { isSlotBookable } from "@/lib/dropoff/availability";
+import { isSlotBookable, releaseOwnUnpaidHolds } from "@/lib/dropoff/availability";
 import { createDropoffRequest } from "@/lib/dropoff/booking";
 import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
 import { formatSlot } from "@/lib/dropoff/area";
@@ -165,6 +165,7 @@ async function createRestorationCheckout(request: Request) {
   if (dropoff) {
     let bookable = false;
     try {
+      await releaseOwnUnpaidHolds(dropoff.slot_start, data.customer.email);
       bookable = await isSlotBookable(dropoff.slot_start);
     } catch (err) {
       console.error("Drop-off availability check failed:", err);
