@@ -171,3 +171,15 @@ Apply to production with the Supabase MCP before the code ships (lead does this)
 9. Everywhere else in this repo that branches on `buy_label`/`self_ship`
    (admin order pages, receiving, support, labels, refund facts, claim docs, sms existing-orders,
    payment breakdown): make `dropoff` behave like `self_ship` and label it "Drop-off".
+
+## CHANGE (lead, after the old-site review): stored value is `dropoff_appt`
+
+`orders.inbound_method = 'dropoff'` ALREADY exists and means "cards already in hand"
+(admin manual / card-show orders: status `received`, intake counts them received on creation).
+So appointment orders store **`inbound_method = 'dropoff_appt'`**. The checkout request field and
+Stripe metadata can still say `shipping_method: "dropoff"`, but anything written to
+`orders.inbound_method` (and prep equivalents) is `dropoff_appt`. Never change how the existing
+`'dropoff'` value behaves. `dropoff_appt` behaves like `self_ship` (cards not here yet, status
+`awaiting_cards`), with no "ship your cards to <address>" instructions and no inbound label
+(`shipping_rate_object_id` must be absent from Stripe metadata). Display it as "Drop-off appointment".
+No migration constraint exists on inbound_method.
