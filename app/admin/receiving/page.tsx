@@ -287,7 +287,7 @@ export default async function ReceivingPage({ searchParams }: { searchParams: Pr
             <span className="block text-xs text-muted-foreground truncate">{o.customer_email}</span>
             {note && <span className="block text-xs font-semibold text-primary">{note}</span>}
           </span>
-          <span className="text-xs font-semibold text-muted-foreground">{tierLabel(o.restoration_tier)}{o.inbound_method === "dropoff" ? " · Drop-off" : ""}</span>
+          <span className="text-xs font-semibold text-muted-foreground">{tierLabel(o.restoration_tier)}{o.inbound_method === "dropoff" ? " · Drop-off" : o.inbound_method === "dropoff_appt" ? " · Drop-off appointment" : ""}</span>
           {o.due_date && <span className="text-xs font-bold text-foreground">Due {etDay(o.due_date)}</span>}
           {c && c.total > 0 && (
             <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${c.received === c.total ? "bg-green-100 text-green-700" : c.received > 0 ? "bg-yellow-100 text-yellow-700" : "bg-gray-100 text-gray-600"}`}>

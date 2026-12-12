@@ -331,7 +331,7 @@ export default async function SupportOrderPage({ params }: { params: Promise<{ i
               <h2 className={h2}>Shipping</h2>
               <p className="text-xs font-bold uppercase tracking-widest text-muted-foreground mb-1">Cards to us</p>
               <p className="text-sm text-foreground mb-2">
-                {order.inbound_method === "buy_label" ? "Our prepaid label" : order.inbound_method === "self_ship" ? "Customer ships it their own way" : order.inbound_method === "dropoff" ? "Drop-off" : order.inbound_method ?? "—"}
+                {order.inbound_method === "buy_label" ? "Our prepaid label" : order.inbound_method === "self_ship" ? "Customer ships it their own way" : order.inbound_method === "dropoff" ? "Drop-off" : order.inbound_method === "dropoff_appt" ? "Drop-off appointment" : order.inbound_method ?? "—"}
                 {order.inbound_carrier ? ` · ${order.inbound_carrier} ${order.inbound_service_level ?? ""}` : ""}
               </p>
               {order.inbound_tracking_number ? (

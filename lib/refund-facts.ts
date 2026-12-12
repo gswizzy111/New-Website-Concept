@@ -331,7 +331,7 @@ export type RefundPanelOrder = CardAmountsOrder & {
 export function shippingLineLabel(order: Pick<RefundPanelOrder, "inbound_method" | "return_shipments_charged">): string {
   const packages = (order.return_shipments_charged ?? 1) > 1 ? ` (${order.return_shipments_charged} packages back)` : "";
   if (order.inbound_method === "buy_label") return `Prepaid shipping label, to us and back${packages}`;
-  if (order.inbound_method === "self_ship") return `Return shipping${packages}`;
+  if (order.inbound_method === "self_ship" || order.inbound_method === "dropoff_appt") return `Return shipping${packages}`;
   return `Shipping${packages}`;
 }
 
