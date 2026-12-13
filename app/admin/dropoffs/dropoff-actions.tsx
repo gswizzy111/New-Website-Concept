@@ -6,7 +6,12 @@ import { toast } from "sonner";
 
 const btn = "h-9 px-4 rounded-lg text-sm font-bold disabled:opacity-40 disabled:cursor-not-allowed transition-colors";
 
-type Result = { ok?: boolean; error?: string; warnings?: string[] };
+type Result = { ok?: boolean; error?: string; sent?: string[]; warnings?: string[] };
+
+/** What went out (and what didn't), every line once. */
+function reportLines(data: Result): string[] {
+  return [...new Set([...(data.sent ?? []), ...(data.warnings ?? [])])];
+}
 
 /** Approve / Decline (with an optional note) for one drop-off request. */
 export function DropoffActions({ id, canApprove, approveBlockedReason }: { id: string; canApprove: boolean; approveBlockedReason?: string }) {
@@ -33,11 +38,14 @@ export function DropoffActions({ id, canApprove, approveBlockedReason }: { id: s
       return;
     }
     const done = action === "approve" ? "Approved" : "Declined";
+    const lines = reportLines(data);
     if (data.warnings?.length) {
       // The row moves to another tab on refresh, so the problems stay up until dismissed
-      toast.error(`${done}, but: ${data.warnings.join(" ")}`, { duration: Infinity, closeButton: true });
+      toast.error(`${done}, but not everything went out.`, { description: lines.join(" "), duration: Infinity, closeButton: true });
+    } else if (action === "approve") {
+      toast.success("Approved.", { description: lines.join(" ") || "The customer was emailed the address.", duration: 12000, closeButton: true });
     } else {
-      toast.success(action === "approve" ? "Approved. The customer was emailed the address." : "Declined. The customer was emailed a link to pick a new time.");
+      toast.success("Declined. The customer was emailed a link to pick a new time.");
     }
     router.refresh();
   }
@@ -91,6 +99,55 @@ export function DropoffActions({ id, canApprove, approveBlockedReason }: { id: s
         <ul className="rounded-lg border border-red-300 bg-red-50 p-2 text-xs text-red-900 list-disc pl-6">
           {problems.map((p) => <li key={p}>{p}</li>)}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Resend confirmation (approved appointments): the approval email and text
+ * again. Shows exactly what went out under the button.
+ */
+export function ResendConfirmation({ id }: { id: string }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; lines: string[] } | null>(null);
+  const router = useRouter();
+
+  async function resend() {
+    if (!confirm("Send the confirmation email and text (with the exact address) to this customer again?")) return;
+    setBusy(true);
+    setResult(null);
+    const res = await fetch(`/api/admin/dropoffs/${id}/resend`, { method: "POST" }).catch(() => null);
+    const data: Result = res ? await res.json().catch(() => ({})) : {};
+    setBusy(false);
+    if (!res?.ok) {
+      const message = data.error ?? (res ? "Something went wrong" : "Couldn't reach the server");
+      setResult({ ok: false, lines: [message] });
+      toast.error(message);
+      return;
+    }
+    const lines = reportLines(data);
+    const ok = !data.warnings?.length;
+    setResult({ ok, lines });
+    if (ok) toast.success("Confirmation sent again.", { description: lines.join(" ") });
+    else toast.error("Not everything went out.", { description: lines.join(" ") });
+    router.refresh();
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button
+        type="button"
+        onClick={resend}
+        disabled={busy}
+        className="h-8 w-fit px-3 rounded-lg border border-border bg-white text-xs font-bold text-foreground hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+      >
+        {busy ? "Sending…" : "Resend confirmation"}
+      </button>
+      {result && (
+        <p role="status" className={`text-xs ${result.ok ? "text-green-800" : "text-red-800"}`}>
+          {result.lines.join(" ")}
+        </p>
       )}
     </div>
   );

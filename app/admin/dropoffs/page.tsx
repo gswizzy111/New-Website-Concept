@@ -5,9 +5,10 @@ import { fetchAll } from "@/lib/fetch-all";
 import { tierLabel } from "@/lib/support-view";
 import { getDropoffAddress } from "@/lib/dropoff/address";
 import { getClosedDays } from "@/lib/dropoff/closed-days";
-import { DropoffActions } from "./dropoff-actions";
+import { isClosedDay } from "@/lib/dropoff/area";
+import { DropoffActions, ResendConfirmation } from "./dropoff-actions";
 import { ClosedDaysEditor } from "./closed-days-editor";
-import { SLOT_TIMES, addDays, dayLabel, hmLabel, isYmd, nyParts, slotText, todayNy, weekStart, whenText } from "./time";
+import { addDays, addMonths, dayLabel, hmLabel, isYm, isYmd, monthDays, monthLabel, nyParts, shortDay, slotText, todayNy, weekStart, whenText } from "./time";
 
 export const dynamic = "force-dynamic";
 
@@ -84,10 +85,14 @@ async function summaries(admin: ReturnType<typeof createAdminClient>, appts: App
 
 /**
  * Drop-offs (owner, Dec 12 2026; docs/dropoff/SPEC.md): drop-off requests to
- * approve or decline, a week calendar of approved appointments, and past ones.
+ * approve or decline, a calendar of every upcoming obligation (approved
+ * drop-offs and pickups, plus requests still waiting, faded) as a 14-day
+ * agenda or a month grid, and past ones.
  * The exact address is read on the server and shown only on the Calendar tab.
  */
-export default async function DropoffsPage({ searchParams }: { searchParams: Promise<{ tab?: string; week?: string }> }) {
+export default async function DropoffsPage({ searchParams }: {
+  searchParams: Promise<{ tab?: string; view?: string; from?: string; month?: string; day?: string }>;
+}) {
   await requireAdmin();
   const params = await searchParams;
   const tab: Tab = params.tab === "calendar" || params.tab === "past" ? params.tab : "requests";
@@ -95,8 +100,13 @@ export default async function DropoffsPage({ searchParams }: { searchParams: Pro
   const nowIso = new Date().toISOString();
 
   const today = todayNy();
-  const monday = weekStart(isYmd(params.week) ? params.week : today);
-  const weekDays = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  // Calendar: a 14-day agenda from `from` (default today), or a month grid
+  const view: CalView = params.view === "month" ? "month" : "agenda";
+  const agendaFrom = isYmd(params.from) ? params.from : today;
+  const month = isYm(params.month) ? params.month : (isYmd(params.day) ? params.day.slice(0, 7) : today.slice(0, 7));
+  const calDays = view === "agenda"
+    ? Array.from({ length: AGENDA_DAYS }, (_, i) => addDays(agendaFrom, i))
+    : monthDays(month);
 
   let appts: Appt[] = [];
   let loadError: string | null = null;
@@ -106,19 +116,23 @@ export default async function DropoffsPage({ searchParams }: { searchParams: Pro
         admin.from("dropoff_appointments").select(COLUMNS).eq("status", "requested").order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{ data: Appt[] | null; error: { message: string } | null }>,
       );
     } else if (tab === "calendar") {
-      // A day either side of the week in UTC, then kept to the week's New York days
+      // Every obligation: approved, plus requests still waiting (shown faded).
+      // A day either side in UTC, then kept to the shown New York days
+      const first = calDays[0];
+      const last = calDays[calDays.length - 1];
       appts = await fetchAll<Appt>((from, to) =>
         admin
           .from("dropoff_appointments")
           .select(COLUMNS)
-          .eq("status", "approved")
-          .gte("slot_start", `${addDays(monday, -1)}T00:00:00Z`)
-          .lt("slot_start", `${addDays(monday, 8)}T00:00:00Z`)
+          .in("status", ["approved", "requested"])
+          .gte("slot_start", `${addDays(first, -1)}T00:00:00Z`)
+          .lt("slot_start", `${addDays(last, 2)}T00:00:00Z`)
           .order("slot_start")
           .order("id")
           .range(from, to) as unknown as PromiseLike<{ data: Appt[] | null; error: { message: string } | null }>,
       );
-      appts = appts.filter((a) => weekDays.includes(nyParts(a.slot_start).ymd));
+      const shown = new Set(calDays);
+      appts = appts.filter((a) => shown.has(nyParts(a.slot_start).ymd));
     } else {
       const { data, error } = await admin
         .from("dropoff_appointments")
@@ -172,7 +186,18 @@ export default async function DropoffsPage({ searchParams }: { searchParams: Pro
         ) : tab === "requests" ? (
           <RequestsTab appts={appts} sums={sums} />
         ) : tab === "calendar" ? (
-          <CalendarTab appts={appts} sums={sums} monday={monday} weekDays={weekDays} today={today} address={address} />
+          <CalendarTab
+            appts={appts}
+            sums={sums}
+            view={view}
+            agendaFrom={agendaFrom}
+            month={month}
+            selectedDay={isYmd(params.day) && params.day.startsWith(month) ? params.day : null}
+            days={calDays}
+            today={today}
+            address={address}
+            closedDays={closedDays ?? []}
+          />
         ) : (
           <PastTab appts={appts} sums={sums} nowIso={nowIso} />
         )}
@@ -230,17 +255,62 @@ function RequestsTab({ appts, sums }: { appts: Appt[]; sums: Map<string, Summary
 
 // ── Calendar ─────────────────────────────────────────────────────────────
 
-function CalendarTab({ appts, sums, monday, weekDays, today, address }: {
-  appts: Appt[]; sums: Map<string, Summary>; monday: string; weekDays: string[]; today: string; address: string | null;
+type CalView = "agenda" | "month";
+const AGENDA_DAYS = 14;
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** "(201) 555-1234" for a US number, else as typed. */
+function phoneLabel(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  const ten = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  return ten.length === 10 ? `(${ten.slice(0, 3)}) ${ten.slice(3, 6)}-${ten.slice(6)}` : raw;
+}
+
+/** tel: link target, digits and a leading + only. */
+function telHref(raw: string): string {
+  return `tel:${raw.replace(/[^\d+]/g, "")}`;
+}
+
+/** Cash / Online and whether it's paid, in a few words. */
+function paymentText(a: Appt): { text: string; tone: ChipTone } {
+  if (isPickup(a)) return { text: "Nothing to pay", tone: "gray" };
+  const paid = isPaid(a);
+  if (a.payment === "cash") return paid ? { text: "Cash · paid", tone: "green" } : { text: `Cash · due ${usd(a.orders?.total_cents)}`, tone: "amber" };
+  return paid ? { text: "Online · paid", tone: "green" } : { text: "Online · awaiting payment", tone: "amber" };
+}
+
+function CalendarTab({ appts, sums, view, agendaFrom, month, selectedDay, days, today, address, closedDays }: {
+  appts: Appt[];
+  sums: Map<string, Summary>;
+  view: CalView;
+  agendaFrom: string;
+  month: string;
+  selectedDay: string | null;
+  days: string[];
+  today: string;
+  address: string | null;
+  closedDays: string[];
 }) {
-  const at = new Map<string, Appt>();
+  const byDay = new Map<string, Appt[]>();
   for (const a of appts) {
-    const { ymd, hm } = nyParts(a.slot_start);
-    at.set(`${ymd} ${hm}`, a);
+    const { ymd } = nyParts(a.slot_start);
+    const list = byDay.get(ymd) ?? [];
+    list.push(a);
+    byDay.set(ymd, list);
   }
-  const weekHref = (ymd: string) => `/admin/dropoffs?tab=calendar&week=${ymd}`;
-  const navBtn = "h-9 px-3 rounded-lg border border-border bg-white text-sm font-semibold text-foreground hover:bg-secondary flex items-center";
-  const offGrid = appts.filter((a) => !SLOT_TIMES.includes(nyParts(a.slot_start).hm));
+  const approvedCount = appts.filter((a) => a.status === "approved").length;
+  const waitingCount = appts.length - approvedCount;
+
+  const href = (q: Record<string, string>) => `/admin/dropoffs?${new URLSearchParams({ tab: "calendar", ...q }).toString()}`;
+  const navBtn = "h-9 px-3 rounded-lg border border-border bg-white text-sm font-semibold text-foreground hover:bg-secondary inline-flex items-center";
+  const seg = (on: boolean) => `px-3 py-1.5 rounded-md text-sm font-semibold transition-colors ${on ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`;
+
+  const title = view === "agenda"
+    ? `${shortDay(days[0])} to ${shortDay(days[days.length - 1])}`
+    : monthLabel(month);
+  const prev = view === "agenda" ? href({ from: addDays(agendaFrom, -AGENDA_DAYS) }) : href({ view: "month", month: addMonths(month, -1) });
+  const next = view === "agenda" ? href({ from: addDays(agendaFrom, AGENDA_DAYS) }) : href({ view: "month", month: addMonths(month, 1) });
+  const atToday = view === "agenda" ? agendaFrom === today : month === today.slice(0, 7);
 
   return (
     <section className="flex flex-col gap-4">
@@ -255,112 +325,210 @@ function CalendarTab({ appts, sums, monday, weekDays, today, address }: {
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-heading font-black text-lg text-foreground">
-          Week of {dayLabel(monday)} · {appts.length} approved
-        </h2>
-        <div className="flex gap-2">
-          <AdminLink href={weekHref(addDays(monday, -7))} className={navBtn} aria-label="Previous week">← Prev</AdminLink>
-          <AdminLink href={weekHref(weekStart(today))} className={navBtn}>This week</AdminLink>
-          <AdminLink href={weekHref(addDays(monday, 7))} className={navBtn} aria-label="Next week">Next →</AdminLink>
+        <div className="flex flex-col">
+          <h2 className="font-heading font-black text-lg text-foreground">{title}</h2>
+          <p className="text-xs text-muted-foreground">
+            {approvedCount} approved{waitingCount ? `, ${waitingCount} awaiting your approval` : ""} · New York time
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1 rounded-lg border border-border bg-white p-1" role="group" aria-label="Calendar layout">
+            <AdminLink href={href({})} aria-current={view === "agenda" ? "page" : undefined} className={seg(view === "agenda")}>Agenda</AdminLink>
+            <AdminLink href={href({ view: "month" })} aria-current={view === "month" ? "page" : undefined} className={seg(view === "month")}>Month</AdminLink>
+          </div>
+          <AdminLink href={prev} className={navBtn} aria-label={view === "agenda" ? "Previous 14 days" : "Previous month"}>← Prev</AdminLink>
+          {!atToday && <AdminLink href={view === "agenda" ? href({}) : href({ view: "month" })} className={navBtn}>Today</AdminLink>}
+          <AdminLink href={next} className={navBtn} aria-label={view === "agenda" ? "Next 14 days" : "Next month"}>Next →</AdminLink>
+          <a href="/api/admin/dropoffs/calendar.ics" download className={navBtn} title="Approved drop-offs and pickups for the next 60 days, as a calendar file">
+            Add to my calendar
+          </a>
         </div>
       </div>
 
-      {/* Desktop: day columns, 15-minute rows from 11:00 to 2:45 */}
-      <div className="hidden md:block bg-white rounded-xl border border-border overflow-x-auto">
-        <table className="w-full min-w-[820px] table-fixed border-collapse text-xs">
-          <thead>
-            <tr>
-              <th className="w-20 border-b border-border p-2 text-left font-semibold text-muted-foreground">Time</th>
-              {weekDays.map((d) => (
-                <th key={d} className={`border-b border-l border-border p-2 text-left font-bold ${d === today ? "bg-primary/10 text-foreground" : "text-foreground"}`}>
-                  {dayLabel(d)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {SLOT_TIMES.map((hm) => (
-              <tr key={hm} className={hm.endsWith(":00") ? "border-t-2 border-border" : ""}>
-                <td className="border-b border-border px-2 py-1 align-top tabular-nums text-muted-foreground whitespace-nowrap">{hmLabel(hm)}</td>
-                {weekDays.map((d) => {
-                  const a = at.get(`${d} ${hm}`);
-                  return (
-                    <td key={d} className={`border-b border-l border-border p-1 align-top h-10 ${d === today ? "bg-primary/5" : ""}`}>
-                      {a && <SlotBlock a={a} sum={a.order_id ? sums.get(a.order_id) : undefined} />}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Phones: the week as a list grouped by day */}
-      <div className="md:hidden flex flex-col gap-3">
-        {appts.length === 0 ? (
-          <p className="bg-white rounded-xl border border-border p-4 text-sm text-muted-foreground">No approved drop-offs this week.</p>
-        ) : (
-          weekDays.map((d) => {
-            const day = appts.filter((a) => nyParts(a.slot_start).ymd === d);
-            if (day.length === 0) return null;
-            return (
-              <div key={d} className="bg-white rounded-xl border border-border p-4 flex flex-col gap-2">
-                <h3 className="font-heading font-black text-base text-foreground">{dayLabel(d)}{d === today ? " · Today" : ""}</h3>
-                {day.map((a) => (
-                  <div key={a.id} className="flex items-start gap-3 border-t border-border pt-2 first-of-type:border-t-0 first-of-type:pt-0">
-                    <span className="w-16 shrink-0 text-sm font-bold tabular-nums text-foreground">{hmLabel(nyParts(a.slot_start).hm)}</span>
-                    <SlotBlock a={a} sum={a.order_id ? sums.get(a.order_id) : undefined} wide />
-                  </div>
-                ))}
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {offGrid.length > 0 && (
-        <p className="text-xs text-amber-900">
-          {offGrid.length} approved drop-off{offGrid.length === 1 ? " is" : "s are"} outside 11:00 to 3:00 and only {offGrid.length === 1 ? "shows" : "show"} in the phone list.
-        </p>
-      )}
-
-      {appts.length > 0 && (
-        <details className="bg-white rounded-xl border border-border p-4">
-          <summary className="cursor-pointer text-sm font-semibold text-foreground">Full details for this week</summary>
-          <div className="mt-4 flex flex-col divide-y divide-border">
-            {appts.map((a) => (
-              <div key={a.id} className="py-4 flex flex-col gap-3">
-                <p className="font-heading font-black text-base text-foreground">{slotText(a.slot_start)}</p>
-                <Details a={a} sum={a.order_id ? sums.get(a.order_id) : undefined} />
-                <Decision a={a} />
-              </div>
-            ))}
-          </div>
-        </details>
+      {view === "agenda" ? (
+        <Agenda days={days} byDay={byDay} sums={sums} today={today} closedDays={closedDays} />
+      ) : (
+        <MonthGrid
+          month={month}
+          days={days}
+          byDay={byDay}
+          sums={sums}
+          today={today}
+          selectedDay={selectedDay ?? (today.startsWith(month) ? today : days.find((d) => byDay.has(d)) ?? days[0])}
+          closedDays={closedDays}
+          dayHref={(d) => href({ view: "month", month, day: d })}
+        />
       )}
     </section>
   );
 }
 
-function SlotBlock({ a, sum, wide }: { a: Appt; sum?: Summary; wide?: boolean }) {
-  const cashDue = a.payment === "cash" && !isPaid(a);
-  const inner = (
-    <>
-      <span className="block font-semibold text-foreground truncate">{isPickup(a) ? "Pickup: " : ""}{a.customer_name}</span>
-      <span className="block text-[11px] text-muted-foreground truncate">
-        {a.orders?.order_number ? `#${a.orders.order_number} · ` : ""}
-        {sum ? `${sum.cardCount} card${sum.cardCount === 1 ? "" : "s"} · ` : ""}
-        {isPickup(a) ? "Picking up finished cards" : cashDue ? `Cash due ${usd(a.orders?.total_cents)}` : a.payment === "cash" ? "Cash, paid" : "Paid online"}
-      </span>
-      {!a.approval_sent_at && <span className="block text-[11px] font-semibold text-red-700">Approval not sent</span>}
-    </>
+function dayHeading(d: string, today: string): string {
+  if (d === today) return `Today · ${dayLabel(d)}`;
+  if (d === addDays(today, 1)) return `Tomorrow · ${dayLabel(d)}`;
+  return dayLabel(d);
+}
+
+/** The agenda: Today and Tomorrow always, then each day that has something. */
+function Agenda({ days, byDay, sums, today, closedDays }: {
+  days: string[]; byDay: Map<string, Appt[]>; sums: Map<string, Summary>; today: string; closedDays: string[];
+}) {
+  const shown = days.filter((d) => byDay.has(d) || d === today || d === addDays(today, 1));
+  if (shown.length === 0) {
+    return <p className="bg-white rounded-xl border border-border p-6 text-sm text-muted-foreground">Nothing scheduled in these 14 days.</p>;
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {shown.map((d) => (
+        <DayList key={d} day={d} heading={dayHeading(d, today)} appts={byDay.get(d) ?? []} sums={sums} closed={isClosedDay(d, closedDays)} highlight={d === today} />
+      ))}
+    </div>
   );
-  const cls = `block rounded-md px-2 py-1 ${isPickup(a) ? "bg-blue-50 border border-blue-300" : cashDue ? "bg-amber-50 border border-amber-300" : "bg-green-50 border border-green-300"} ${wide ? "flex-1 min-w-0" : ""}`;
-  return a.order_id ? (
-    <AdminLink href={`/admin/orders/${a.order_id}`} className={`${cls} hover:brightness-95`}>{inner}</AdminLink>
-  ) : (
-    <div className={cls}>{inner}</div>
+}
+
+function DayList({ day, heading, appts, sums, closed, highlight }: {
+  day: string; heading: string; appts: Appt[]; sums: Map<string, Summary>; closed: boolean; highlight?: boolean;
+}) {
+  return (
+    <section aria-labelledby={`day-${day}`} className={`bg-white rounded-xl border p-4 sm:p-5 flex flex-col gap-3 ${highlight ? "border-primary/50" : "border-border"}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id={`day-${day}`} className="font-heading font-black text-base text-foreground">{heading}</h3>
+        {closed && <Chip tone="gray">Closed</Chip>}
+        {appts.length > 0 && <span className="text-xs text-muted-foreground">{appts.length} {appts.length === 1 ? "appointment" : "appointments"}</span>}
+      </div>
+      {appts.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Nothing scheduled.</p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-border">
+          {appts.map((a) => <AgendaItem key={a.id} a={a} sum={a.order_id ? sums.get(a.order_id) : undefined} />)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function AgendaItem({ a, sum }: { a: Appt; sum?: Summary }) {
+  const waiting = a.status === "requested";
+  const pay = paymentText(a);
+  const cards = sum ? sum.cardCount : cashCards(a).length;
+  return (
+    <li className={`py-3 first:pt-0 last:pb-0 grid grid-cols-[4.5rem_1fr] sm:grid-cols-[5.5rem_1fr] gap-x-3 gap-y-2 ${waiting ? "opacity-60" : ""}`}>
+      <p className="text-sm sm:text-base font-bold tabular-nums text-foreground pt-0.5">{hmLabel(nyParts(a.slot_start).hm)}</p>
+      <div className="flex flex-col gap-1.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-semibold text-foreground">{a.customer_name}</span>
+          {a.order_id ? (
+            <AdminLink href={`/admin/orders/${a.order_id}`} className="text-sm font-semibold text-primary hover:underline">
+              {a.orders?.order_number ? `#${a.orders.order_number}` : "Open order"}
+            </AdminLink>
+          ) : null}
+          <Chip tone={isPickup(a) ? "blue" : "primary"}>{isPickup(a) ? "Pickup" : "Drop-off"}</Chip>
+          <Chip tone={pay.tone}>{pay.text}</Chip>
+          {waiting && <Chip tone="amber">Awaiting your approval</Chip>}
+        </div>
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+          <span>{cards} card{cards === 1 ? "" : "s"}{sum && sum.tiers.length ? ` · ${sum.tiers.join(", ")}` : ""}</span>
+          {a.customer_phone ? (
+            <a href={telHref(a.customer_phone)} className="font-semibold text-foreground hover:underline">{phoneLabel(a.customer_phone)}</a>
+          ) : (
+            <span>No phone</span>
+          )}
+        </p>
+        {waiting ? (
+          <AdminLink href="/admin/dropoffs" className="w-fit text-xs font-semibold text-primary hover:underline">Review in Requests</AdminLink>
+        ) : (
+          <div className="flex flex-col gap-1">
+            {!a.approval_sent_at && <p className="text-xs font-semibold text-red-700">Confirmation not sent yet.</p>}
+            <ResendConfirmation id={a.id} />
+          </div>
+        )}
+        <details className="group">
+          <summary className="w-fit cursor-pointer text-xs text-muted-foreground hover:text-foreground">Details</summary>
+          <div className="mt-2 flex flex-col gap-3">
+            <Details a={a} sum={sum} />
+            <Decision a={a} />
+          </div>
+        </details>
+      </div>
+    </li>
+  );
+}
+
+/** A month at a glance: a dot per appointment (hollow while it waits for approval); a day opens its list below. */
+function MonthGrid({ month, days, byDay, sums, today, selectedDay, closedDays, dayHref }: {
+  month: string;
+  days: string[];
+  byDay: Map<string, Appt[]>;
+  sums: Map<string, Summary>;
+  today: string;
+  selectedDay: string;
+  closedDays: string[];
+  dayHref: (ymd: string) => string;
+}) {
+  const lead = Math.round((Date.parse(`${days[0]}T12:00:00Z`) - Date.parse(`${weekStart(days[0])}T12:00:00Z`)) / 86_400_000);
+  const cells: (string | null)[] = [...Array.from({ length: lead }, () => null), ...days];
+  while (cells.length % 7) cells.push(null);
+  const selected = byDay.get(selectedDay) ?? [];
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="bg-white rounded-xl border border-border p-2 sm:p-3">
+        <div className="grid grid-cols-7 gap-1">
+          {WEEKDAYS.map((w) => (
+            <div key={w} aria-hidden className="px-1 pb-1 text-center text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{w}</div>
+          ))}
+          {cells.map((d, i) => {
+            if (!d) return <div key={`pad-${i}`} aria-hidden className="min-h-14 sm:min-h-20" />;
+            const list = byDay.get(d) ?? [];
+            const approved = list.filter((a) => a.status === "approved");
+            const waiting = list.filter((a) => a.status !== "approved");
+            const isSel = d === selectedDay;
+            const closed = isClosedDay(d, closedDays);
+            const label = `${dayLabel(d)}: ${approved.length} approved${waiting.length ? `, ${waiting.length} awaiting approval` : ""}${closed ? ", closed" : ""}`;
+            return (
+              <AdminLink
+                key={d}
+                href={dayHref(d)}
+                aria-label={label}
+                aria-current={isSel ? "date" : undefined}
+                className={`min-h-14 sm:min-h-20 rounded-lg border p-1.5 flex flex-col gap-1 transition-colors ${
+                  isSel ? "border-primary bg-primary/10" : "border-border hover:bg-secondary"
+                } ${closed && !list.length ? "bg-secondary/40" : ""}`}
+              >
+                <span className={`text-xs font-bold tabular-nums ${d === today ? "inline-flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground" : closed ? "text-muted-foreground" : "text-foreground"}`}>
+                  {Number(d.slice(8))}
+                </span>
+                {list.length > 0 && (
+                  <span className="flex flex-wrap items-center gap-1" aria-hidden>
+                    {approved.slice(0, 6).map((a) => (
+                      <span key={a.id} className={`h-2 w-2 rounded-full ${isPickup(a) ? "bg-blue-600" : "bg-primary"}`} />
+                    ))}
+                    {waiting.slice(0, 6).map((a) => (
+                      <span key={a.id} className="h-2 w-2 rounded-full border-2 border-amber-500" />
+                    ))}
+                    {list.length > 12 && <span className="text-[10px] font-semibold text-muted-foreground">+{list.length - 12}</span>}
+                  </span>
+                )}
+                {list.length > 0 && <span className="hidden sm:block text-[11px] text-muted-foreground">{list.length} appt{list.length === 1 ? "" : "s"}</span>}
+              </AdminLink>
+            );
+          })}
+        </div>
+        <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-primary" aria-hidden /> Drop-off</span>
+          <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-blue-600" aria-hidden /> Pickup</span>
+          <span className="inline-flex items-center gap-1.5"><span className="h-2 w-2 rounded-full border-2 border-amber-500" aria-hidden /> Awaiting your approval</span>
+        </p>
+      </div>
+
+      <DayList
+        day={selectedDay}
+        heading={dayHeading(selectedDay, today)}
+        appts={selected}
+        sums={sums}
+        closed={isClosedDay(selectedDay, closedDays)}
+      />
+    </div>
   );
 }
 
@@ -495,7 +663,7 @@ function Decision({ a }: { a: Appt }) {
   );
 }
 
-type ChipTone = "green" | "amber" | "red" | "gray" | "blue";
+type ChipTone = "green" | "amber" | "red" | "gray" | "blue" | "primary";
 function Chip({ tone, children }: { tone: ChipTone; children: React.ReactNode }) {
   const cls = {
     green: "bg-green-100 text-green-800",
@@ -503,6 +671,7 @@ function Chip({ tone, children }: { tone: ChipTone; children: React.ReactNode })
     red: "bg-red-100 text-red-800",
     gray: "bg-secondary text-foreground",
     blue: "bg-blue-100 text-blue-800",
+    primary: "bg-primary/10 text-primary",
   }[tone];
   return <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${cls}`}>{children}</span>;
 }
