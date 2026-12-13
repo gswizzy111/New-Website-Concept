@@ -22,7 +22,7 @@ import { customerCardPill } from "@/components/account/card-status";
 import { CardPriceSheet } from "@/components/orders/card-price-sheet";
 import { loadCardSheet } from "@/lib/card-price-sheet-server";
 import { DropoffAppointmentCard } from "@/components/dropoff/appointment-card";
-import { TurnaroundBar } from "@/components/orders/turnaround-bar";
+import { OrderProgress } from "@/components/orders/order-progress";
 import { canAccessOrder } from "@/lib/order-account-links";
 import { SwitchToDropoff } from "@/components/dropoff/switch-to-dropoff";
 import { dropoffSwitchEligibility } from "@/lib/dropoff/switch";
@@ -163,6 +163,11 @@ export default async function AccountOrderPage({
       </PortalHeader>
 
       <div className="mx-auto flex max-w-5xl flex-col gap-8 px-4 py-10 sm:px-6 md:py-14">
+        {/* Order progress first: estimated completion, the day each tier bag is on, the current step (components/orders/order-progress.tsx, same as the tracking page) */}
+        <div className="w-full max-w-3xl">
+          <OrderProgress order={order} cards={cardsResult.data ?? []} />
+        </div>
+
         {/* Order header */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -180,8 +185,8 @@ export default async function AccountOrderPage({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
           {/* Left column — status + tracking */}
           <div className="flex flex-col gap-5">
-            {/* Status timeline */}
-            <div className={PANEL}>
+            {/* Status timeline ("View full timeline" in the progress block comes here) */}
+            <div id="order-timeline" className={`${PANEL} scroll-mt-24`}>
               <h2 className={PANEL_LABEL}>Status</h2>
               <StatusTrack
                 size="sm"
@@ -191,9 +196,6 @@ export default async function AccountOrderPage({
                 })}
               />
             </div>
-
-            {/* Turnaround: business days used of the tier's turnaround, the same bar as the tracking page (components/orders/turnaround-bar.tsx) */}
-            <TurnaroundBar order={order} cards={cardsResult.data ?? []} heading="label" />
 
             {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the owner check above */}
             <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
