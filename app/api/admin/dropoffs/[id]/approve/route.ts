@@ -6,12 +6,14 @@ import { approveAppointment } from "@/lib/dropoff/booking";
 import { getDropoffAddress } from "@/lib/dropoff/address";
 import { sendDropoffApproved } from "@/lib/dropoff/notify";
 import { slotText } from "@/app/admin/dropoffs/time";
-import { failureOf, loadAppointment, sendProblems } from "../../shared";
+import { deliveryReport, failureOf, loadAppointment } from "../../shared";
 
 /**
  * Approve a drop-off request: online requests only once the order is paid,
  * cash requests at once. Then email (and text) the customer the exact
- * address. Send problems come back as `warnings` for the admin to see.
+ * address. The admin sees exactly what went out: `sent` ("Email sent to
+ * x@y.com.", "Text sent to (201) 555-1234.") and, for anything that failed,
+ * the same lines in `warnings`.
  */
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
@@ -74,10 +76,15 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     }).catch(() => {});
   }
 
+  let sent: string[] = [];
   try {
-    const sent = await sendDropoffApproved(approved as unknown as Parameters<typeof sendDropoffApproved>[0]);
-    warnings.push(...sendProblems(sent, "approval message"));
-    if (sent?.email === "ok") await admin.from("dropoff_appointments").update({ approval_sent_at: new Date().toISOString() }).eq("id", id);
+    const result = await sendDropoffApproved(approved as unknown as Parameters<typeof sendDropoffApproved>[0]);
+    const report = deliveryReport(result);
+    sent = report.lines;
+    if (!report.ok) warnings.push(...report.lines);
+    if (result?.email === "ok" || result?.sms === "queued" || result?.sms === "held") {
+      await admin.from("dropoff_appointments").update({ approval_sent_at: new Date().toISOString() }).eq("id", id);
+    }
   } catch (e) {
     warnings.push(`The approval message couldn't be sent: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -86,10 +93,10 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     await logStaffEvent(admin, {
       orderId: approved.order_id,
       eventType: "dropoff_approved",
-      description: `${approved.kind === "pickup" ? "Pickup" : "Drop-off"} for ${slotText(approved.slot_start)} approved by ${who}${warnings.length ? " (message problems: see Drop-offs)" : ""}`,
+      description: `${approved.kind === "pickup" ? "Pickup" : "Drop-off"} for ${slotText(approved.slot_start)} approved by ${who}. ${sent.join(" ")}`.trim(),
       by,
     });
   }
 
-  return Response.json({ ok: true, warnings });
+  return Response.json({ ok: true, sent, warnings });
 }

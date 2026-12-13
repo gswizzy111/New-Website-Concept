@@ -163,7 +163,7 @@ alter table sms_messages add column if not exists event_id uuid;
 -- after a new kind updates them
 alter table sms_messages drop constraint if exists sms_messages_kind_check;
 alter table sms_messages add constraint sms_messages_kind_check check (kind in
-  ('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply'));
+  ('intro', 'confirmed', 'received', 'progress', 'completed', 'shipped', 'waitlist_confirm', 'waitlist_open', 'reply', 'dropoff'));
 -- One of each order text per order, ever
 drop index if exists sms_messages_order_kind_key;
 create unique index if not exists sms_messages_order_kind_key on sms_messages (order_id, kind)

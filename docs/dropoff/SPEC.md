@@ -184,7 +184,6 @@ Stripe metadata can still say `shipping_method: "dropoff"`, but anything written
 (`shipping_rate_object_id` must be absent from Stripe metadata). Display it as "Drop-off appointment".
 No migration constraint exists on inbound_method.
 
-<<<<<<< HEAD
 ## CHANGE (owner, Dec 12 2026): closed days
 
 - **Sundays** (New York day) are always closed.
@@ -202,7 +201,7 @@ No migration constraint exists on inbound_method.
   key can't be read, every slot is treated as unbookable.
 - Slot picker: closed days are disabled chips labeled "Closed" and are skipped when it
   opens the first open day.
-=======
+
 ## Pickup as a return option (owner, Dec 13 2026)
 
 The customer can have their cards **picked up in Ridgewood, NJ** instead of shipped back, at
@@ -252,4 +251,28 @@ the same location and with the same slots as drop-offs. The exact address stays 
 - **Old site**: it doesn't know `return_method`. Its webhook still buys only the inbound label
   (correct for pickup). Its admin and ship queue would still offer a return label for pickup
   orders: buy return labels on this site only.
->>>>>>> worktree-agent-a4528e5f8eef5745c
+
+## CHANGE (owner, Dec 12 2026): approval texts and the calendar
+
+- **Texting hours** for every drop-off and pickup text: 9:00 AM to 8:00 PM New York time,
+  whatever the order's address (`DROPOFF_TEXT_WINDOW`, `lib/sms/dropoff-queue.ts`). Outside
+  them the text is **held**, not skipped: saved in `sms_messages` with kind `'dropoff'`, its
+  exact body, `dropoff_appointment_id` and `send_after` = the next 9:00 AM. The send job
+  (`/api/cron/sms-send`, `netlify/functions/cron-sms-send.mjs`, every 5 minutes) claims them
+  with `claim_dropoff_sms()` (its own claim function: `claim_sms_messages()`, shared with the
+  old site, never takes them) and sends each after checking again: not opted out, under 24
+  hours old, and for an approval the appointment still approved and still ahead. Reminders
+  are never held (the text is skipped, the email still goes).
+  Migration: `supabase/migrations/20261214_dropoff_sms_queue.sql` (additive, rerunnable).
+  Until it is applied, a text outside texting hours fails with a message naming it.
+- **What the admin sees**: every notify function answers `{ email, sms, emailTo, emailError,
+  smsTo, smsNote, smsSendAt }`; `deliveryReport()` (`app/api/admin/dropoffs/shared.ts`) turns
+  it into lines like "Email sent to x@y.com." / "Text sent to (201) 555-1234." / "Text to ...
+  is queued for Sat, Dec 13, 9:00 AM Eastern" / the exact failure. Approve and
+  **Resend confirmation** (`POST /api/admin/dropoffs/[id]/resend`, approved and upcoming only)
+  answer `{ ok, sent, warnings }`.
+- **Calendar tab**: every upcoming obligation (approved drop-offs and pickups, plus requests
+  still waiting, faded, "Awaiting your approval"): a 14-day agenda by default (Today, Tomorrow,
+  then each day with something), or a month grid (`view=month`, dots per day, a day opens its
+  list). "Add to my calendar" downloads `GET /api/admin/dropoffs/calendar.ics` (admins only:
+  approved appointments for the next 60 days, 15-minute events, location = `getDropoffAddress()`).
