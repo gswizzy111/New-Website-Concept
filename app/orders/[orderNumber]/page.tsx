@@ -34,7 +34,7 @@ import type { StageEventRow } from "@/lib/intake/types";
 import { CardPriceSheet } from "@/components/orders/card-price-sheet";
 import { loadCardSheet } from "@/lib/card-price-sheet-server";
 import { DropoffAppointmentCard } from "@/components/dropoff/appointment-card";
-import { TurnaroundBar } from "@/components/orders/turnaround-bar";
+import { OrderProgress } from "@/components/orders/order-progress";
 
 // "Questions? Email us at …", as on thecarddoc1.com (CONTACT_EMAIL, else the business email)
 const QUESTIONS_EMAIL = process.env.CONTACT_EMAIL?.trim() || process.env.BUSINESS_SHIPPING_EMAIL?.trim() || replyToAddress;
@@ -392,8 +392,14 @@ export default async function OrderDetailPage({
 
   return (
     <Shell>
+      {/* Order progress first: estimated completion, the day each tier bag is on, the current step (components/orders/order-progress.tsx, same as the signed-in order page) */}
+      <OrderProgress
+        order={{ id: order.id, status: order.status, restoration_tier: order.restoration_tier, service_type: order.service_type, updated_at: order.updated_at, created_at: order.created_at }}
+        cards={cards ?? []}
+      />
+
       {/* Header */}
-      <div className="mb-3">
+      <div className="mt-4 mb-3">
         <Eyebrow>Order Tracking</Eyebrow>
         <h1 className={PAGE_TITLE}>
           Order {/^\d+$/.test(String(order.order_number)) ? `R${order.order_number}` : order.order_number}
@@ -401,8 +407,8 @@ export default async function OrderDetailPage({
         <p className="mt-2 text-[15px] text-ink-soft">Placed {new Date(order.created_at).toLocaleDateString()}</p>
       </div>
 
-      {/* Status timeline */}
-      <div className={PANEL}>
+      {/* Status timeline ("View full timeline" in the progress block comes here; Updates follow) */}
+      <div id="order-timeline" className={`${PANEL} scroll-mt-24`}>
         <h2 className={`${PANEL_TITLE} mb-5`}>Status</h2>
         <StatusTrack
           steps={visibleStatuses.map((s) => {
@@ -411,9 +417,6 @@ export default async function OrderDetailPage({
           })}
         />
       </div>
-
-      {/* Turnaround: business days used of the tier's turnaround, the same bar as the signed-in order page (components/orders/turnaround-bar.tsx) */}
-      <TurnaroundBar order={{ id: order.id, status: order.status, restoration_tier: order.restoration_tier }} cards={cards ?? []} />
 
       {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the email check above */}
       <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
