@@ -22,6 +22,7 @@ import { customerCardPill } from "@/components/account/card-status";
 import { CardPriceSheet } from "@/components/orders/card-price-sheet";
 import { loadCardSheet } from "@/lib/card-price-sheet-server";
 import { DropoffAppointmentCard } from "@/components/dropoff/appointment-card";
+import { TurnaroundBar } from "@/components/orders/turnaround-bar";
 import { canAccessOrder } from "@/lib/order-account-links";
 import { SwitchToDropoff } from "@/components/dropoff/switch-to-dropoff";
 import { dropoffSwitchEligibility } from "@/lib/dropoff/switch";
@@ -190,6 +191,9 @@ export default async function AccountOrderPage({
                 })}
               />
             </div>
+
+            {/* Turnaround: business days used of the tier's turnaround, the same bar as the tracking page (components/orders/turnaround-bar.tsx) */}
+            <TurnaroundBar order={order} cards={cardsResult.data ?? []} heading="label" />
 
             {/* Drop-off appointment, when a row exists (never for plain "dropoff"; address only once approved), after the owner check above */}
             <DropoffAppointmentCard orderId={order.id} paymentStatus={order.payment_status} />
