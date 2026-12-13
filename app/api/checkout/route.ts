@@ -140,6 +140,14 @@ async function createRestorationCheckout(request: Request) {
   const data = parsed.data;
   const admin = createAdminClient();
 
+  // Every card needs at least one photo, however the cards reach us (shipped
+  // or dropped off, paid online or in cash), as the cards step requires
+  // (cardProblems in components/order-builder/step-cards.tsx). The order's
+  // cards are always these; the cash list below only identifies the drop-off.
+  if (data.cards.some((c) => !c.photo_urls.some((u) => u.trim()))) {
+    return Response.json({ error: "Upload at least one photo of every card to continue.", code: "PHOTOS_REQUIRED" }, { status: 400 });
+  }
+
   // Drop-off (docs/dropoff/SPEC.md): a requested time and how they pay are
   // required; paying cash needs the card identification form. Gift cards are
   // only redeemed by the Stripe webhook, so they can't apply to a cash order.
