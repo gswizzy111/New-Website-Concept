@@ -407,6 +407,29 @@ export default async function OrderDetailPage({
         <p className="mt-2 text-[15px] text-ink-soft">Placed {new Date(order.created_at).toLocaleDateString()}</p>
       </div>
 
+      {/* Prepaid shipping label */}
+      {order.inbound_method === "buy_label" && order.status === "awaiting_cards" && !order.shipping_label_url && (
+        <div className="surface-sun rounded-[22px] p-5 sm:p-6">
+          <h2 className="mb-2 font-heading text-[1.75rem] leading-none font-black text-ink">Your Prepaid Shipping Label</h2>
+          <p className="text-[15px] text-ink">Your label is still being made. It will appear here and in your email shortly. If it isn&apos;t here within a few hours, reply to your order email and we&apos;ll send it right away.</p>
+        </div>
+      )}
+      {order.inbound_method === "buy_label" && order.shipping_label_url && (
+        <div className="surface-sun rounded-[22px] p-5 sm:p-6">
+          <h2 className="mb-2 font-heading text-[1.75rem] leading-none font-black text-ink">Your Prepaid Shipping Label</h2>
+          <p className="mb-5 text-[15px] text-ink">Print this label, attach it to your package, and drop it off at the carrier.</p>
+          <a
+            href={labelHref(order.id)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cta({ tone: "ink", size: "md" })}
+          >
+            <Download aria-hidden className="size-4" strokeWidth={2.25} />
+            Download Label (PDF)
+          </a>
+        </div>
+      )}
+
       {/* Status timeline ("View full timeline" in the progress block comes here; Updates follow) */}
       <div id="order-timeline" className={`${PANEL} scroll-mt-24`}>
         <h2 className={`${PANEL_TITLE} mb-5`}>Status</h2>
@@ -550,23 +573,6 @@ export default async function OrderDetailPage({
             ? trackingLink(order.tracking_number, order.outbound_carrier ?? null, order.outbound_tracking_url ?? null)
             : trackingLink(order.tracking_number)}
         />
-      )}
-
-      {/* Prepaid shipping label */}
-      {order.inbound_method === "buy_label" && order.shipping_label_url && (
-        <div className="surface-sun rounded-[22px] p-5 sm:p-6">
-          <h2 className="mb-2 font-heading text-[1.75rem] leading-none font-black text-ink">Your Prepaid Shipping Label</h2>
-          <p className="mb-5 text-[15px] text-ink">Print this label, attach it to your package, and drop it off at the carrier.</p>
-          <a
-            href={labelHref(order.id)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={cta({ tone: "ink", size: "md" })}
-          >
-            <Download aria-hidden className="size-4" strokeWidth={2.25} />
-            Download Label (PDF)
-          </a>
-        </div>
       )}
 
       {/* The packing slip to put in the package, while we wait for the cards */}
