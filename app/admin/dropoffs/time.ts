@@ -70,3 +70,32 @@ export function whenText(iso: string | null | undefined): string {
   if (!iso) return "";
   return new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: NY });
 }
+
+/** "2026-12" */
+export function isYm(value: string | undefined | null): value is string {
+  return !!value && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+/** The first day of a "YYYY-MM" month, n months later (n may be negative). */
+export function addMonths(ym: string, n: number): string {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1, 12));
+  return d.toISOString().slice(0, 7);
+}
+
+/** Days in a "YYYY-MM" month, as "YYYY-MM-DD". */
+export function monthDays(ym: string): string[] {
+  const [y, m] = ym.split("-").map(Number);
+  const count = new Date(Date.UTC(y, m, 0, 12)).getUTCDate();
+  return Array.from({ length: count }, (_, i) => `${ym}-${String(i + 1).padStart(2, "0")}`);
+}
+
+/** "December 2026" */
+export function monthLabel(ym: string): string {
+  return new Date(`${ym}-01T12:00:00Z`).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/** "Dec 12" */
+export function shortDay(ymd: string): string {
+  return new Date(`${ymd}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+}

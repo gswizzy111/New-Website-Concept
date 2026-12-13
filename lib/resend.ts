@@ -26,7 +26,11 @@ client.batch.create = ((payload, options) =>
 
 export const resend = client;
 
-const sender = process.env.FROM_EMAIL ?? "orders@restoracards.com";
+// FROM_EMAIL must be an address on a domain verified in Resend. The fallback
+// is the site's documented sender (CLAUDE.md: orders@thecarddoc1.com); the
+// old fallback (orders@restoracards.com) is another domain, which Resend
+// refuses unless it is verified, so a missing FROM_EMAIL stopped every email.
+const sender = process.env.FROM_EMAIL?.trim() || "orders@thecarddoc1.com";
 
 /** The bare sending address (orders@…), for mailto links and for telling
  * customers what to look for in their inbox. */

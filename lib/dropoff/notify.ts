@@ -9,8 +9,8 @@ import { getDropoffAddress } from "@/lib/dropoff/address";
 import { formatSlot } from "@/lib/dropoff/area";
 import { smsConfigured } from "@/lib/sms/config";
 import { toE164, maskPhone } from "@/lib/sms/phone";
-import { nextSendTime, sendWindowForState } from "@/lib/sms/quiet-hours";
 import { sendOneOffSms } from "@/lib/sms/outbox";
+import { dropoffNextSendTime, queueDropoffSms } from "@/lib/sms/dropoff-queue";
 import { dropoffSmsText, pickupSmsText, type DropoffSmsKind, type PickupSmsKind } from "@/lib/sms/templates";
 
 /**
@@ -20,22 +20,51 @@ import { dropoffSmsText, pickupSmsText, type DropoffSmsKind, type PickupSmsKind 
  * link). Each sends an email through Resend (checking `{ error }`) and, only
  * when the customer agreed to texts, a text logged in sms_messages.
  *
- * Texts: the outbox's queued kinds and its claim function only know order and
- * waitlist texts, so a drop-off text goes at once through sendOneOffSms (kind
- * 'reply', logged in sms_messages, opt-outs always checked) after this file
+ * Texts: inside texting hours a drop-off text goes at once through
+ * sendOneOffSms (kind 'reply', logged in sms_messages, opt-outs always
+ * checked) after this file
  * checks the consent itself (the appointment's sms_consent or a consent saved
- * with the order). Quiet hours: 9:00-20:00 in the customer's time zone from
- * the order's address state, else 12:00-20:00 New York (lib/sms/quiet-hours).
- * Outside them the text is skipped (there is no queued drop-off kind to hold
- * it in) and the email still goes; a reminder is never held past its slot.
+ * with the order). Texting hours (the owner, Dec 12 2026): 9:00 AM to 8:00 PM
+ * New York time, whatever the order's address. Outside them the text is held
+ * in sms_messages (kind 'dropoff', lib/sms/dropoff-queue.ts) and the send job
+ * sends it at the next 9:00 AM; a reminder is never held (it would arrive
+ * after the slot), its text is skipped and the email still goes.
  *
- * Never throws. Each function answers { email, sms }.
+ * Never throws. Each function answers what happened, with the address and
+ * number used and the exact reason when something didn't go, so the admin
+ * sees it (app/api/admin/dropoffs/shared.ts deliveryReport()).
  */
 
 export type DropoffNotifyResult = {
   email: "ok" | "error";
-  sms: "queued" | "skipped" | "error";
+  /** queued: handed to Telnyx now; held: saved to go at smsSendAt (texting hours); skipped: not texted (smsNote says why). */
+  sms: "queued" | "held" | "skipped" | "error";
+  /** The address the email went (or tried to go) to. */
+  emailTo: string;
+  /** Resend's own words when the email failed. */
+  emailError: string | null;
+  /** The number texted (E.164), when there is one we can text. */
+  smsTo: string | null;
+  /** Why the text was skipped or failed. */
+  smsNote: string | null;
+  /** When a held text goes (ISO). */
+  smsSendAt: string | null;
 };
+
+type EmailOutcome = { status: DropoffNotifyResult["email"]; to: string; error: string | null };
+type TextOutcome = { status: DropoffNotifyResult["sms"]; to: string | null; note: string | null; sendAt: string | null };
+
+function combine(email: EmailOutcome, sms: TextOutcome): DropoffNotifyResult {
+  return {
+    email: email.status,
+    sms: sms.status,
+    emailTo: email.to,
+    emailError: email.error,
+    smsTo: sms.to,
+    smsNote: sms.note,
+    smsSendAt: sms.sendAt,
+  };
+}
 
 /** The appointment fields these messages read (a dropoff_appointments row). */
 export type DropoffNotifyAppointment = {
@@ -106,46 +135,67 @@ async function hasTextConsent(appt: DropoffNotifyAppointment, phone: string): Pr
 
 async function sendText(
   appt: DropoffNotifyAppointment,
-  order: OrderFacts | null,
+  _order: OrderFacts | null,
   kind: DropoffSmsKind | PickupSmsKind,
   text: string,
   opts: { mustSendBefore?: Date } = {},
-): Promise<DropoffNotifyResult["sms"]> {
+): Promise<TextOutcome> {
+  const out = (status: TextOutcome["status"], to: string | null, note: string | null, sendAt: string | null = null): TextOutcome => ({ status, to, note, sendAt });
+  let to: string | null = null;
   try {
-    const to = toE164(appt.customer_phone ?? null);
-    if (!to) return "skipped";
-    if (PREVIEW_MODE || !smsConfigured()) return "skipped";
-    if (!(await hasTextConsent(appt, to))) return "skipped";
+    const raw = (appt.customer_phone ?? "").trim();
+    if (!raw) return out("skipped", null, "No phone number on this appointment.");
+    to = toE164(raw);
+    if (!to) return out("skipped", null, `${raw} isn't a US or Canada mobile number we can text.`);
+    if (PREVIEW_MODE) return out("skipped", to, "Preview mode never sends texts.");
+    if (!smsConfigured()) return out("skipped", to, "Texts aren't set up: TELNYX_API_KEY and TELNYX_FROM_NUMBER (+1XXXXXXXXXX) must be set in Netlify.");
+    if (!(await hasTextConsent(appt, to))) return out("skipped", to, "No text consent saved for this number.");
     const now = new Date();
-    if (opts.mustSendBefore && now >= opts.mustSendBefore) return "skipped";
-    // Quiet hours: never wait (no queued drop-off kind); a reminder that
-    // would have to wait past its slot is skipped either way
-    const next = nextSendTime(now, sendWindowForState(order?.state ?? "NJ"));
-    if (next) return "skipped";
+    if (opts.mustSendBefore && now >= opts.mustSendBefore) return out("skipped", to, "The appointment time has passed.");
+    // Texting hours: 9 AM to 8 PM Eastern. Outside them the text waits in the
+    // queue for the next 9 AM; a reminder can't wait (it would come after the slot)
+    const next = dropoffNextSendTime(now);
+    if (next) {
+      if (opts.mustSendBefore) return out("skipped", to, "Outside texting hours (9 AM to 8 PM Eastern).");
+      const q = await queueDropoffSms({
+        to,
+        text,
+        sendAfter: next,
+        orderId: appt.order_id,
+        appointmentId: appt.id || null,
+        createdBy: `${CREATED_BY}:${kind}`,
+      });
+      if (q.ok) return out("held", to, null, next.toISOString());
+      if (/opted out/i.test(q.error)) return out("skipped", to, q.error);
+      console.error(`[dropoff notify] ${kind} text to ${maskPhone(to)} not queued: ${q.error}`);
+      return out("error", to, q.error);
+    }
     const r = await sendOneOffSms({ to, text, kind: "reply", orderId: appt.order_id, createdBy: CREATED_BY, allowWithoutConsent: true });
-    if (r.ok) return "queued";
+    if (r.ok) return out("queued", to, null);
     // Opted out (STOP) is logged as skipped by sendOneOffSms
-    if (/opted out/i.test(r.error ?? "")) return "skipped";
+    if (/opted out/i.test(r.error ?? "")) return out("skipped", to, r.error);
     console.error(`[dropoff notify] ${kind} text to ${maskPhone(to)} failed: ${r.error}`);
-    return "error";
+    return out("error", to, r.error ?? "Telnyx refused the text.");
   } catch (err) {
     console.error(`[dropoff notify] ${kind} text failed:`, err);
-    return "error";
+    return out("error", to, err instanceof Error ? err.message : String(err));
   }
 }
 
-async function sendEmail(to: string, subject: string, html: string, what: string): Promise<DropoffNotifyResult["email"]> {
-  if (!to?.trim()) return "error";
+async function sendEmail(to: string, subject: string, html: string, what: string): Promise<EmailOutcome> {
+  const address = (to ?? "").trim();
+  if (!address) return { status: "error", to: "", error: "No email address on this appointment." };
+  if (!process.env.RESEND_API_KEY?.trim()) return { status: "error", to: address, error: "RESEND_API_KEY isn't set in Netlify, so no email can go out." };
   try {
-    const { error } = await resend.emails.send({ from: fromEmail, to: to.trim(), subject, html });
+    const { error } = await resend.emails.send({ from: fromEmail, to: address, subject, html });
     if (error) {
       console.error(`[dropoff notify] ${what} email: Resend refused it:`, error.message);
-      return "error";
+      return { status: "error", to: address, error: `Resend refused it: ${error.message}` };
     }
-    return "ok";
+    return { status: "ok", to: address, error: null };
   } catch (err) {
     console.error(`[dropoff notify] ${what} email failed:`, err);
-    return "error";
+    return { status: "error", to: address, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -224,7 +274,7 @@ export async function sendDropoffRequestReceived(appt: DropoffNotifyAppointment)
     sendEmail(appt.customer_email, `Drop-off request received: ${slot}`, html, "request received"),
     sendText(appt, order, "dropoff_received", dropoffSmsText("dropoff_received", { orderNumber: order?.order_number, slot })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** Approved: the exact address, date and time, what to bring and how payment works. */
@@ -255,7 +305,7 @@ export async function sendDropoffApproved(appt: DropoffNotifyAppointment): Promi
     sendEmail(appt.customer_email, `Drop-off confirmed: ${slot}`, html, "approved"),
     sendText(appt, order, "dropoff_approved", dropoffSmsText("dropoff_approved", { orderNumber: order?.order_number, slot, address, cashTotal: appt.payment === "cash" ? total ?? "the exact order total" : null })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** Declined: the slot is free again; a link to pick a new time, and a paid order isn't lost. */
@@ -277,7 +327,7 @@ export async function sendDropoffDeclined(appt: DropoffNotifyAppointment, resche
     sendEmail(appt.customer_email, "Please pick a new drop-off time", html, "declined"),
     sendText(appt, order, "dropoff_declined", dropoffSmsText("dropoff_declined", { slot, paid, rescheduleUrl })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** 30 minutes before: time, exact address and payment reminder. The text is skipped if it can't go before the slot. */
@@ -306,7 +356,7 @@ export async function sendDropoffReminder(appt: DropoffNotifyAppointment): Promi
       { mustSendBefore: Number.isFinite(start.getTime()) ? start : new Date() },
     ),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 // ── Pickup in Ridgewood (lib/pickup.ts) ──────────────────────────────────────
@@ -346,7 +396,7 @@ export async function sendPickupReady(
     sendEmail(order.customer_email, "Your cards are ready for pickup", html, "pickup ready"),
     sendText(appt, facts, "pickup_ready", pickupSmsText("pickup_ready", { orderNumber: number, url: requestUrl })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** A pickup time was requested: what we got and that we'll confirm. Never the address. */
@@ -364,7 +414,7 @@ async function sendPickupRequestReceived(appt: DropoffNotifyAppointment): Promis
     sendEmail(appt.customer_email, `Pickup request received: ${slot}`, html, "pickup request received"),
     sendText(appt, order, "pickup_received", pickupSmsText("pickup_received", { orderNumber: order?.order_number, slot })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** Approved: the exact address, date and time, and what to bring. */
@@ -385,7 +435,7 @@ async function sendPickupApproved(appt: DropoffNotifyAppointment): Promise<Dropo
     sendEmail(appt.customer_email, `Pickup confirmed: ${slot}`, html, "pickup approved"),
     sendText(appt, order, "pickup_approved", pickupSmsText("pickup_approved", { orderNumber: order?.order_number, slot, address })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** Declined: the slot is free again; a link to pick a new time. */
@@ -403,7 +453,7 @@ async function sendPickupDeclined(appt: DropoffNotifyAppointment, rescheduleUrl:
     sendEmail(appt.customer_email, "Please pick a new pickup time", html, "pickup declined"),
     sendText(appt, order, "pickup_declined", pickupSmsText("pickup_declined", { slot, url: rescheduleUrl })),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
 
 /** 30 minutes before: time and exact address. The text is skipped if it can't go before the slot. */
@@ -429,5 +479,5 @@ async function sendPickupReminder(appt: DropoffNotifyAppointment): Promise<Dropo
       { mustSendBefore: Number.isFinite(start.getTime()) ? start : new Date() },
     ),
   ]);
-  return { email, sms };
+  return combine(email, sms);
 }
