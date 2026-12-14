@@ -1,3 +1,4 @@
+import { getLiveTiers, tierTurnaround } from "@/lib/live-tiers";
 import type { Metadata } from "next";
 import Link from "next/link";
 import {
@@ -193,7 +194,17 @@ function InstagramNote() {
   return <span className="sr-only">on Instagram (opens in a new tab)</span>;
 }
 
-export default function HomePage() {
+export default async function HomePage() {
+  // Turnaround numbers in the FAQ follow the admin's current tier settings
+  const live = await getLiveTiers().catch(() => null);
+  const bronze = live?.find((t) => t.id === "regular");
+  const diamond = live?.find((t) => t.id === "elite");
+  const faq = FAQ.map((f) => ({
+    ...f,
+    a: f.a
+      .replace("2–3 months (Bronze)", `${bronze ? tierTurnaround(bronze) : "2–3 months"} (Bronze)`)
+      .replace("5–10 business days (Diamond)", `${diamond ? tierTurnaround(diamond) : "5–10 business days"} (Diamond)`),
+  }));
   const allCards = FAQ.find((f) => f.q === "What types of cards do you work on?")?.a;
   const [restoration, prep, kits] = SERVICES;
 
@@ -561,7 +572,7 @@ export default function HomePage() {
             </Link>
           </div>
           <div data-reveal className="border-t-2 border-ink">
-            {FAQ.map((item, i) => (
+            {faq.map((item, i) => (
               <details key={item.q} open={i === 0} className="group border-b border-ink/20">
                 <summary className="flex min-h-16 cursor-pointer list-none items-center gap-5 py-5 select-none [&::-webkit-details-marker]:hidden">
                   <span className="flex-1 text-lg font-extrabold leading-snug text-ink transition-colors duration-150 group-hover:text-cobalt md:text-xl">

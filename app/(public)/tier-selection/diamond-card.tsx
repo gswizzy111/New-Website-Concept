@@ -22,7 +22,9 @@ export function DiamondCard({
   slotsLeft,
   isSoldOut,
   restorationsOpen,
+  turnaround = "5–10 business days",
 }: {
+  turnaround?: string;
   slotsLeft: number | null;
   isSoldOut: boolean;
   restorationsOpen: boolean;
@@ -79,7 +81,7 @@ export function DiamondCard({
             <div className={FACT_ROW}>
               <dt className="label-caps text-[14px] text-on-dark-muted @min-[16.5rem]:self-center">Turnaround</dt>
               <dd className="font-bold text-white @min-[16.5rem]:text-right">
-                5–10 business days <span className="text-xs font-medium text-on-dark-muted">(est.)</span>
+                {turnaround} <span className="text-xs font-medium text-on-dark-muted">(est.)</span>
               </dd>
             </div>
             <div className={`${FACT_ROW} @min-[16.5rem]:items-center`}>

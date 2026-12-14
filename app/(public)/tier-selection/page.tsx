@@ -354,7 +354,7 @@ export default async function TierSelectionPage() {
     ...(eliteTier
       ? [{
           id: eliteTier.id,
-          node: <DiamondCard slotsLeft={eliteSlotsLeft} isSoldOut={eliteIsSoldOut} restorationsOpen={restorationsOpen} />,
+          node: <DiamondCard turnaround={eliteTier ? formatTurnaround(eliteTier) : undefined} slotsLeft={eliteSlotsLeft} isSoldOut={eliteIsSoldOut} restorationsOpen={restorationsOpen} />,
         }]
       : []),
   ]);
