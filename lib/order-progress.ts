@@ -169,10 +169,11 @@ export function buildOrderProgress(input: {
   const dayCards: DayCard[] = dated.map((b) => {
     const tier = daysFor(b.tier);
     const received = b.received_on as string;
-    // The bag's own turnaround (saved when it arrived) is the max; the tier's min is the early end
-    const max = b.turnaround_days ?? tier?.max ?? null;
+    // The tier's CURRENT turnaround (admin settings) wins, so a change there shows to
+    // customers at once; the bag's saved turnaround is only a fallback
+    const max = tier?.max ?? b.turnaround_days ?? null;
     const min = tier?.min != null && max != null ? Math.min(tier.min, max) : tier?.min ?? null;
-    const maxDate = isDay(b.due_date) ? b.due_date : max != null ? addBusinessDays(received, max, holidays) : null;
+    const maxDate = max != null ? addBusinessDays(received, max, holidays) : isDay(b.due_date) ? b.due_date : null;
     const minDate = min != null ? addBusinessDays(received, min, holidays) : null;
     if (minDate && (!earliest || minDate < earliest)) earliest = minDate;
     if (maxDate && (!latest || maxDate > latest)) latest = maxDate;

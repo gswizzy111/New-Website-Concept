@@ -121,8 +121,14 @@ export interface TierDbOverride {
 /** Merge a DB row's overrides on top of a hardcoded tier; null fields fall back to defaults. */
 export function applyDbOverride(tier: RestorationTier, row?: TierDbOverride | null): RestorationTier {
   if (!row) return tier;
+  const min = row.turnaround_min_days ?? tier.turnaround_min_days;
+  const max = row.turnaround_max_days ?? tier.turnaround_max_days;
+  // The hardcoded label describes the default days; once the admin sets other
+  // days, say the days they set (owner, Dec 13 2026)
+  const daysChanged = min !== tier.turnaround_min_days || max !== tier.turnaround_max_days;
   return {
     ...tier,
+    turnaround_label: daysChanged ? (min === max ? `${max} business days` : `${min}–${max} business days`) : tier.turnaround_label,
     name:                row.display_name         ?? tier.name,
     price_cents:         row.price_cents           ?? tier.price_cents,
     pricing_rate:        row.pricing_rate          ?? tier.pricing_rate,
