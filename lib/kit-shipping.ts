@@ -7,6 +7,7 @@ import {
   CustomsDeclarationEelPfcEnum,
 } from "shippo/models/components";
 import type { ShippingAddress } from "@/lib/shipping-address";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 
 /**
  * Kit shipping is priced from live carrier rates for the customer's address
@@ -143,7 +144,7 @@ export async function quoteKitRates(opts: {
   const handling = handlingFor(a.country);
   const seen = new Set<string>();
   return [...(shipment.rates ?? [])]
-    .filter((r) => parseFloat(r.amount) > 0)
+    .filter((r) => parseFloat(r.amount) > 0 && offeredAtCheckout(r.provider))
     .sort((x, y) => parseFloat(x.amount) - parseFloat(y.amount))
     .filter((r) => {
       const key = `${r.provider}|${r.servicelevel?.name ?? ""}`;
@@ -204,6 +205,7 @@ function sameParcel(quoted: unknown, expected: ReturnType<typeof kitParcel>): bo
 export async function verifyKitRate(rateId: string, address: ShippingAddress, expectedParcel?: ReturnType<typeof kitParcel>): Promise<KitRate | null> {
   try {
     const rate = await shippo.rates.get(rateId);
+    if (!offeredAtCheckout(rate.provider)) return null;
     const shipment = await shippo.shipments.get(rate.shipment);
     const to = shipment.addressTo;
     const sameAddress = norm(to?.street1) === norm(address.street1)

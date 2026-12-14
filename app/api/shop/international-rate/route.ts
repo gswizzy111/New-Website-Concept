@@ -1,5 +1,6 @@
 import { shippo, businessAddress } from "@/lib/shippo";
 import { WeightUnitEnum, DistanceUnitEnum } from "shippo/models/components";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 
 const BOX_KEYWORDS = ["official", "essential", "clamp"];
 
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
     });
 
     const rates = [...(shipment.rates ?? [])]
-      .filter((r) => parseFloat(r.amount) > 0)
+      .filter((r) => parseFloat(r.amount) > 0 && offeredAtCheckout(r.provider))
       .sort((a, b) => parseFloat(a.amount) - parseFloat(b.amount))
       .slice(0, 5)
       .map((r) => ({
