@@ -1,6 +1,7 @@
 import "server-only";
 import { shippo as shippoSdk, businessAddress } from "@/lib/shippo";
 import { ratesWithPaidService } from "@/lib/paid-shipping-rate";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 import { shippoRateInfo } from "@/lib/tracking-carrier";
 import type { ShipRate } from "@/lib/intake/shipping/types";
 
@@ -234,7 +235,10 @@ export async function getReturnRates(
     async: false,
   });
 
-  const rates = ratesWithPaidService(shipment.rates ?? [], paidServiceOf(order))
+  // Carriers hidden at checkout can't buy labels either (UPS: the connected
+  // account is refused), so they're left out here too. A customer who paid for
+  // one then gets the cheapest rate that can be bought.
+  const rates = ratesWithPaidService((shipment.rates ?? []).filter((r) => offeredAtCheckout(r.provider)), paidServiceOf(order))
     .map(({ rate: r, paid }) => ({
       objectId: r.objectId,
       provider: r.provider,
@@ -331,7 +335,7 @@ export async function purchaseReturnLabel(
         async: false,
       });
 
-      const rates = (shipment.rates ?? []).sort(
+      const rates = (shipment.rates ?? []).filter((r) => offeredAtCheckout(r.provider)).sort(
         (a, b) => parseFloat(a.amount) - parseFloat(b.amount)
       );
 
