@@ -5556,7 +5556,8 @@ Object.assign(SCENARIOS, LABELS_ANY_SCENARIOS);
 // match by eye, then ONE button: "Buy return label" (POST {} = what the customer paid for),
 // "Print label" + "Mark shipped", or the tracking once it has shipped. Shippo is the harness's
 // fake (harness/mock-shippo.mjs, turned on in packSetup): USPS Ground Advantage $5.40, USPS
-// Priority Mail $9.85 (what CD-2549 paid for, set up here), UPS Ground $12.10.
+// Priority Mail $9.85 (what CD-2549 paid for, set up here), UPS Ground $12.10 (never offered:
+// UPS is hidden because its account can't buy labels, lib/checkout-carriers.ts).
 
 const PK_CUSTOMER = "Test Customer A";
 const PK_EMAIL = "test.customer.a@example.com";
@@ -5914,24 +5915,24 @@ const PACK_SCENARIOS = {
       const pk = flat(await page.getByRole("region", { name: "This order's packages" }).innerText());
       assert(pk.includes("CD-2549-P") && pk.includes(tracking.P) && /This bag/.test(pk) && /1 of 2 packages shipped/.test(pk), `packages: "${pk}"`);
     });
-    await s.step('CD-2549-G: "Choose another rate" lists 3 rates (Priority Mail marked "Customer paid" and picked); UPS Ground chosen -> that label', async () => {
+    await s.step('CD-2549-G: "Choose another rate" lists 2 rates, no UPS (Priority Mail marked "Customer paid" and picked); Ground Advantage chosen -> that label', async () => {
       await PK_UI.chooseRate(page).click();
       const paid = PK_UI.rateRadio(page, /USPS Priority Mail/);
       await paid.waitFor({ timeout: 60_000 });
-      eq(await page.getByRole("radio").count(), 3, "rates offered");
+      eq(await page.getByRole("radio").count(), 2, "rates offered (UPS can't buy labels, so it isn't offered)");
       assert(await paid.isChecked(), "the paid rate isn't picked first");
       const paidRow = flat(await page.locator("label").filter({ has: paid }).innerText());
       assert(/Customer paid/.test(paidRow), `paid row: "${paidRow}"`);
-      await PK_UI.rateRadio(page, /UPS Ground/).check();
+      await PK_UI.rateRadio(page, /Ground Advantage/).check();
       const r = await pkTapPost(page, PK_UI.buyChosen(page), ROUTES.shipLabelApi(bagId("CD-2549-G")));
       eq(r.status, 200, `HTTP (${JSON.stringify(r.body).slice(0, 200)})`);
       assert(typeof r.sent?.rateObjectId === "string" && r.sent.rateObjectId, `sent ${JSON.stringify(r.sent)}`);
       tracking.G = r.body.shipment.trackingNumber;
       const d = await dump();
       const tx = pkGoodTx(d).at(-1);
-      eq([tx.rate, tx.provider, tx.service], [r.sent.rateObjectId, "UPS", "Ground"], "the rate bought");
+      eq([tx.rate, tx.provider, tx.service], [r.sent.rateObjectId, "USPS", "Ground Advantage"], "the rate bought");
       const txt = await pkStepSays(page, /^Label bought/);
-      assert(txt.includes("UPS Ground · $12.10"), `step: "${txt}"`);
+      assert(txt.includes("USPS Ground Advantage · $5.40"), `step: "${txt}"`);
       assert(tracking.G !== tracking.P, "the two bags got the same tracking number");
       eq(pkOrder(d.tables).return_label_url, d.tables.bag_shipments.find((x) => x.bag_id === bagId("CD-2549-P")).label_url, "the order's return label stays the first bag's");
     }, { critical: true });

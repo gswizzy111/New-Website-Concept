@@ -554,6 +554,23 @@ test("the shared purchase is the order page's: same requests for the same input"
   assert.deepEqual(lost, { ok: false, status: 500, error: "Failed to purchase label: socket hang up", definite: false });
 });
 
+test("UPS is never offered or bought for a return label, even when the customer paid for UPS Ground (CD-2539)", async () => {
+  // Shippo quotes UPS too (the cheapest here), but the connected UPS account is refused (120121)
+  const withUps = fakeShippo();
+  const create = withUps.port.createShipment;
+  withUps.port.createShipment = async (input) => {
+    const s = await create(input);
+    return { rates: [{ objectId: "rate_ups_ground", provider: "UPS", amount: "4.90", currency: "USD", estimatedDays: 3, servicelevel: { name: "Ground", token: "ups_ground" } }, ...(s.rates ?? [])] };
+  };
+  const order = { ship_from_address: US, customer_name: "Pat Reyes", inbound_carrier: "UPS", inbound_service_level: "Ground" };
+  const q = await label.getReturnRates({ order, customsCards: async () => [] }, withUps.port);
+  assert.ok(q.ok);
+  assert.deepEqual(q.rates.map((r) => [r.provider, r.service, r.paid]), [["USPS", "Ground Advantage", false], ["USPS", "Priority Mail", false]]);
+  // International: a rate that's gone falls back to the cheapest that can be bought, never UPS
+  const i = await label.purchaseReturnLabel({ order: { ...order, ship_from_address: CA }, rateObjectId: "gone", insuranceCents: 0, customsCards: async () => [] }, withUps.port);
+  assert.ok(i.ok && i.carrier.provider === "USPS" && i.carrier.service === "Ground Advantage");
+});
+
 test("pure rules: insurance share, packages to show, every bag shipped", () => {
   const v = (cents: number | null) => ({ estimated_value_cents: cents });
   const ins = { insurance_type: "round_trip", insurance_declared_value_cents: 60000 };
