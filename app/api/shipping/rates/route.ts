@@ -1,4 +1,5 @@
 import { shippo, businessAddress } from "@/lib/shippo";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 
 export async function POST(request: Request) {
   const body = await request.json();
@@ -95,7 +96,8 @@ export async function POST(request: Request) {
     const shipment = await shippo.shipments.create(shipmentPayload);
 
     const rates = (shipment.rates ?? [])
-      .filter((r) => r.objectId && r.amount)
+      // Carriers hidden at checkout (lib/checkout-carriers.ts) are left out before the 5 cheapest are picked
+      .filter((r) => r.objectId && r.amount && offeredAtCheckout(r.provider))
       .sort((a, b) => parseFloat(a.amount) - parseFloat(b.amount))
       .slice(0, 5)
       .map((r) => ({

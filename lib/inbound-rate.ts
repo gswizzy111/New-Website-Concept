@@ -1,4 +1,5 @@
 import { shippo, businessAddress } from "@/lib/shippo";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 
 const zip5 = (z: string | null | undefined) => (z ?? "").replace(/\D/g, "").slice(0, 5);
 
@@ -17,6 +18,8 @@ export async function shippingRate(
 ): Promise<{ amountCents: number; carrier: string; serviceLevel: string } | null> {
   try {
     const rate = await shippo.rates.get(rateId);
+    // A carrier hidden at checkout (an old quote still open in a tab) is refused like an expired quote
+    if (!offeredAtCheckout(rate.provider)) return null;
     const shipment = await shippo.shipments.get(rate.shipment);
     const [shop, customer] = direction === "in"
       ? [shipment.addressTo, shipment.addressFrom]
