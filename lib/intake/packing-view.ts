@@ -6,6 +6,7 @@ import type { ShipCheckCard, ShipCheckResponse } from "@/lib/intake/tracking/typ
 import { packCodePath } from "@/lib/intake/codes";
 import { cardOutPhrase, isBackInBag } from "@/lib/intake/tracking/bag-home";
 import { trackingLink } from "@/lib/tracking-carrier";
+import { HIDDEN_CHECKOUT_CARRIERS } from "@/lib/checkout-carriers";
 
 /**
  * The packing page (app/admin/receiving/pack/[code], one bag: "ship each bag
@@ -216,6 +217,9 @@ export function defaultRate(rates: readonly ShipRate[]): ShipRate | null {
 
 /** Under "Buy return label": what one tap buys, before the rates are asked for. */
 export function oneTapText(paidService: string | null): string {
+  // A carrier hidden at checkout can't buy labels (lib/checkout-carriers.ts), so the cheapest other rate is bought
+  const hidden = paidService ? HIDDEN_CHECKOUT_CARRIERS.find((c) => paidService.toUpperCase().startsWith(`${c.toUpperCase()} `)) : undefined;
+  if (paidService && hidden) return `Buys the cheapest USPS rate. The customer paid for ${paidService}, but ${hidden} labels can't be bought right now.`;
   return paidService
     ? `Buys ${paidService}, what the customer paid for.`
     : "Buys the cheapest rate (the order has no shipping service saved).";

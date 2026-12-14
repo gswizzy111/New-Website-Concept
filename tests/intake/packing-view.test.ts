@@ -124,6 +124,8 @@ test("one tap buys the paid service, else the cheapest (rates come cheapest firs
   assert.equal(defaultRate([]), null);
   assert.equal(oneTapText("USPS Priority Mail"), "Buys USPS Priority Mail, what the customer paid for.");
   assert.match(oneTapText(null), /cheapest rate/);
+  assert.equal(oneTapText("UPS Ground"), "Buys the cheapest USPS rate. The customer paid for UPS Ground, but UPS labels can't be bought right now.");
+  assert.equal(oneTapText("USPS Ground Advantage"), "Buys USPS Ground Advantage, what the customer paid for.", "USPS isn't mistaken for UPS");
 });
 
 test("ship-to is city, state, country; nothing when there's no address", () => {
