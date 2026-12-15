@@ -6,7 +6,12 @@ import type { KitShipBreakdown, KitShipRow } from "@/lib/kit-ship-breakdown";
  * orders waiting to ship need ("11× The Official Card Doc Restoration Kit"),
  * kits first, with the orders each is in. lib/kit-ship-breakdown.ts adds it up.
  */
-export function KitsToShip({ breakdown }: { breakdown: KitShipBreakdown }) {
+/** The anchor of a kit order's row on Kits That Have to Go Out: "K1201" -> "order-K1201". */
+export function kitOrderAnchor(label: string): string {
+  return `order-${label.replace(/^#/, "")}`;
+}
+
+export function KitsToShip({ breakdown, linkOrders = false }: { breakdown: KitShipBreakdown; linkOrders?: boolean }) {
   const { kits, other, orderCount, itemCount } = breakdown;
 
   if (orderCount === 0) {
@@ -33,13 +38,13 @@ export function KitsToShip({ breakdown }: { breakdown: KitShipBreakdown }) {
         </AdminLink>
       </div>
 
-      {kits.length > 0 && <BreakdownList id="kits" title="Kits" rows={kits} />}
-      {other.length > 0 && <BreakdownList id="other" title="Tools and supplies" rows={other} />}
+      {kits.length > 0 && <BreakdownList id="kits" title="Kits" rows={kits} linkOrders={linkOrders} />}
+      {other.length > 0 && <BreakdownList id="other" title="Tools and supplies" rows={other} linkOrders={linkOrders} />}
     </div>
   );
 }
 
-function BreakdownList({ id, title, rows }: { id: string; title: string; rows: KitShipRow[] }) {
+function BreakdownList({ id, title, rows, linkOrders }: { id: string; title: string; rows: KitShipRow[]; linkOrders: boolean }) {
   const total = rows.reduce((n, r) => n + r.quantity, 0);
   return (
     <section aria-labelledby={`to-ship-${id}`} className="bg-white rounded-xl border border-border overflow-hidden">
@@ -59,7 +64,15 @@ function BreakdownList({ id, title, rows }: { id: string; title: string; rows: K
                 {r.size && <span className="ml-2 inline-block text-xs font-bold px-2 py-0.5 rounded-full bg-secondary text-foreground align-middle">{r.size}</span>}
               </p>
               <p className="text-xs text-muted-foreground mt-1 break-words">
-                {r.orders === 1 ? "1 order" : `${r.orders} orders`}: {r.orderNumbers.join(", ")}
+                {r.orders === 1 ? "1 order" : `${r.orders} orders`}:{" "}
+                {linkOrders
+                  ? r.orderNumbers.map((label, i) => (
+                      <span key={label}>
+                        {i > 0 && ", "}
+                        <a href={`#${kitOrderAnchor(label)}`} className="font-semibold text-primary hover:underline">{label}</a>
+                      </span>
+                    ))
+                  : r.orderNumbers.join(", ")}
               </p>
             </div>
           </li>
