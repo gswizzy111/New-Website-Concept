@@ -33,7 +33,7 @@ import { SYSTEM_ACTOR } from "@/lib/event-by";
 /** The statuses an order is auto-completed from (the in-shop ones before Completed). */
 export const AUTO_COMPLETE_FROM = ["received", "in_progress"] as const;
 /** payment_status values that count as paid (a partial refund keeps 'paid'). */
-const PAID = ["paid", "partially_refunded"];
+export const PAID = ["paid", "partially_refunded"];
 
 export type AutoCompleteReason =
   /** Some non-refunded card isn't done yet (or still on its way). */

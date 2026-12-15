@@ -8,7 +8,7 @@ import type { TrackBagPlace } from "@/lib/intake/tracking/types";
 import { CARD_UNDONE_EVENT, cardsLine, doneLines, logCardLines } from "@/lib/intake/card-history";
 
 export type ToggleCardResult =
-  | { ok: true; completed: boolean; orderCompletion?: OrderAutoComplete; bagPlaces?: TrackBagPlace[]; unbinned?: TrackBagPlace[] }
+  | { ok: true; completed: boolean; already?: true; orderCompletion?: OrderAutoComplete; bagPlaces?: TrackBagPlace[]; unbinned?: TrackBagPlace[] }
   | { ok: false; status: number; error: string };
 
 /**
@@ -26,9 +26,11 @@ export type ToggleCardResult =
  * done (owner, Nov 29 2026: the order page shows "Refunded" in place of its
  * toggle): 409 REFUNDED_NO_STEP_TEXT, nothing written; nor is a DO NOT WORK /
  * DNG card (409 DNG_NO_STEP_TEXT: it isn't worked on). Admin access is
- * checked by the route.
+ * checked by the route. `onlyDone` (Jarvis, lib/jarvis.ts): only ever marks
+ * done; a card that is done already is left as it is (`already: true`,
+ * nothing written).
  */
-export async function toggleCardCompletion(admin: SupabaseClient, input: { cardId: string; by: string | null }): Promise<ToggleCardResult> {
+export async function toggleCardCompletion(admin: SupabaseClient, input: { cardId: string; by: string | null; onlyDone?: true }): Promise<ToggleCardResult> {
   const id = input.cardId;
 
   // Read current value
@@ -42,6 +44,8 @@ export async function toggleCardCompletion(admin: SupabaseClient, input: { cardI
     console.error("[card complete] fetch error:", fetchErr);
     return { ok: false, status: fetchErr ? 500 : 404, error: fetchErr?.message ?? "Card not found" };
   }
+
+  if (input.onlyDone && card.completed) return { ok: true, completed: true, already: true };
 
   const newState = !card.completed;
   // Refunded or DO NOT WORK / DNG: not worked on, so never marked done (a page from before still shows the toggle)

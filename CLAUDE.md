@@ -203,6 +203,13 @@ Rules for this repo:
   restoration bulk pricing (`lib/bulk-pricing.ts`, 10+ cards 10%, 20+ 15%) on
   the per-card prep fee of every card (including 2%-of-value cards); add-ons
   and shipping never are.
+- **Jarvis** (the owner's voice assistant, `lib/jarvis.ts`) can do one thing:
+  mark a card done. `/api/jarvis/cards/[id]/done` GET says what the card is and
+  whether that completes the order; POST does the order page's Done through
+  `toggleCardCompletion` with `onlyDone` (it never un-marks). Its key is on the
+  owner's computer; the site holds only the SHA-256 (`JARVIS_KEY_SHA256` in
+  Netlify; delete it and redeploy to turn Jarvis off). No other route accepts
+  the key. Tests: `tests/intake/jarvis-done.test.ts`.
 - **Migrations `20261027_*.sql`** are additive and rerunnable; apply them to
   production before the code (`attempt_limits` before `security_data`). A new
   function in `public` sets its own `search_path`.
