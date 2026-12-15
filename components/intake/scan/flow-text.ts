@@ -1,6 +1,6 @@
 import { REFUNDED_CARD_NOTE } from "@/lib/card-refund-badge";
 import { DNG_LABEL, DNG_NOTE, DNG_NO_STEP_TEXT, dngPlaceText } from "@/lib/intake/no-work";
-import { isDay, nyToday } from "@/lib/intake/business-days";
+import { businessDaysToDue, isDay, nyToday } from "@/lib/intake/business-days";
 import { filingLetter } from "@/lib/intake/filing-letter";
 import { doneCardPlaceText, nextStepAfter } from "@/lib/intake/stage-plan";
 import { bagPlaceText, cardOutPhrase, doneCountText, isBackInBag, putBackSentence } from "@/lib/intake/tracking/bag-home";
@@ -315,15 +315,17 @@ export function shortDay(day: string, today: string): string {
 }
 
 /**
- * The card's due date with how long is left: "Due Mon Dec 7 · 3 days left",
- * "· 1 day left", "· today", "· 1 day late", "· 3 days late" (`late`: past
- * due). "No due date" without one. `today` is New York's day.
+ * The card's due date with how long is left, in business days (weekends and
+ * holidays don't count): "Due Mon Dec 7 · 3 business days left", "· 1 business
+ * day left", "· today", "· 1 business day late", "· 3 business days late"
+ * (`late`: past due). "No due date" without one. `today` is New York's day.
  */
 export function dueLine(day: string | null | undefined, today: string = nyToday()): { text: string; late: boolean } {
   if (!isDay(day)) return { text: "No due date", late: false };
-  const n = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
-  const when = n === 0 ? "today" : n > 0 ? `${n} day${n === 1 ? "" : "s"} left` : `${-n} day${n === -1 ? "" : "s"} late`;
-  return { text: `Due ${shortDay(day, today)} · ${when}`, late: n < 0 };
+  const n = businessDaysToDue(day, today);
+  const bd = (k: number) => `${k} business day${k === 1 ? "" : "s"}`;
+  const when = day === today ? "today" : n > 0 ? `${bd(n)} left` : n === 0 ? "under 1 business day left" : `${bd(-n)} late`;
+  return { text: `Due ${shortDay(day, today)} · ${when}`, late: day < today };
 }
 
 /** How long, in words: "2 days", "1 day", "5 hours", "12 minutes", "1 minute"; null under a minute. */

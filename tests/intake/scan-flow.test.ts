@@ -661,8 +661,15 @@ test("a search with close matches: listed under the exact ones, never picked on 
 test("the picked card's words: details with the variation, due, where it is and for how long", () => {
   assert.equal(cardDetails({ year: "1999", set: "Base Set", number: "4/102", variation: "1st Edition" }), "1999 · Base Set · #4/102 · 1st Edition");
   assert.equal(cardDetails({ year: null, set: null, number: "#4", variation: null }), "#4");
-  assert.equal(dueLine("2026-12-07", "2026-12-04").text, "Due Mon Dec 7 · 3 days left");
-  assert.deepEqual(dueLine("2026-12-07", "2026-12-10"), { text: "Due Mon Dec 7 · 3 days late", late: true });
+  // Business days: Fri Dec 4 to Mon Dec 7 is 1 (the weekend doesn't count)
+  assert.equal(dueLine("2026-12-07", "2026-12-04").text, "Due Mon Dec 7 · 1 business day left");
+  assert.equal(dueLine("2026-12-07", "2026-12-02").text, "Due Mon Dec 7 · 3 business days left");
+  assert.deepEqual(dueLine("2026-12-07", "2026-12-10"), { text: "Due Mon Dec 7 · 3 business days late", late: true });
+  // Due Friday: 1 business day late over the weekend and on Monday
+  assert.deepEqual(dueLine("2026-12-04", "2026-12-05"), { text: "Due Fri Dec 4 · 1 business day late", late: true });
+  assert.deepEqual(dueLine("2026-12-04", "2026-12-07"), { text: "Due Fri Dec 4 · 1 business day late", late: true });
+  // Christmas (a holiday) doesn't count: due Thu Dec 24, Mon Dec 28 is 1 business day late
+  assert.equal(dueLine("2026-12-24", "2026-12-28").text, "Due Thu Dec 24 · 1 business day late");
   assert.equal(dueLine("2026-12-07", "2026-12-07").text, "Due Mon Dec 7 · today");
   assert.equal(dueLine(null).text, "No due date");
   const now = Date.parse("2026-11-26T15:00:00Z");

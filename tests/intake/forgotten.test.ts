@@ -224,6 +224,10 @@ test("(d) a bag past its due date with cards not done", () => {
   assert.equal(bagPastDue({ dueDate: "2026-12-07", orderStatus: "completed", openCards: 1 }, "2026-12-10"), null, "finished order is (a)");
   assert.equal(bagPastDue({ dueDate: "2026-12-07", orderStatus: "cancelled", openCards: 1 }, "2026-12-10"), null);
   assert.equal(bagPastDue({ dueDate: "2026-11-30", orderStatus: "received", openCards: 1 }, "2026-12-01"), 1, "across a month");
+  // Business days: due Fri Dec 4 is 1 business day overdue on Sat and Mon, 2 on Tue
+  assert.equal(bagPastDue({ dueDate: "2026-12-04", orderStatus: "received", openCards: 1 }, "2026-12-05"), 1, "weekend");
+  assert.equal(bagPastDue({ dueDate: "2026-12-04", orderStatus: "received", openCards: 1 }, "2026-12-07"), 1, "weekend skipped");
+  assert.equal(bagPastDue({ dueDate: "2026-12-04", orderStatus: "received", openCards: 1 }, "2026-12-08"), 2);
 });
 
 // ── ship check ─────────────────────────────────────────────────────────────

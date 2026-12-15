@@ -1,4 +1,4 @@
-import { isDay, nyToday } from "@/lib/intake/business-days";
+import { businessDaysToDue, DEFAULT_HOLIDAY_SET, isDay, nyToday } from "@/lib/intake/business-days";
 
 // Dates on the tracking pages (card, bag, completed). Stored days
 // ('YYYY-MM-DD': received_on, due_date) are calendar days and are shown as
@@ -35,18 +35,20 @@ export function nyDate(iso: string | null | undefined): string {
   return new Date(iso).toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric" });
 }
 
-/** Whole calendar days from today (New York) to `day`: negative when past. */
-export function daysUntil(day: string | null | undefined): number | null {
+/**
+ * Business days from today (New York) to `day` (lib/intake/business-days.ts
+ * businessDaysToDue): negative when past, at least -1 once it is.
+ */
+export function daysUntil(day: string | null | undefined, holidays: ReadonlySet<string> = DEFAULT_HOLIDAY_SET): number | null {
   if (!isDay(day)) return null;
-  const ms = Date.parse(`${day}T00:00:00Z`) - Date.parse(`${nyToday()}T00:00:00Z`);
-  return Math.round(ms / 86_400_000);
+  return businessDaysToDue(day, nyToday(), holidays);
 }
 
-/** "Due today", "Due in 3 days", "2 days overdue". */
-export function dueHint(day: string | null | undefined): string | null {
-  const n = daysUntil(day);
+/** "Due today", "Due in 3 business days", "2 business days overdue". */
+export function dueHint(day: string | null | undefined, holidays: ReadonlySet<string> = DEFAULT_HOLIDAY_SET): string | null {
+  const n = daysUntil(day, holidays);
   if (n === null) return null;
-  if (n === 0) return "Due today";
-  if (n > 0) return `Due in ${n} day${n === 1 ? "" : "s"}`;
-  return `${-n} day${n === -1 ? "" : "s"} overdue`;
+  if (n === 0) return day === nyToday() ? "Due today" : "Due in under 1 business day";
+  if (n > 0) return `Due in ${n} business day${n === 1 ? "" : "s"}`;
+  return `${-n} business day${n === -1 ? "" : "s"} overdue`;
 }

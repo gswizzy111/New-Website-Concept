@@ -3,8 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  DEFAULT_HOLIDAYS, addBusinessDays, businessDaysBetween, holidaySet, isBusinessDay, isDay, isWeekend, nyToday, toNyDate,
+  DEFAULT_HOLIDAYS, addBusinessDays, businessDaysBetween, businessDaysOverdue, businessDaysToDue, holidaySet, isBusinessDay, isDay, isWeekend, nyToday, toNyDate,
 } from "@/lib/intake/business-days";
+import { dueInfo } from "@/app/admin/receiving/bags/_components/bag-bits";
 import { computeDueDate } from "@/lib/intake/due-dates";
 
 const THANKSGIVING = new Set(["2026-11-26"]);
@@ -83,4 +84,32 @@ test("computeDueDate: calculated, needs review, missing received date, historica
     { due_date: null, due_status: "missing_received_date", turnaround_days: 15 });
   assert.deepEqual(computeDueDate({ receivedOn: "2026-11-15", turnaroundDays: 15, holidays: THANKSGIVING, historical: true }),
     { due_date: "2026-12-07", due_status: "needs_review", turnaround_days: 15 });
+});
+
+test("overdue counts business days: weekends and holidays don't add to it", () => {
+  // Due Fri Dec 4 2026
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-04", ALL), 0, "due today is not overdue");
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-03", ALL), 0, "not due yet");
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-05", ALL), 1, "Saturday: 1, never 0 once past");
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-06", ALL), 1, "Sunday");
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-07", ALL), 1, "Monday");
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-08", ALL), 2, "Tuesday");
+  assert.equal(businessDaysOverdue("2026-12-04", "2026-12-14", ALL), 6, "a week later");
+  // Christmas Fri Dec 25 is a holiday: due Thu Dec 24, Mon Dec 28 is 1 late
+  assert.equal(businessDaysOverdue("2026-12-24", "2026-12-28", ALL), 1);
+  // Signed: left (positive), today (0), overdue (negative)
+  assert.equal(businessDaysToDue("2026-12-07", "2026-12-04", ALL), 1, "Fri to Mon is 1 business day left");
+  assert.equal(businessDaysToDue("2026-12-04", "2026-12-04", ALL), 0);
+  assert.equal(businessDaysToDue("2026-12-04", "2026-12-08", ALL), -2);
+});
+
+test("the bags board says overdue in business days", () => {
+  const base = { dueStatus: "calculated" as const, complete: false, holidays: ALL };
+  const sat = dueInfo({ ...base, dueDate: "2026-12-04", today: "2026-12-05" });
+  assert.equal(sat.kind, "overdue");
+  assert.equal(sat.daysOverdue, 1);
+  assert.equal(sat.hint, "Overdue 1 business day");
+  assert.equal(dueInfo({ ...base, dueDate: "2026-12-04", today: "2026-12-08" }).hint, "Overdue 2 business days");
+  assert.equal(dueInfo({ ...base, dueDate: "2026-12-07", today: "2026-12-04" }).hint, "1 business day left");
+  assert.equal(dueInfo({ ...base, dueDate: "2026-12-04", today: "2026-12-04" }).hint, "Due today");
 });

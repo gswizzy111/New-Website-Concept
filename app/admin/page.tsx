@@ -8,7 +8,10 @@ import { RefundRequestsTab } from "./refund-requests-tab";
 import { pendingRefundRequestCount } from "@/lib/refund-requests";
 import { CardSearch } from "./card-search";
 import { Suspense } from "react";
-import type { RestorationTierId } from "@/lib/restoration-tiers";
+import { RESTORATION_TIERS, type RestorationTierId } from "@/lib/restoration-tiers";
+import { addBusinessDays, businessDaysBetween, businessDaysToDue, DEFAULT_HOLIDAY_SET } from "@/lib/intake/business-days";
+import { loadHolidays, loadTurnarounds } from "@/lib/intake/due-dates";
+import { normalizeTier } from "@/lib/intake/codes";
 import { cachedTrackingStatus, type TrackingSnapshot } from "@/lib/tracking-cache";
 import { SyncTrackingButton } from "./sync-tracking-button";
 import { SyncDeliveredButton } from "./sync-delivered-button";
@@ -87,40 +90,30 @@ function nyDay(iso: string): string {
   return etToday(new Date(iso));
 }
 
-function isWeekday(day: string): boolean {
-  const w = new Date(`${day}T12:00:00Z`).getUTCDay();
-  return w !== 0 && w !== 6;
+/**
+ * The Fulfillment Queue's day rules: each tier's max turnaround from Store
+ * Settings (restoration_settings, prep from store_config) and the
+ * business_holidays list, so "Biz Days In" / "Biz Days Left" and the due
+ * order count business days the same way the bag tracking does
+ * (lib/intake/business-days.ts).
+ */
+type QueueDayRules = { turnarounds: Record<string, number | null>; holidays: ReadonlySet<string> };
+
+async function loadQueueDayRules(admin: ReturnType<typeof createAdminClient>): Promise<QueueDayRules> {
+  const [turnarounds, holidays] = await Promise.all([
+    loadTurnarounds(admin).catch((err: unknown) => {
+      console.error("[admin] tier turnarounds unavailable, using the built-in ones:", err);
+      return {} as Record<string, number | null>;
+    }),
+    loadHolidays(admin),
+  ]);
+  return { turnarounds, holidays };
 }
 
-/** Weekdays after `from`, up to and including `to` (0 when `to` isn't later). */
-function businessDaysBetween(from: string, to: string): number {
-  let count = 0;
-  for (let d = from; d < to; ) {
-    d = addDays(d, 1);
-    if (isWeekday(d)) count++;
-  }
-  return count;
-}
-
-function businessDaysSince(iso: string, today: string): number {
-  return businessDaysBetween(nyDay(iso), today);
-}
-
-function addBusinessDays(day: string, days: number): string {
-  let result = day;
-  let remaining = Math.abs(days);
-  const dir = days >= 0 ? 1 : -1;
-  while (remaining > 0) {
-    result = addDays(result, dir);
-    if (isWeekday(result)) remaining--;
-  }
-  return result;
-}
-
-/** Business days from today to `target`; negative when it's past. */
-function businessDaysUntil(target: string, today: string): number {
-  if (target === today) return 0;
-  return target > today ? businessDaysBetween(today, target) : -businessDaysBetween(target, today);
+/** A tier's max turnaround in business days: Store Settings, else the tier's built-in max, else 20. */
+function turnaroundDays(rules: QueueDayRules, tier: string | null | undefined): number {
+  const id = normalizeTier(tier) ?? "regular";
+  return rules.turnarounds[id] ?? RESTORATION_TIERS[id as RestorationTierId]?.turnaround_max_days ?? 20;
 }
 
 // Paid orders in these statuses make up the Fulfillment Queue
@@ -262,18 +255,6 @@ type PregradeOrderRow = {
   total_cents: number;
   created_at: string;
   restoration_tier: string | null;
-};
-
-// Max business days per tier (used to compute due date from cards-received timestamp).
-// regular/expedited promise "months" of calendar time; converted here to approx business days
-// (22 business days ≈ 1 calendar month): regular = 3 months → 65 bd, expedited = 1.5 months → 33 bd.
-const TIER_TURNAROUND_DAYS: Record<string, number> = {
-  regular:       65,   // Bronze  — 2–3 months  (≈ 65 business days)
-  expedited:     33,   // Silver  — 1–1.5 months (≈ 33 business days)
-  premium:       20,   // Gold    — 15–20 business days
-  ultra_premium: 15,   // Platinum — 10–15 business days
-  elite:         10,   // Diamond  — 5–10 business days
-  fast_pass:      7,   // Fast Pass — skip the queue (≤ 7 business days)
 };
 
 /** Holds the Refund Requests tab's place while its requests load. */
@@ -570,7 +551,7 @@ export default async function AdminPage({
     pregradesByOrder, openOrders,
     activeOrders, past,
     awaitingOrders, awaitingCards,
-    fulfillmentOrders, fulfillmentCards, receivedEvents,
+    fulfillmentOrders, fulfillmentCards, receivedEvents, queueDayRules,
     shippedRaw, insuredOrders, videoOrders, giftCards, updateRequests,
   ] = await Promise.all([
     // ── Badges and the header total ──
@@ -668,6 +649,7 @@ export default async function AdminPage({
       .order("created_at", { ascending: true })
       .order("id")
       .range(from, to)), [] as { order_id: string; created_at: string }[]),
+    onTab("fulfillment", () => loadQueueDayRules(admin), { turnarounds: {}, holidays: DEFAULT_HOLIDAY_SET } as QueueDayRules),
 
     // ── Shipped Out, Insured, Videos, Gift Cards and Update Requests tabs ──
     onTab("shipped", () => rowsOf<ShippedRow>("shipped", admin
@@ -826,7 +808,7 @@ export default async function AdminPage({
   const dueDayByOrder: Record<string, string> = {};
   for (const o of fulfillmentOrders) {
     const rec = receivedAtByOrder[o.id] ?? o.created_at;
-    dueDayByOrder[o.id] = addBusinessDays(nyDay(rec), TIER_TURNAROUND_DAYS[(o.restoration_tier as string) ?? "regular"] ?? 20);
+    dueDayByOrder[o.id] = addBusinessDays(nyDay(rec), turnaroundDays(queueDayRules, o.restoration_tier as string | null), queueDayRules.holidays);
   }
 
   // Sort fulfillment orders by due date (default) or completion progress
@@ -1428,10 +1410,12 @@ export default async function AdminPage({
                       // Mail-in orders start the clock when "Cards Received" is pressed.
                       const isDropoff = (order as Record<string,unknown>).inbound_method === "dropoff";
                       const receivedAt = receivedAtByOrder[order.id] ?? (isDropoff ? order.created_at : null);
-                      const bizDaysIn = receivedAt ? businessDaysSince(receivedAt, today) : null;
-                      const turnaround = TIER_TURNAROUND_DAYS[tier] ?? 20;
-                      const dueDay = receivedAt ? addBusinessDays(nyDay(receivedAt), turnaround) : null;
-                      const daysUntilDue = dueDay ? businessDaysUntil(dueDay, today) : null;
+                      const receivedDay = receivedAt ? nyDay(receivedAt) : null;
+                      const bizDaysIn = receivedDay ? Math.max(0, businessDaysBetween(receivedDay, today, queueDayRules.holidays)) : null;
+                      const turnaround = turnaroundDays(queueDayRules, tier);
+                      const dueDay = receivedDay ? addBusinessDays(receivedDay, turnaround, queueDayRules.holidays) : null;
+                      // Business days left, or (negative) business days overdue: at least 1 once past
+                      const daysUntilDue = dueDay ? businessDaysToDue(dueDay, today, queueDayRules.holidays) : null;
                       const isOverdue = daysUntilDue !== null && daysUntilDue < 0;
                       const isDueSoon = daysUntilDue !== null && daysUntilDue >= 0 && daysUntilDue <= 2;
                       const cards = cardCountByOrder[order.id] ?? 0;
