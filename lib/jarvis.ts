@@ -6,13 +6,15 @@ import { ORDER_STATUSES } from "@/lib/constants";
 import { isNotWorkedOn } from "@/lib/intake/no-work";
 import { AUTO_COMPLETE_FROM, PAID } from "@/lib/intake/order-autocomplete";
 import { noWorkText } from "@/lib/intake/stage-plan";
+import { takesCardOut } from "@/lib/intake/tracking/bag-home";
+import { previewMove } from "@/lib/intake/tracking/moves";
 
 /**
- * Jarvis, the owner's voice assistant, marks a card done (owner, Dec 15 2026).
- * One ability only, through /api/jarvis/cards/[id]/done: no admin session, no
- * other route accepts its key. The site holds only the key's SHA-256
+ * Jarvis, the owner's voice assistant, marks a card done and moves a card
+ * (owner, Dec 15 2026). Two abilities only, through /api/jarvis/cards/[id]/done
+ * and /move: no admin session, no other route accepts its key. The site holds only the key's SHA-256
  * (`JARVIS_KEY_SHA256` in Netlify); the key itself is on the owner's computer.
- * Without that variable the route is closed.
+ * Without that variable the routes are closed.
  */
 
 /** Who the order history names ("Marked done by Jarvis: ..."). */
@@ -57,11 +59,75 @@ export async function jarvisCard(admin: SupabaseClient, cardId: string): Promise
     card: card.card_name?.trim() || "a card with no name",
     orderNumber: o?.order_number ?? null,
     customer: o?.customer_name?.trim() || null,
-    orderStatus: ORDER_STATUSES[o?.status as keyof typeof ORDER_STATUSES]?.label ?? o?.status ?? null,
+    orderStatus: statusLabel(o?.status),
     done: card.completed === true,
     ...(blocked ? { blocked } : {}),
     completesOrder: !card.completed && !blocked && othersDone
       && (AUTO_COMPLETE_FROM as readonly string[]).includes(o?.status ?? "") && PAID.includes(o?.payment_status ?? ""),
     hasEmail: !!o?.customer_email?.trim(),
+  };
+}
+
+const statusLabel = (status: string | null | undefined) =>
+  ORDER_STATUSES[status as keyof typeof ORDER_STATUSES]?.label ?? status ?? null;
+
+/** What Jarvis calls "back in its bag" instead of a place's code. */
+export const JARVIS_BAG = "BAG";
+
+export type JarvisMove = {
+  card: string;
+  orderNumber: string | null;
+  customer: string | null;
+  orderStatus: string | null;
+  /** Place names; null: in its bag. */
+  from: string | null;
+  to: string | null;
+  /** It is there already: nothing to do. */
+  already: boolean;
+  /** Why it can't go there. */
+  blocked?: string;
+  /** Its new step, when the move changes it. */
+  step?: string;
+  /** The move makes the order In Progress. */
+  startsOrder: boolean;
+  /** The customer gets an email because of it. */
+  emailsCustomer: boolean;
+  /** Everything above that matters, for POST: it must still be the same then. */
+  seen: string;
+};
+
+/**
+ * What Jarvis reads back before asking "Move it?". Reads only. `to`: a place's
+ * code, or JARVIS_BAG. Only to where cards are worked on (a station, a desk, a
+ * pile) or back in the bag: shelves and Shipping hold bags, and Done is its own
+ * request.
+ */
+export async function jarvisMove(
+  admin: SupabaseClient,
+  cardId: string,
+  to: string,
+): Promise<({ ok: true } & JarvisMove) | { ok: false; status: number; error: string }> {
+  const p = await previewMove(admin, { cardId, locationCode: to.trim().toUpperCase() === JARVIS_BAG ? null : to });
+  if (!p.ok) return p;
+  const blocked = p.refusal?.replace(/ Add anyway\?$/, "")
+    ?? (p.target && !takesCardOut(p.target) ? `Cards can't be moved to ${p.target.name} by voice, only to a station, a desk or a pile, or back in the bag.` : undefined);
+  const move = blocked ? null : p.move;
+  const startsOrder = !!move && p.startsOrder;
+  const emailsCustomer = !!p.order?.customer_email?.trim() && (startsOrder || !!move?.email);
+  const step = move?.stageEvent ? p.result.stageLabel : undefined;
+  return {
+    ok: true,
+    card: p.card.card_name?.trim() || "a card with no name",
+    orderNumber: p.order?.order_number ?? null,
+    customer: p.order?.customer_name?.trim() || null,
+    orderStatus: statusLabel(p.order?.status),
+    from: p.from?.name ?? null,
+    to: p.target?.name ?? null,
+    already: !blocked && !move,
+    ...(blocked ? { blocked } : {}),
+    ...(step ? { step } : {}),
+    startsOrder,
+    emailsCustomer,
+    seen: JSON.stringify([p.from?.code ?? null, p.target?.code ?? null, step ?? null, startsOrder, emailsCustomer]),
   };
 }

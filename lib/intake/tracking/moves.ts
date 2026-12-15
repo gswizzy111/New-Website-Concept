@@ -19,7 +19,7 @@ import { holdsOneCard, isSlot, locationRef } from "@/lib/intake/tracking/places"
 import { loadCardSummaries } from "@/lib/intake/tracking/resolve";
 import { sendStageUpdateEmail } from "@/lib/intake/tracking/stage-email";
 import { doneLines, logCardLines } from "@/lib/intake/card-history";
-import { isDngRow, isReceived, isRefunded, type TrackCardRow } from "@/lib/intake/tracking/summaries";
+import { isDngRow, isReceived, isRefunded, type TrackCardRow, type TrackOrderRow } from "@/lib/intake/tracking/summaries";
 import type {
   CapacityConflict, HolderFull, LocationRef, LocationRow, MoveAction, TrackActionResponse, TrackCardResult, TrackCardSummary,
 } from "@/lib/intake/tracking/types";
@@ -370,6 +370,69 @@ export async function placeCards(
   if (!loc) return { ok: false, status: 404, error: "Place not found" };
   // Receiving and other pages: no scanner (only the Scan page's routes check and store one)
   return planAndRun(admin, "assign", loc, input.cardIds, { ...input, scannerId: null }, [], input.force ?? true);
+}
+
+/** What moving one card would do (previewMove). */
+export type MovePreview = {
+  card: TrackCardRow;
+  order: TrackOrderRow | null;
+  /** Where it is now (null: in its bag). */
+  from: LocationRef | null;
+  /** Where it would go (null: back in its bag). */
+  target: LocationRow | null;
+  /** The change, or null when it is there already or refused (`refusal`). */
+  move: PlannedMove | null;
+  result: TrackCardResult;
+  /** Why it can't move (refunded, done, not received, the holder is taken, ...). */
+  refusal: string | null;
+  /** The move makes its Cards Received order In Progress (order-start.ts), which emails the customer. */
+  startsOrder: boolean;
+};
+
+/**
+ * What assignCards (`locationCode`), or releaseCards (null), would do with one
+ * card, through the same plan and room checks. Reads only. Jarvis reads this
+ * back to the owner before moving anything (lib/jarvis.ts).
+ */
+export async function previewMove(
+  admin: SupabaseClient,
+  input: { cardId: string; locationCode: string | null },
+): Promise<({ ok: true } & MovePreview) | { ok: false; status: number; error: string }> {
+  const bad = cardIdsProblem([input.cardId]);
+  if (bad) return { ok: false, status: 400, error: bad };
+  let target: LocationRow | null = null;
+  if (input.locationCode !== null) {
+    const place = await placeByCode(admin, input.locationCode);
+    if (!("loc" in place)) return place;
+    target = place.loc;
+  }
+  try {
+    const ctx = await loadForCards(admin, [input.cardId]);
+    const card = ctx.cards.find((c) => c.id === input.cardId);
+    if (!card) return { ok: false, status: 404, error: "Card not found" };
+    const plan = planCards({
+      action: target ? "assign" : "release",
+      target: target ? planLocation(target) : null,
+      cardIds: [card.id],
+      cards: [planCardOf(card, ctx)],
+    });
+    const room = target ? await capacityCheck(admin, target, plan, false) : null;
+    const [result] = plan.results;
+    const refusal = !result.ok ? result.message : room ? ("full" in room ? room.full.error : room.conflict.error) : null;
+    return {
+      ok: true,
+      card,
+      order: ctx.orders.get(card.order_id) ?? null,
+      from: card.location_id ? ctx.locations.get(card.location_id) ?? null : null,
+      target,
+      move: refusal ? null : plan.moves[0] ?? null,
+      result,
+      refusal,
+      startsOrder: !refusal && ordersToStart(target, plan.moves, ctx.orders).length > 0,
+    };
+  } catch (e) {
+    return { ok: false, status: 500, error: `Couldn't read the card. Nothing was changed. (${errText(e)})` };
+  }
 }
 
 /** Where the cards of a request must still be: that place (`fromCode`), or with their bag (`fromBag`). */
