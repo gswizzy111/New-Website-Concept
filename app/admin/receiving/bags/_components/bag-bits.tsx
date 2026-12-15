@@ -1,5 +1,5 @@
 import { Check, Printer, TriangleAlert } from "lucide-react";
-import { addCalendarDays, businessDaysBetween, isDay, weekday } from "@/lib/intake/business-days";
+import { addCalendarDays, businessDaysBetween, businessDaysOverdue, isDay, weekday } from "@/lib/intake/business-days";
 import { normalizeTier } from "@/lib/intake/codes";
 import { DNG_BADGE_CLASSES } from "@/lib/intake/no-work";
 import { stageIndex } from "@/lib/intake/stage-plan";
@@ -19,9 +19,9 @@ export type DueInfo = {
   kind: DueKind;
   /** Business days after today up to the due date (upcoming only). */
   businessDaysLeft: number | null;
-  /** Calendar days past the due date (overdue only), like the bag page. */
+  /** Business days past the due date (overdue only), like the bag page. */
   daysOverdue: number | null;
-  /** "Due today", "4 business days left", "Overdue 2 days", "No received date"; null when done. */
+  /** "Due today", "4 business days left", "Overdue 2 business days", "No received date"; null when done. */
   hint: string | null;
   /** The date was worked out with today's settings (historical bag) and should be checked. */
   needsReview: boolean;
@@ -38,7 +38,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /**
  * Where a bag stands against its due date, in New York days: business days
  * left (lib/intake/business-days.ts, with the business_holidays list) or how
- * many days overdue. A bag whose cards are all done is never overdue.
+ * many business days overdue. A bag whose cards are all done is never overdue.
  */
 export function dueInfo(input: {
   dueDate: string | null;
@@ -53,8 +53,8 @@ export function dueInfo(input: {
   if (complete) return { ...base, kind: "done", hint: null };
   if (!isDay(dueDate)) return { ...base, kind: "none", hint: NO_DATE_HINT[dueStatus] ?? "No due date" };
   if (dueDate < today) {
-    const days = Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${dueDate}T12:00:00Z`)) / 86_400_000);
-    return { ...base, kind: "overdue", daysOverdue: days, hint: `Overdue ${plural(days, "day")}` };
+    const days = businessDaysOverdue(dueDate, today, holidays);
+    return { ...base, kind: "overdue", daysOverdue: days, hint: `Overdue ${plural(days, "business day")}` };
   }
   if (dueDate === today) return { ...base, kind: "today", hint: "Due today" };
   const left = businessDaysBetween(today, dueDate, holidays);

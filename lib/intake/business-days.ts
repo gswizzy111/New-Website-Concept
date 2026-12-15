@@ -122,3 +122,26 @@ export function businessDaysBetween(from: string, to: string, holidays: Readonly
 export function holidaySet(rows: ReadonlyArray<{ day: string }>): Set<string> {
   return new Set(rows.map((r) => r.day).filter(isDay));
 }
+
+/** The built-in holidays as a Set: what day math uses when a page hasn't loaded business_holidays. */
+export const DEFAULT_HOLIDAY_SET: ReadonlySet<string> = holidaySet(DEFAULT_HOLIDAYS);
+
+/**
+ * Business days `dueDay` is past as of `today`: 0 until the due day has gone
+ * by, then at least 1. A bag due Friday is 1 business day overdue on the
+ * weekend and on Monday, 2 on Tuesday (weekends and holidays never count).
+ */
+export function businessDaysOverdue(dueDay: string, today: string, holidays: ReadonlySet<string> = DEFAULT_HOLIDAY_SET): number {
+  if (!(dueDay < today)) return 0;
+  return Math.max(1, businessDaysBetween(dueDay, today, holidays));
+}
+
+/**
+ * Business days from `today` to `dueDay`: positive = business days left, 0 =
+ * due today (or under a business day left), negative = business days overdue
+ * (businessDaysOverdue).
+ */
+export function businessDaysToDue(dueDay: string, today: string, holidays: ReadonlySet<string> = DEFAULT_HOLIDAY_SET): number {
+  if (dueDay < today) return -businessDaysOverdue(dueDay, today, holidays);
+  return businessDaysBetween(today, dueDay, holidays);
+}

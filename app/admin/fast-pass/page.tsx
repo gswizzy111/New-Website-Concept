@@ -4,7 +4,10 @@ import { thumbnail } from "@/lib/thumbnail";
 import { formatCurrency } from "@/lib/utils";
 import { AdminLink } from "@/components/admin-ui/admin-link";
 import { requireAdmin } from "@/lib/admin-auth";
-import { addDays, etToday } from "@/lib/dashboard-metrics";
+import { etToday } from "@/lib/dashboard-metrics";
+import { addBusinessDays, businessDaysBetween, businessDaysToDue } from "@/lib/intake/business-days";
+import { loadHolidays, loadTurnarounds } from "@/lib/intake/due-dates";
+import { RESTORATION_TIERS } from "@/lib/restoration-tiers";
 import { etDateOf } from "@/lib/sales-report";
 import { fetchAll } from "@/lib/fetch-all";
 import { RefundBadge } from "@/components/admin-ui/refund-badge";
@@ -27,36 +30,20 @@ const STATUS_COLORS: Record<string, string> = {
   cancelled:        "bg-red-100 text-red-700",
 };
 
-const TURNAROUND_DAYS = 5;
-
-// Business days count in New York calendar days (the server runs on UTC)
-const isWeekday = (day: string) => {
-  const dow = new Date(`${day}T12:00:00Z`).getUTCDay();
-  return dow !== 0 && dow !== 6;
-};
-
-/** Weekdays after `from` up to and including `to` (YYYY-MM-DD, from <= to). */
-function weekdaysBetween(from: string, to: string): number {
-  let count = 0;
-  for (let d = addDays(from, 1); d <= to; d = addDays(d, 1)) if (isWeekday(d)) count++;
-  return count;
-}
-
-function businessDaysSince(dateStr: string): number {
-  const start = etDateOf(dateStr);
-  const today = etToday();
-  return start < today ? weekdaysBetween(start, today) : 0;
-}
-
-/** The New York day `days` business days after the day of `dateStr`. */
-function addBusinessDays(dateStr: string, days: number): string {
-  let d = etDateOf(dateStr);
-  let remaining = days;
-  while (remaining > 0) {
-    d = addDays(d, 1);
-    if (isWeekday(d)) remaining--;
-  }
-  return d;
+/**
+ * Fast Pass due dates use its Store Settings turnaround (max business days;
+ * the built-in max if unset) and the business_holidays list, counted in
+ * business days like the bag tracking (lib/intake/business-days.ts).
+ */
+async function loadFastPassDayRules(admin: ReturnType<typeof createAdminClient>): Promise<{ turnaround: number; holidays: ReadonlySet<string> }> {
+  const [turnarounds, holidays] = await Promise.all([
+    loadTurnarounds(admin).catch((err: unknown) => {
+      console.error("[fast-pass] tier turnarounds unavailable, using the built-in one:", err);
+      return {} as Record<string, number | null>;
+    }),
+    loadHolidays(admin),
+  ]);
+  return { turnaround: turnarounds.fast_pass ?? RESTORATION_TIERS.fast_pass.turnaround_max_days, holidays };
 }
 
 type Rows<T> = PromiseLike<{ data: T[] | null; error: { message: string } | null }>;
@@ -71,12 +58,6 @@ async function forOrders<T>(orderIds: string[], read: (ids: string[], from: numb
   return rows;
 }
 
-function businessDaysUntil(target: string): number {
-  const today = etToday();
-  if (today === target) return 0;
-  return target < today ? -weekdaysBetween(target, today) : weekdaysBetween(today, target);
-}
-
 export default async function FastPassPage({
   searchParams,
 }: {
@@ -85,6 +66,10 @@ export default async function FastPassPage({
   await requireAdmin();
   const { status: statusFilter } = await searchParams;
   const admin = createAdminClient();
+  const { turnaround: TURNAROUND_DAYS, holidays } = await loadFastPassDayRules(admin);
+  const today = etToday();
+  /** The New York day `TURNAROUND_DAYS` business days after the day cards arrived. */
+  const dueDayFrom = (receivedAt: string) => addBusinessDays(etDateOf(receivedAt), TURNAROUND_DAYS, holidays);
 
   type FastPassOrder = {
     id: string; order_number: number | string; customer_name: string | null; customer_email: string | null;
@@ -156,7 +141,7 @@ export default async function FastPassPage({
     if (!recA && !recB) return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
     if (!recA) return 1;
     if (!recB) return -1;
-    return addBusinessDays(recA, TURNAROUND_DAYS).localeCompare(addBusinessDays(recB, TURNAROUND_DAYS));
+    return dueDayFrom(recA).localeCompare(dueDayFrom(recB));
   });
 
   // Revenue as the dashboard counts it: paid orders only, less what was refunded
@@ -178,7 +163,7 @@ export default async function FastPassPage({
             <div className="flex items-center gap-3 mb-1">
               <h1 className="font-heading font-black text-3xl text-foreground">Fast Pass Orders</h1>
               <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-orange-100 text-orange-700">
-                {TURNAROUND_DAYS}-day turnaround
+                {TURNAROUND_DAYS} business day turnaround
               </span>
             </div>
             <p className="text-muted-foreground text-sm">{all.length} total · {activeCount} active paid</p>
@@ -264,9 +249,10 @@ export default async function FastPassPage({
                   const count = cardDoneCount(cards.map((c) => ({ completed: c.completed, status: c.refunded ? "refunded" : null, tier: c.dng ? "dng" : null })));
                   const done = count.done;
                   const receivedAt = receivedAtByOrder[order.id] ?? null;
-                  const bizDaysIn = receivedAt ? businessDaysSince(receivedAt) : null;
-                  const dueDate = receivedAt ? addBusinessDays(receivedAt, TURNAROUND_DAYS) : null;
-                  const daysUntilDue = dueDate ? businessDaysUntil(dueDate) : null;
+                  const bizDaysIn = receivedAt ? Math.max(0, businessDaysBetween(etDateOf(receivedAt), today, holidays)) : null;
+                  const dueDate = receivedAt ? dueDayFrom(receivedAt) : null;
+                  // Business days left, or (negative) business days overdue: at least 1 once past
+                  const daysUntilDue = dueDate ? businessDaysToDue(dueDate, today, holidays) : null;
                   const isOverdue = daysUntilDue !== null && daysUntilDue < 0;
                   const isDueSoon = daysUntilDue !== null && daysUntilDue >= 0 && daysUntilDue <= 1;
                   const allDone = count.allDone;

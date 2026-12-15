@@ -1,5 +1,5 @@
 import { INTAKE_START } from "@/lib/intake/start";
-import { toNyDate } from "@/lib/intake/business-days";
+import { businessDaysOverdue, DEFAULT_HOLIDAY_SET, toNyDate } from "@/lib/intake/business-days";
 import { cardOutPhrase, isBackInBag } from "@/lib/intake/tracking/bag-home";
 import type { LocationRef } from "@/lib/intake/tracking/types";
 
@@ -339,16 +339,17 @@ function dayDiff(a: string, b: string): number {
  * (d) A tier bag past its due date ("YYYY-MM-DD", New York) that still has
  * cards not done (`openCards`: live, not done), on an order that isn't
  * finished or cancelled (a finished order's cards are (a) already). Returns
- * the days overdue, or null.
+ * the business days overdue (lib/intake/business-days.ts), or null.
  */
 export function bagPastDue(
   bag: { dueDate: string | null; orderStatus: string; openCards: number },
   today: string,
+  holidays: ReadonlySet<string> = DEFAULT_HOLIDAY_SET,
 ): number | null {
   if (!bag.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(bag.dueDate)) return null;
   if (bag.orderStatus === "cancelled" || FINISHED_ORDER_STATUSES.includes(bag.orderStatus)) return null;
   if (bag.openCards <= 0) return null;
-  const late = dayDiff(bag.dueDate, today);
+  const late = businessDaysOverdue(bag.dueDate, today, holidays);
   return late > 0 ? late : null;
 }
 

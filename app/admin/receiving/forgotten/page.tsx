@@ -142,7 +142,7 @@ function BagItem({ bag }: { bag: PastDueBag }) {
         <span className="text-muted-foreground"> · {bag.orderNumber}</span>
       </p>
       <p className="text-sm font-bold mt-1 text-amber-900">
-        Due {dayText(bag.dueDate)} · {plural(bag.daysOverdue, "day")} overdue
+        Due {dayText(bag.dueDate)} · {plural(bag.daysOverdue, "business day")} overdue
       </p>
       <p className="text-xs text-muted-foreground mt-0.5">
         {bag.doneCount} of {plural(bag.cardCount, "card")} done{bag.place ? ` · bag on ${bag.place}` : ""}

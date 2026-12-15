@@ -133,7 +133,11 @@ and the view models:
 `addBusinessDays(fromDay, n, holidays?)` (counting starts the business day
 after fromDay; 2026-11-15 + 15 with 2026-11-26 off = 2026-12-07),
 `businessDaysBetween(from, to, holidays?)` (signed: due in N / overdue by -N),
-`holidaySet(rows)`.
+`holidaySet(rows)`, `DEFAULT_HOLIDAY_SET`, `businessDaysOverdue(dueDay, today,
+holidays?)` (0 until past, then at least 1: due Fri is 1 late on Sat and Mon),
+`businessDaysToDue(dueDay, today, holidays?)` (left, 0, or -overdue). Every
+"overdue" and "days left" shown in admin counts business days (owner, Dec 15
+2026), never calendar days.
 
 ## due-dates.ts
 
