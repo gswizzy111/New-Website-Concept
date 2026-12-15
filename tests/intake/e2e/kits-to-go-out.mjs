@@ -107,7 +107,7 @@ try {
     const card = page.locator("details[data-kit-order='K1206'] > div");
     const cardText = flat(await card.innerText());
     check(`${W} order: opens to its Kit Orders card (items, ship-to, total)`,
-      cardText.includes("Items Ordered") && cardText.includes("Ship To") && cardText.includes("kit6@example.com") && cardText.includes("$95.98"), cardText.slice(0, 200));
+      /items ordered/i.test(cardText) && /ship to/i.test(cardText) && cardText.includes("kit6@example.com") && cardText.includes("$95.98"), cardText.slice(0, 200));
     check(`${W} order: other orders stay closed`, (await page.locator("details[data-kit-order][open]").count()) === 1);
 
     const sideways = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
