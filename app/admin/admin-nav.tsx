@@ -14,6 +14,7 @@ const NAV_ITEMS = [
   { href: "/admin/fast-pass",    label: "Fast Pass",    icon: "⚡" },
   { href: "/admin/prep-orders",  label: "Prep Orders",  icon: "🧪" },
   { href: "/admin/shop-orders",  label: "Kit Orders",   icon: "📦" },
+  { href: "/admin/kits-to-go-out", label: "Kits That Have to Go Out", icon: "📤" },
   { href: "/admin/show-dropoffs", label: "Show Dropoffs", icon: "🎪" },
   { href: "/admin/dropoffs",    label: "Drop-offs",  icon: "📍" },
   { href: "/admin/incoming",    label: "Incoming",   icon: "📬" },
