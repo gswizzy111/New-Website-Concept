@@ -63,6 +63,22 @@ export async function ordersToCheckIn(admin: SupabaseClient, now = new Date()): 
   };
 }
 
+/** An order that isn't back with its owner yet, for "pull up ...": who it is from and which cards are on it. */
+export type CurrentOrder = { id: string; orderNumber: string; customer: string | null; cards: string[] };
+
+/** So the owner's Jarvis can tell which order he means without searching. Newest first. Reads only. */
+export async function currentOrders(admin: SupabaseClient): Promise<CurrentOrder[]> {
+  const orders = await fetchAll((from, to) =>
+    admin.from("orders").select("id, order_number, customer_name, created_at").in("status", [...OPEN_ORDERS, "completed"])
+      .order("created_at", { ascending: false }).order("id").range(from, to));
+  const groups = Array.from({ length: Math.ceil(orders.length / 100) }, (_, i) => orders.slice(i * 100, i * 100 + 100).map((o) => o.id));
+  const rows = (await Promise.all(groups.map((ids) => fetchAll((from, to) =>
+    admin.from("cards").select("order_id, card_name, status").in("order_id", ids).order("created_at").order("id").range(from, to))))).flat();
+  const cards = new Map<string, string[]>();
+  for (const c of rows) if (c.status !== "refunded") cards.set(c.order_id, [...(cards.get(c.order_id) ?? []), name(c)]);
+  return orders.map((o) => ({ id: o.id, orderNumber: o.order_number, customer: o.customer_name?.trim() || null, cards: cards.get(o.id) ?? [] }));
+}
+
 export type JarvisBag = { id: string; tier: string; cards: string[] };
 
 export type JarvisCheckIn = {

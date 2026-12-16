@@ -216,7 +216,8 @@ Rules for this repo:
   POST `{ cards, seen }` does it through `prepareLabels` (the "receive and
   print" button); it refuses unpaid, refunded and tierless cards. `/labels`
   there gives those bags' PDF and records the print; `/api/jarvis/orders` lists
-  the orders to match a package to. Its key is on the owner's computer; the site
+  the orders to match a package to, and `?list=current` (his own key only) every
+  order not back with its owner, so "pull up ..." needs no search. Its key is on the owner's computer; the site
   holds only the SHA-256 (`JARVIS_KEY_SHA256` in Netlify; delete it and redeploy
   to turn Jarvis off). His mom's computer has its own key
   (`JARVIS_CHECK_IN_KEY_SHA256`), which opens only `/api/jarvis/orders`. No other

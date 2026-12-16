@@ -253,6 +253,29 @@ test("labels: a 4 x 6 page for each bag asked for, and the print is recorded on 
   assert.ok(!bagsOf(other.id)[0].label_printed_at);
 });
 
+test("the list to pull an order up from: every order not back with its owner, the owner's key only", async () => {
+  mock.store.table("orders").length = 0;
+  mock.store.table("cards").length = 0;
+  const current = async (key?: string) => {
+    const res = await orders.GET(new Request("http://localhost/api/jarvis/orders?list=current", { headers: key ? { authorization: `Bearer ${key}` } : {} }));
+    return { status: res.status, body: (await res.json()) as { orders: Row[] } };
+  };
+  const a = seedOrder({ customer_name: " Juan Jose ", status: "in_progress", created_at: "2026-09-29T15:00:00+00:00" }, [{ bag_id: "b-1", completed: true }, { status: "refunded" }, {}]);
+  const b = seedOrder({ customer_name: null, status: "completed", created_at: "2026-12-12T15:00:00+00:00" }, [{ completed: true }]);
+  for (const status of ["shipped_back", "delivered", "cancelled", "awaiting_payment"]) seedOrder({ status });
+  const before = snapshot();
+  const { status, body } = await current(KEY);
+  assert.equal(status, 200);
+  assert.deepEqual(body.orders, [
+    { id: b.id, orderNumber: b.num, customer: null, cards: ["Charizard 1"] },
+    { id: a.id, orderNumber: a.num, customer: "Juan Jose", cards: ["Charizard 1", "Charizard 3"] },
+  ]);
+  assert.equal(snapshot(), before);
+  process.env.JARVIS_CHECK_IN_KEY_SHA256 = sha(CHECK_IN_KEY);
+  assert.deepEqual([(await current(CHECK_IN_KEY)).status, (await current("nope")).status, (await current()).status], [401, 401, 401]);
+  delete process.env.JARVIS_CHECK_IN_KEY_SHA256;
+});
+
 const listed = async (key = KEY) => {
   const res = await orders.GET(new Request("http://localhost/api/jarvis/orders", { headers: { authorization: `Bearer ${key}` } }));
   return { status: res.status, body: (await res.json()) as { waiting: Row[]; recent: Row[] } };
