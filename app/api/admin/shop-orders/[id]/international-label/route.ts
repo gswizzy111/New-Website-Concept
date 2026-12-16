@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 import { shippo, businessAddress } from "@/lib/shippo";
 import {
   WeightUnitEnum,
@@ -84,7 +85,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     async: false,
   });
 
+  // Carriers hidden at checkout can't buy labels (UPS: error 120121)
   const rates = [...(shipment.rates ?? [])]
+    .filter((r) => offeredAtCheckout(r.provider))
     .sort((a, b) => parseFloat(a.amount) - parseFloat(b.amount))
     .map((r) => ({
       objectId: r.objectId,
