@@ -10,9 +10,11 @@ import { takesCardOut } from "@/lib/intake/tracking/bag-home";
 import { previewMove } from "@/lib/intake/tracking/moves";
 
 /**
- * Jarvis, the owner's voice assistant, marks a card done and moves a card
- * (owner, Dec 15 2026). Two abilities only, through /api/jarvis/cards/[id]/done
- * and /move: no admin session, no other route accepts its key. The site holds only the key's SHA-256
+ * Jarvis, the owner's voice assistant, marks a card done, moves a card and
+ * checks in cards that came (owner, Dec 15 2026). Only through
+ * /api/jarvis/cards/[id]/done and /move, and /api/jarvis/orders/[id]/check-in
+ * and /labels (lib/jarvis-check-in.ts): no admin session, no other route
+ * accepts its key. The site holds only the key's SHA-256
  * (`JARVIS_KEY_SHA256` in Netlify); the key itself is on the owner's computer.
  * Without that variable the routes are closed.
  */

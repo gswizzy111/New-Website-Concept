@@ -672,7 +672,12 @@ function labelStore(admin: SupabaseClient, source: string, refunded = false): Se
  */
 export async function prepareLabels(
   admin: SupabaseClient,
-  input: { orderId: string; tiers?: Record<string, string>; confirmReceive?: boolean; allowUnpaid?: boolean; includeAddedLater?: readonly string[]; by: string | null },
+  input: {
+    orderId: string; tiers?: Record<string, string>; confirmReceive?: boolean; allowUnpaid?: boolean; includeAddedLater?: readonly string[];
+    /** Awaiting Cards: the cards that came, when not all did (Jarvis's check-in); the rest stay awaited, as the Receive button leaves them. */
+    onlyArrived?: readonly string[];
+    by: string | null;
+  },
 ): Promise<PrepareOutcome> {
   for (const v of Object.values(input.tiers ?? {})) {
     const t = normalizeTier(v);
@@ -690,11 +695,15 @@ export async function prepareLabels(
   const included = plan.addedLater.filter((c) => asked.has(c.id)).map((c) => c.id);
   const includedSet = new Set(included);
 
+  const toBagIds = plan.mode === "receive_first" && input.onlyArrived
+    ? ctx.built.toBagIds.filter((id) => input.onlyArrived!.includes(id))
+    : ctx.built.toBagIds;
+
   // Every question answered (sure guesses fill themselves): the cards bagged now and the included added-later ones
   const answers = new Map<string, string>();
   const unanswered: string[] = [];
   const questions = [
-    ...plan.tierQuestions,
+    ...plan.tierQuestions.map((q) => ({ ...q, cardIds: q.cardIds.filter((id) => toBagIds.includes(id)) })),
     ...plan.addedLaterQuestions.map((q) => ({ ...q, cardIds: q.cardIds.filter((id) => includedSet.has(id)) })),
   ];
   for (const q of questions) {
@@ -710,7 +719,7 @@ export async function prepareLabels(
   const orderTier = normalizeTier(ctx.order.restoration_tier);
   if (orderTier) {
     const byId = new Map(ctx.cards.map((c) => [c.id, c]));
-    for (const id of [...ctx.built.toBagIds, ...included]) if (!byId.get(id)?.tier && !answers.has(id)) answers.set(id, orderTier);
+    for (const id of [...toBagIds, ...included]) if (!byId.get(id)?.tier && !answers.has(id)) answers.set(id, orderTier);
   }
   const needsConfirm = plan.mode === "receive_first" && input.confirmReceive !== true;
   // As the receive route's paymentBlock: an unpaid order is received only with allowUnpaid (staff confirmed)
@@ -730,7 +739,7 @@ export async function prepareLabels(
   // Check the receipt / bagging with the answers in memory first: tiers are written only when it can go ahead
   const first = bagFirst(ctx);
   const check = plan.mode === "receive_first"
-    ? await receiveCheck(admin, ctx, answers, ctx.built.toBagIds)
+    ? await receiveCheck(admin, ctx, answers, toBagIds)
     : plan.mode === "bag_in_shop"
       ? await setupCheck(admin, input.orderId, answers, first, plan.refunded)
       : null;
@@ -750,7 +759,7 @@ export async function prepareLabels(
   let shelves: BagShelf[] = [];
   if (plan.mode === "receive_first") {
     // Exactly the Receive button: Card IDs, bags with due dates, Cards Received + the customer email
-    const r = await receiveCards(admin, { orderId: input.orderId, cardIds: ctx.built.toBagIds, by: input.by });
+    const r = await receiveCards(admin, { orderId: input.orderId, cardIds: toBagIds, by: input.by });
     if (!r.ok) return { ok: false, status: r.status, error: r.error };
     newlyBagged = r.receivedCardIds.length;
     orderStatusChanged = r.orderStatusChanged;
