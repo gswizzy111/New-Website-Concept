@@ -27,10 +27,19 @@ async function getQZ() {
   return qz;
 }
 
+// One connection attempt at a time: several buttons on a page connect when they
+// mount, and QZ Tray refuses a second connect while one is under way
+let connecting: Promise<void> | null = null;
+
 export async function connectQZ(): Promise<void> {
   const q = await getQZ();
   if (q.websocket.isActive()) return;
-  await q.websocket.connect({ retries: 2, delay: 1 });
+  if (!connecting) {
+    connecting = Promise.resolve(q.websocket.connect({ retries: 2, delay: 1 })).finally(() => {
+      connecting = null;
+    }) as Promise<void>;
+  }
+  return connecting;
 }
 
 export async function disconnectQZ(): Promise<void> {

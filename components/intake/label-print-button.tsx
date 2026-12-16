@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown, Printer } from "lucide-react";
-import { findPrinter, isQZActive, printPdfBase64 } from "@/lib/qz-print";
+import { connectQZ, findPrinter, isQZActive, printPdfBase64 } from "@/lib/qz-print";
 import { detectShareDevice, labelJsonUrl } from "./label-image";
 import { PrintImagesButton } from "./print-images-button";
 
@@ -282,8 +282,24 @@ function PdfPrintButton({
   const [loaded, setLoaded] = useState<{ url: string; file: File | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // QZ Tray on a computer: connected here when the button mounts, so the label goes straight to the
+  // printer on every page (before, only pages with a return label button connected it, so a pickup
+  // order's baggy label opened as a PDF). "missing": this computer has no QZ Tray running.
+  const [qz, setQz] = useState<"connecting" | "ready" | "missing">("connecting");
   const file = loaded?.url === pdfUrl ? loaded.file : null;
   const loading = share && loaded?.url !== pdfUrl;
+
+  useEffect(() => {
+    if (detectShareDevice()) return;
+    let cancelled = false;
+    connectQZ().then(
+      () => !cancelled && setQz("ready"),
+      () => !cancelled && setQz("missing"),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!share) return;
@@ -336,6 +352,29 @@ function PdfPrintButton({
     }
   }
 
+  /** The PDF in a new tab (no QZ Tray); a blocked tab offers the link instead of counting as printed. */
+  function openPdf() {
+    const tab = window.open(pdfUrl, "_blank");
+    if (tab) void recordPrint();
+    else setProblem("QZ Tray isn't connected, so the label didn't go to the printer.");
+  }
+
+  /** Still connecting, or the connection dropped since: connect, then print; the PDF if QZ Tray isn't there. */
+  async function connectThenPrint() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await connectQZ();
+    } catch {
+      setBusy(false);
+      setQz("missing");
+      openPdf();
+      return;
+    }
+    setQz("ready");
+    await printWithQz();
+  }
+
   function print() {
     if (share && file && navigator.canShare?.({ files: [file] })) {
       void shareFile(file);
@@ -345,9 +384,12 @@ function PdfPrintButton({
       void printWithQz();
       return;
     }
+    if (!share && qz !== "missing") {
+      void connectThenPrint();
+      return;
+    }
     // Opened straight from the tap so the browser allows the new tab
-    window.open(pdfUrl, "_blank");
-    void recordPrint();
+    openPdf();
   }
 
   const cls =
