@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isJarvis } from "@/lib/jarvis";
+import { mayCheckIn } from "@/lib/jarvis";
 import { getLabelSettings, loadLabelBags } from "@/lib/intake/labels/data";
 import { labelResponse } from "@/lib/intake/labels/respond";
 
@@ -18,7 +18,7 @@ const Bags = z.array(z.string().uuid()).min(1).max(100);
 type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(request: Request, { params }: Ctx) {
-  if (!isJarvis(request)) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (!mayCheckIn(request)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await params;
   const ids = Bags.safeParse((new URL(request.url).searchParams.get("bags") ?? "").split(","));
   if (!z.string().uuid().safeParse(id).success || !ids.success) return Response.json({ error: "Unknown bags." }, { status: 400 });
@@ -31,7 +31,7 @@ export async function GET(request: Request, { params }: Ctx) {
 }
 
 export async function POST(request: Request, { params }: Ctx) {
-  if (!isJarvis(request)) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (!mayCheckIn(request)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const { id } = await params;
   const body = z.object({ bagIds: Bags }).safeParse(await request.json().catch(() => null));
   if (!z.string().uuid().safeParse(id).success || !body.success) return Response.json({ error: "Invalid request" }, { status: 400 });

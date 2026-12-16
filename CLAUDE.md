@@ -215,9 +215,12 @@ Rules for this repo:
   `?cards=all|ids` says which cards would be checked in and which are missing;
   POST `{ cards, seen }` does it through `prepareLabels` (the "receive and
   print" button); it refuses unpaid, refunded and tierless cards. `/labels`
-  there gives those bags' PDF and records the print. Its key is on the owner's
-  computer; the site holds only the SHA-256 (`JARVIS_KEY_SHA256` in Netlify;
-  delete it and redeploy to turn Jarvis off). No other route accepts the key.
+  there gives those bags' PDF and records the print; `/api/jarvis/orders` lists
+  the orders to match a package to. Its key is on the owner's computer; the site
+  holds only the SHA-256 (`JARVIS_KEY_SHA256` in Netlify; delete it and redeploy
+  to turn Jarvis off). His mom's computer has its own key
+  (`JARVIS_CHECK_IN_KEY_SHA256`), which opens only `/api/jarvis/orders`. No other
+  route accepts these keys.
   Tests: `tests/intake/jarvis-done.test.ts`, `jarvis-move.test.ts`,
   `jarvis-check-in.test.ts`.
 - **Migrations `20261027_*.sql`** are additive and rerunnable; apply them to

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isJarvis } from "@/lib/jarvis";
+import { mayCheckIn } from "@/lib/jarvis";
 import { checkInForJarvis, jarvisCheckIn } from "@/lib/jarvis-check-in";
 
 /**
@@ -19,7 +19,7 @@ const Body = z.object({ cards: Cards, seen: z.string().max(40_000) });
 type Ctx = { params: Promise<{ id: string }> };
 
 async function open(request: Request, params: Ctx["params"]): Promise<{ id: string } | { response: Response }> {
-  if (!isJarvis(request)) return { response: Response.json({ error: "Unauthorized" }, { status: 401 }) };
+  if (!mayCheckIn(request)) return { response: Response.json({ error: "Unauthorized" }, { status: 401 }) };
   const { id } = await params;
   if (!z.string().uuid().safeParse(id).success) return { response: Response.json({ error: "Order not found" }, { status: 404 }) };
   return { id };

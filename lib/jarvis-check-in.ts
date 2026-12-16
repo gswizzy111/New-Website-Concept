@@ -26,6 +26,43 @@ type CheckInCard = {
   awaiting_arrival: boolean | null;
 };
 
+/** Orders whose cards can be checked in; the rest are unpaid, finished or cancelled. */
+const OPEN_ORDERS = ["awaiting_cards", "received", "in_progress"];
+const RECENT_DAYS = 14;
+
+export type OrdersToCheckIn = {
+  /** Orders with cards that aren't checked in yet. */
+  waiting: { id: string; orderNumber: string; customer: string | null; ordered: string; paid: boolean; awaitingCards: boolean; cards: { id: string; name: string }[] }[];
+  /** Orders with cards checked in during the last two weeks, newest first (to print their labels again). */
+  recent: { id: string; orderNumber: string; customer: string | null }[];
+};
+
+/** What Jarvis matches "a package from ..." to, for the copy that has no access to the database. Reads only. */
+export async function ordersToCheckIn(admin: SupabaseClient, now = new Date()): Promise<OrdersToCheckIn> {
+  const orders = await fetchAll((from, to) =>
+    admin.from("orders").select("id, order_number, customer_name, created_at, status, payment_status").in("status", OPEN_ORDERS).order("created_at").order("id").range(from, to));
+  const cards = new Map<string, { id: string; name: string; waiting: boolean; came: string }[]>();
+  for (let i = 0; i < orders.length; i += 100) {
+    const ids = orders.slice(i, i + 100).map((o) => o.id);
+    const rows = await fetchAll((from, to) =>
+      admin.from("cards").select("id, order_id, card_name, status, bag_id, completed, received_at").in("order_id", ids).order("created_at").order("id").range(from, to));
+    for (const c of rows) {
+      const waiting = c.status !== "refunded" && !c.bag_id && !c.completed;
+      cards.set(c.order_id, [...(cards.get(c.order_id) ?? []), { id: c.id, name: name(c), waiting, came: (c.bag_id && c.received_at) || "" }]);
+    }
+  }
+  const since = new Date(now.getTime() - RECENT_DAYS * 86_400_000).toISOString();
+  const who = (o: (typeof orders)[number]) => ({ id: o.id, orderNumber: o.order_number, customer: o.customer_name?.trim() || null });
+  return {
+    waiting: orders.map((o) => ({
+      ...who(o), ordered: String(o.created_at).slice(0, 10), paid: o.payment_status === "paid", awaitingCards: o.status === "awaiting_cards",
+      cards: (cards.get(o.id) ?? []).filter((c) => c.waiting).map((c) => ({ id: c.id, name: c.name })),
+    })).filter((o) => o.cards.length),
+    recent: orders.map((o) => ({ ...who(o), came: (cards.get(o.id) ?? []).map((c) => c.came).sort().at(-1) ?? "" }))
+      .filter((o) => o.came >= since).sort((a, b) => b.came.localeCompare(a.came)).map(({ id, orderNumber, customer }) => ({ id, orderNumber, customer })),
+  };
+}
+
 export type JarvisBag = { id: string; tier: string; cards: string[] };
 
 export type JarvisCheckIn = {

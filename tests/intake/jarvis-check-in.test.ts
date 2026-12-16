@@ -14,9 +14,14 @@ type Row = Record<string, unknown>;
 type Mock = { url: string; store: { table(name: string): Row[]; load(seed: { tables: Record<string, Row[]> }): void }; close(): Promise<void> };
 
 const KEY = "test-key-for-jarvis";
+const CHECK_IN_KEY = "test-key-for-moms-jarvis";
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 let mock: Mock;
 let route: typeof import("@/app/api/jarvis/orders/[id]/check-in/route");
 let labels: typeof import("@/app/api/jarvis/orders/[id]/labels/route");
+let orders: typeof import("@/app/api/jarvis/orders/route");
+let done: typeof import("@/app/api/jarvis/cards/[id]/done/route");
+let move: typeof import("@/app/api/jarvis/cards/[id]/move/route");
 const sent: { to: string; subject: string }[] = [];
 const realFetch = globalThis.fetch;
 
@@ -91,10 +96,14 @@ before(async () => {
   }) as typeof fetch;
   route = await import("@/app/api/jarvis/orders/[id]/check-in/route");
   labels = await import("@/app/api/jarvis/orders/[id]/labels/route");
+  orders = await import("@/app/api/jarvis/orders/route");
+  done = await import("@/app/api/jarvis/cards/[id]/done/route");
+  move = await import("@/app/api/jarvis/cards/[id]/move/route");
 });
 
 beforeEach(() => {
-  process.env.JARVIS_KEY_SHA256 = createHash("sha256").update(KEY).digest("hex");
+  process.env.JARVIS_KEY_SHA256 = sha(KEY);
+  delete process.env.JARVIS_CHECK_IN_KEY_SHA256;
   sent.length = 0;
 });
 
@@ -242,4 +251,49 @@ test("labels: a 4 x 6 page for each bag asked for, and the print is recorded on 
   assert.ok(bagsOf(o.id).find((b) => b.id === bags[0].id)!.label_printed_at);
   assert.ok(!bagsOf(o.id).find((b) => b.id === bags[1].id)!.label_printed_at);
   assert.ok(!bagsOf(other.id)[0].label_printed_at);
+});
+
+const listed = async (key = KEY) => {
+  const res = await orders.GET(new Request("http://localhost/api/jarvis/orders", { headers: { authorization: `Bearer ${key}` } }));
+  return { status: res.status, body: (await res.json()) as { waiting: Row[]; recent: Row[] } };
+};
+
+test("the check-in key opens the orders pages and nothing else", async () => {
+  const o = seedOrder();
+  const auth = `Bearer ${CHECK_IN_KEY}`;
+  assert.deepEqual([(await call("GET", o.id, "all", undefined, auth)).status, (await listed(CHECK_IN_KEY)).status], [401, 401], "closed until the site has it");
+  process.env.JARVIS_CHECK_IN_KEY_SHA256 = sha(CHECK_IN_KEY);
+  const before = snapshot();
+  for (const r of [done, move]) for (const method of ["GET", "POST"] as const) {
+    const req = new Request("http://localhost/x?to=BAG", { method, headers: { authorization: auth }, ...(method === "POST" ? { body: JSON.stringify({ to: "BAG", seen: "" }) } : {}) });
+    assert.equal((await r[method](req, ctx(o.cards[0]))).status, 401);
+  }
+  assert.equal(snapshot(), before);
+  const asked = await call("GET", o.id, "all", undefined, auth);
+  const r = await call("POST", o.id, "all", asked.body.seen, auth);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const bag = (r.body.bags as Row[])[0].id;
+  assert.equal((await labels.GET(new Request(`http://localhost/x?bags=${bag}&stock=4x6`, { headers: { authorization: auth } }), ctx(o.id))).status, 200);
+  // Turning hers off leaves the owner's on
+  delete process.env.JARVIS_CHECK_IN_KEY_SHA256;
+  assert.deepEqual([(await listed(CHECK_IN_KEY)).status, (await listed()).status], [401, 200]);
+});
+
+test("the list to match a package to: names and cards only, then recent ones once they are in", async () => {
+  mock.store.table("orders").length = 0;
+  mock.store.table("cards").length = 0;
+  const o = seedOrder({ customer_name: "Ian Munger " }, [{}, { status: "refunded" }, { completed: true }, { tier: "regular" }]);
+  const unpaid = seedOrder({ payment_status: "pending" }, [{}]);
+  seedOrder({ status: "completed" });
+  seedOrder({ status: "cancelled" });
+  seedOrder({ status: "in_progress" }, [{ bag_id: "b-old", received_at: "2026-01-02T15:00:00+00:00" }]);
+  const before = snapshot();
+  const first = (await listed()).body;
+  assert.equal(snapshot(), before);
+  assert.deepEqual(first.waiting[0], { id: o.id, orderNumber: o.num, customer: "Ian Munger", ordered: "2026-11-20", paid: true, awaitingCards: true,
+    cards: [{ id: o.cards[0], name: "Charizard 1" }, { id: o.cards[3], name: "Charizard 4" }] });
+  assert.deepEqual([first.waiting.map((w) => [w.orderNumber, w.paid]), first.recent], [[[o.num, true], [unpaid.num, false]], []]);
+  assert.equal((await checkIn(o.id, [o.cards[0], o.cards[3]])).status, 200);
+  const then = (await listed()).body;
+  assert.deepEqual([then.waiting.map((w) => w.orderNumber), then.recent], [[unpaid.num], [{ id: o.id, orderNumber: o.num, customer: "Ian Munger" }]]);
 });

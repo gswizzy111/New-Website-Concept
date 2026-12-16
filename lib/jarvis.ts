@@ -17,17 +17,28 @@ import { previewMove } from "@/lib/intake/tracking/moves";
  * accepts its key. The site holds only the key's SHA-256
  * (`JARVIS_KEY_SHA256` in Netlify); the key itself is on the owner's computer.
  * Without that variable the routes are closed.
+ *
+ * His mom's computer has its own key (`JARVIS_CHECK_IN_KEY_SHA256`), which
+ * opens only /api/jarvis/orders: it checks packages in and prints their labels,
+ * and can't mark cards done or move them. Delete that variable and redeploy to
+ * turn only her computer off.
  */
 
 /** Who the order history names ("Marked done by Jarvis: ..."). */
 export const JARVIS_ACTOR = "Jarvis";
 
-export function isJarvis(request: Request): boolean {
-  const want = process.env.JARVIS_KEY_SHA256?.trim().toLowerCase() ?? "";
+function holdsKey(request: Request, sha256: string | undefined): boolean {
+  const want = sha256?.trim().toLowerCase() ?? "";
   const key = request.headers.get("authorization")?.match(/^Bearer (\S+)$/)?.[1];
   if (!/^[0-9a-f]{64}$/.test(want) || !key) return false;
   return timingSafeEqual(createHash("sha256").update(key).digest(), Buffer.from(want, "hex"));
 }
+
+/** The owner's own Jarvis. */
+export const isJarvis = (request: Request) => holdsKey(request, process.env.JARVIS_KEY_SHA256);
+
+/** For /api/jarvis/orders only: the owner's Jarvis, or the one that only checks packages in. */
+export const mayCheckIn = (request: Request) => isJarvis(request) || holdsKey(request, process.env.JARVIS_CHECK_IN_KEY_SHA256);
 
 export type JarvisCard = {
   card: string;
