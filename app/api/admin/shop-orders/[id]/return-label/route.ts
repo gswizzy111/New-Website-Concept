@@ -7,6 +7,7 @@ import { WeightUnitEnum, DistanceUnitEnum } from "shippo/models/components";
 import { isAdmin } from "@/lib/admin-auth";
 import { stripe } from "@/lib/stripe";
 import { ratesWithPaidService } from "@/lib/paid-shipping-rate";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 
 const BOX_KEYWORDS = ["official", "essential", "clamp"];
 
@@ -95,7 +96,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       async: false,
     });
 
-    const rates = ratesWithPaidService(shipment.rates ?? [], await paidServicePromise)
+    // Carriers hidden at checkout can't buy labels (UPS: error 120121), so they
+    // aren't offered here either; a kit paid for with UPS gets the cheapest USPS
+    const rates = ratesWithPaidService((shipment.rates ?? []).filter((r) => offeredAtCheckout(r.provider)), await paidServicePromise)
       .map(({ rate: r, paid }) => ({
         objectId: r.objectId,
         provider: r.provider,
@@ -130,6 +133,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const body = await req.json().catch(() => ({}));
   const { rateObjectId, insuranceDeclaredValueCents } = body;
   if (!rateObjectId) return Response.json({ error: "Missing rateObjectId" }, { status: 400 });
+
+  // A rate from a carrier that can't buy labels (UPS) is refused before buying
+  const { provider: rateProvider } = await shippoRateCarrier(rateObjectId);
+  if (rateProvider && !offeredAtCheckout(rateProvider)) {
+    return Response.json({ error: `${rateProvider} labels can't be bought right now. Get rates again and pick a USPS rate.` }, { status: 409 });
+  }
 
   const hasInsurance = typeof insuranceDeclaredValueCents === "number" && insuranceDeclaredValueCents > 0;
 

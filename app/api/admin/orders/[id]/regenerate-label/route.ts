@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 import { shippo, businessAddress } from "@/lib/shippo";
 import { sendOrderConfirmationEmail } from "@/lib/confirmation-email";
 import { isAdmin } from "@/lib/admin-auth";
@@ -69,7 +70,8 @@ export async function POST(
     return Response.json({ error: `Shippo shipment error: ${e instanceof Error ? e.message : String(e)}` }, { status: 502 });
   }
 
-  const rates = (shipment.rates ?? []).filter((r) => r.objectId && r.amount);
+  // Carriers hidden at checkout can't buy labels (UPS: error 120121)
+  const rates = (shipment.rates ?? []).filter((r) => r.objectId && r.amount && offeredAtCheckout(r.provider));
   if (!rates.length) {
     return Response.json({
       error: `No rates returned. Address validation messages: ${JSON.stringify((shipment as Record<string, unknown>).messages ?? "none").slice(0, 400)}`,

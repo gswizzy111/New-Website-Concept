@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { offeredAtCheckout } from "@/lib/checkout-carriers";
 import { RESTORATION_TIERS, applyDbOverride, getCardPriceCents, type RestorationTier, type RestorationTierId, type TierDbOverride } from "@/lib/restoration-tiers";
 import { resend, fromEmail, businessName } from "@/lib/resend";
 import { z } from "zod";
@@ -191,7 +192,8 @@ export async function POST(request: Request) {
         }),
       });
       const shipment = await shipmentRes.json() as Record<string, unknown>;
-      const rates = (shipment.rates as Array<Record<string, unknown>>) ?? [];
+      // Carriers hidden at checkout can't buy labels (UPS: error 120121)
+      const rates = ((shipment.rates as Array<Record<string, unknown>>) ?? []).filter((r) => offeredAtCheckout(r.provider as string | undefined));
 
       // Prefer USPS Priority Mail; fall back to cheapest available rate
       const priorityRate = rates.find((r) => {
