@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeInstagramHandle } from "@/lib/instagram/handle";
 import { randomUUID } from "node:crypto";
 import Stripe from "stripe";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -58,6 +59,8 @@ const Body = z.object({
   customer_name: z.string().min(1),
   customer_email: z.string().email(),
   customer_phone: z.string().min(7),
+  // Optional Instagram username for order updates by DM; one that can't be a username is left off
+  customer_instagram: z.string().max(200).optional(),
   cards: z.array(CardSchema).min(1, "Please add at least one card."),
   add_pre_grade: z.boolean().optional().default(false),
   // "dropoff": the customer brings the cards to us (Ridgewood, NJ); it is
@@ -279,6 +282,8 @@ async function createPrepCheckout(request: Request) {
     customer_name: d.customer_name,
     customer_email: d.customer_email,
     customer_phone: d.customer_phone,
+    // Order updates by Instagram DM (supabase/migrations/20261218_instagram_updates.sql)
+    ...(normalizeInstagramHandle(d.customer_instagram) ? { instagram_handle: normalizeInstagramHandle(d.customer_instagram) } : {}),
     ship_from_address: shipFromAddress,
     ship_to_address: {
       name: process.env.BUSINESS_SHIPPING_NAME ?? "TCD",

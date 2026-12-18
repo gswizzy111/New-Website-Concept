@@ -1,6 +1,7 @@
 import { getLiveTiers } from "@/lib/live-tiers";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { shipTogetherReady } from "@/lib/return-ship-mode";
+import { instagramUpdatesEnabled } from "@/lib/instagram/config";
 import { OrderBuilderClient } from "./order-builder-client";
 import type { Service } from "@/lib/types";
 import type { RestorationTierId } from "@/lib/restoration-tiers";
@@ -13,5 +14,5 @@ import type { RestorationTierId } from "@/lib/restoration-tiers";
  */
 export async function OrderBuilder({ services, selectedTier }: { services: Service[]; selectedTier?: RestorationTierId }) {
   const [tiers, shipTogether] = await Promise.all([getLiveTiers(), shipTogetherReady(createAdminClient())]);
-  return <OrderBuilderClient services={services} selectedTier={selectedTier} tiers={tiers} shipTogether={shipTogether} />;
+  return <OrderBuilderClient services={services} selectedTier={selectedTier} tiers={tiers} shipTogether={shipTogether} instagramUpdates={instagramUpdatesEnabled()} />;
 }

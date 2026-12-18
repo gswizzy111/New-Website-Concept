@@ -38,6 +38,7 @@ import { sendDropoffRequestReceived } from "@/lib/dropoff/notify";
 import { formatSlot } from "@/lib/dropoff/area";
 import { PICKUP_RATE, PICKUP_RATE_ID, PICKUP_RETURN_LINE, PICKUP_RETURN_METHOD, PICKUP_STRIPE_NOTE } from "@/lib/pickup";
 import { unpaidFields, todayNewYork } from "@/lib/unpaid-orders";
+import { normalizeInstagramHandle } from "@/lib/instagram/handle";
 
 const AddressSchema = z.object({
   street1: z.string().min(1),
@@ -68,6 +69,8 @@ const BodySchema = z.object({
     name: z.string().min(1),
     email: z.string().email(),
     phone: z.string().min(7),
+    // Optional Instagram username for order updates by DM; one that can't be a username is left off
+    instagram: z.string().max(200).optional(),
     address: AddressSchema,
   }),
   // "dropoff": a drop-off appointment in Ridgewood (docs/dropoff/SPEC.md),
@@ -539,6 +542,8 @@ async function createRestorationCheckout(request: Request) {
     payment_status: "pending",
     slab_crack_count: slabCrackCount,
     instagram_feature: data.instagram_feature ?? false,
+    // Order updates by Instagram DM (supabase/migrations/20261218_instagram_updates.sql)
+    ...(normalizeInstagramHandle(data.customer.instagram) ? { instagram_handle: normalizeInstagramHandle(data.customer.instagram) } : {}),
     terms_version_id: terms.id,
     insurance_election: election,
     // Read by the admin breakdown, the admin new-order email and the affiliate pages.

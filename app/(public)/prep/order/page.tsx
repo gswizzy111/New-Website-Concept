@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { PrepOrderForm } from "./prep-order-form";
+import { instagramUpdatesEnabled } from "@/lib/instagram/config";
 import { InAppBrowserNotice } from "@/components/checkout/in-app-browser-notice";
 
 export const dynamic = "force-dynamic";
@@ -41,6 +42,7 @@ export default async function PrepOrderPage() {
         standardPriceCents={prices.standardPriceCents}
         preGradePriceCents={prices.preGradePriceCents}
         slabCrackPriceCents={prices.slabCrackPriceCents}
+        instagramUpdates={instagramUpdatesEnabled()}
       />
     </>
   );

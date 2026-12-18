@@ -39,6 +39,8 @@ export interface CustomerInfo {
   state: string;
   zip: string;
   country: string;
+  /** Optional Instagram username for order updates by DM (lib/instagram/handle.ts) */
+  instagram?: string;
 }
 
 export interface ShippingRate {
