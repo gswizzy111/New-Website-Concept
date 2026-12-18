@@ -9,6 +9,8 @@ import { CHECKOUT_SESSION_COOKIE, CHECKOUT_SESSION_ID } from "@/lib/tracking-gua
 import { ArrowRight, Check, Package } from "lucide-react";
 import { cta } from "@/components/brand";
 import { ClearSavedOrder } from "@/components/order-builder/saved-order";
+import { InstagramUpdatesBox } from "@/components/checkout/instagram-updates-box";
+import { instagramUpdatesEnabled } from "@/lib/instagram/config";
 
 export default async function CheckoutSuccessPage({
   searchParams,
@@ -27,6 +29,7 @@ export default async function CheckoutSuccessPage({
     customer_email: string;
     inbound_method: string;
     shipping_label_url: string | null;
+    instagram_handle?: string | null;
   } | null = null;
   let amountTotal: number | null = null;
   let currency = "usd";
@@ -38,7 +41,7 @@ export default async function CheckoutSuccessPage({
     const [bySessionResult, stripeResult] = await Promise.allSettled([
       admin
         .from("orders")
-        .select("id, order_number, customer_email, inbound_method, shipping_label_url")
+        .select("id, order_number, customer_email, inbound_method, shipping_label_url, instagram_handle")
         .eq("stripe_session_id", session_id)
         .maybeSingle(),
       stripe.checkout.sessions.retrieve(session_id),
@@ -61,7 +64,7 @@ export default async function CheckoutSuccessPage({
       if (orderId) {
         const { data: byId } = await admin
           .from("orders")
-          .select("id, order_number, customer_email, inbound_method, shipping_label_url")
+          .select("id, order_number, customer_email, inbound_method, shipping_label_url, instagram_handle")
           .eq("id", orderId)
           .maybeSingle();
         if (byId) order = byId;
@@ -156,6 +159,9 @@ export default async function CheckoutSuccessPage({
               )}
             </div>
           )}
+
+          {/* Instagram username given at checkout: one DM turns the updates on (docs/instagram-updates.md) */}
+          {order.instagram_handle && instagramUpdatesEnabled() && <InstagramUpdatesBox handle={order.instagram_handle} />}
 
           {/* Drop-off appointment paid online: still a request until approved; no address here */}
           {order.inbound_method === "dropoff_appt" && (

@@ -191,6 +191,14 @@ Rules for this repo:
   (no label file) and marks it shipped at once; `withHandTracking`
   (`hand-tracking.ts`) lets sync-delivered follow it (USPS, UPS, FedEx, DHL).
   Needs `20261207_manual_tracking.sql`.
+- **Instagram DM updates** (`docs/instagram-updates.md`, `lib/instagram/*`): an
+  optional Instagram field at checkout (`orders.instagram_handle`); the customer
+  DMs UPDATES to @the_card_doc, ManyChat calls `/api/webhooks/manychat`
+  (`MANYCHAT_WEBHOOK_SECRET`), which links their ManyChat contact to the order;
+  triggers queue `instagram_messages` on status and step changes and
+  `/api/cron/instagram-send` sends them (`MANYCHAT_API_KEY`). Instagram takes
+  them only within 24 hours of the customer's last message. Off (no field, no
+  DMs) until both settings are set. Needs `20261218_instagram_updates.sql`.
 - **Kit orders**: a trigger stamps `shop_orders.shipped_at`. Cancel & Refund
   (`/api/admin/shop-orders/[id]/cancel`) claims the order as cancelled, refunds
   what Stripe still holds and restores the status if that fails (never voids a

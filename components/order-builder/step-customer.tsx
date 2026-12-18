@@ -18,6 +18,7 @@ import { FORM_PANEL, STEP_TITLE } from "@/components/checkout/form-styles";
 import { contactProblems, type ContactField } from "@/lib/checkout-validation";
 import { FieldNote } from "@/components/checkout/field-note";
 import { SmsOrderNotice } from "@/components/checkout/sms-opt-in";
+import { InstagramField } from "@/components/checkout/instagram-field";
 
 const INPUT_CN = PIXEL_FIELD;
 
@@ -29,12 +30,14 @@ interface StepCustomerProps {
   showMissing?: boolean;
   /** Restoration checkout: the order-texts note under the phone (the show drop-off form leaves it out) */
   smsNotice?: boolean;
+  /** Instagram updates are set up: the optional Instagram field (components/checkout/instagram-field.tsx) */
+  instagramField?: boolean;
 }
 
 /** What to fix, under a field (the look of <Need>'s note, with an id for aria-describedby). Also used by the prep form. */
 export { FieldNote };
 
-export function StepCustomer({ customer, onChange, showMissing = false, smsNotice = false }: StepCustomerProps) {
+export function StepCustomer({ customer, onChange, showMissing = false, smsNotice = false, instagramField = false }: StepCustomerProps) {
   const isUS = customer.country === "US";
   const uid = useId();
   // The same checks /api/checkout makes (lib/checkout-validation.ts)
@@ -127,6 +130,17 @@ export function StepCustomer({ customer, onChange, showMissing = false, smsNotic
           </>)}
           {smsNotice && <SmsOrderNotice id={smsNoticeId} />}
         </div>
+
+        {instagramField && (
+          <InstagramField
+            id="instagram"
+            className="sm:col-span-2"
+            value={customer.instagram ?? ""}
+            onChange={(v) => update({ instagram: v })}
+            inputClassName={INPUT_CN}
+            labelClassName="text-sm leading-snug font-semibold text-ink"
+          />
+        )}
 
         <div className="sm:col-span-2 flex flex-col gap-1.5">
           <Label>Country</Label>

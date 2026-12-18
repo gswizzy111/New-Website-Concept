@@ -19,6 +19,7 @@ import { InboundTrackingEditor } from "./inbound-tracking-editor";
 import { OrderEditor } from "./order-editor";
 import { CustomerEditor } from "./customer-editor";
 import { SmsPanel } from "./sms-panel";
+import { InstagramOrderLine } from "./instagram-line";
 import { DeleteOrderButton } from "./delete-order-button";
 import { CardCompletionToggle } from "./card-completion-toggle";
 import { AdminCardEditor } from "./admin-card-editor";
@@ -892,6 +893,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 state={address?.state}
                 zip={address?.zip}
               />
+              <InstagramOrderLine orderId={order.id} handle={order.instagram_handle ?? null} />
             </div>
             <SmsPanel orderId={order.id} />
 

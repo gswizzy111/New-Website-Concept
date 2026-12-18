@@ -54,7 +54,7 @@ function emptyCustomer(): CustomerInfo {
 // Steps: 1=Cards, 2=Customer, 3=Shipping, 4=Review
 // `tiers` carry the admin's names and prices (lib/live-tiers.ts, loaded by builder.tsx).
 // `shipTogether`: the database can record "everything together" (builder.tsx), so cards on 2+ tiers get the choice
-export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether = false }: { services: Service[]; selectedTier?: RestorationTierId; tiers: RestorationTier[]; shipTogether?: boolean }) {
+export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether = false, instagramUpdates = false }: { services: Service[]; selectedTier?: RestorationTierId; tiers: RestorationTier[]; shipTogether?: boolean; instagramUpdates?: boolean }) {
   const service = services[0];
   const serviceId = service?.id ?? "";
 
@@ -392,6 +392,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
             name: customer.name,
             email: customer.email,
             phone: customer.phone,
+            ...(instagramUpdates && customer.instagram?.trim() ? { instagram: customer.instagram.trim() } : {}),
             address: {
               street1: customer.street1,
               street2: customer.street2 || undefined,
@@ -504,7 +505,7 @@ export function OrderBuilderClient({ services, selectedTier, tiers, shipTogether
               showMissing={showMissing}
             />
           )}
-          {step === 2 && <StepCustomer customer={customer} onChange={setCustomer} showMissing={showMissing} smsNotice />}
+          {step === 2 && <StepCustomer customer={customer} onChange={setCustomer} showMissing={showMissing} smsNotice instagramField={instagramUpdates} />}
           {step === 3 && (
             <StepShipping
               customer={customer}

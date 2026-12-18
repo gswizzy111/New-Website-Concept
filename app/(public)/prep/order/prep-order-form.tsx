@@ -20,6 +20,7 @@ import { bulkDiscountCentsOf, bulkDiscountPercent } from "@/lib/bulk-pricing";
 import { FIELD_MESSAGES, isUSState, isValidEmail, isValidPhone } from "@/lib/checkout-validation";
 import { FieldNote } from "@/components/checkout/field-note";
 import { SmsOrderNotice } from "@/components/checkout/sms-opt-in";
+import { InstagramField } from "@/components/checkout/instagram-field";
 import { DropoffPanel } from "@/components/dropoff";
 import { PICKUP_OPTION_LINE, PICKUP_OPTION_TITLE } from "@/lib/pickup";
 
@@ -72,9 +73,11 @@ interface PrepOrderFormProps {
   standardPriceCents: number;
   preGradePriceCents: number;
   slabCrackPriceCents: number;
+  /** Instagram updates are set up: the optional Instagram field */
+  instagramUpdates?: boolean;
 }
 
-export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrackPriceCents }: PrepOrderFormProps) {
+export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrackPriceCents, instagramUpdates = false }: PrepOrderFormProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   // Pressed the sign button with something missing: outline it in red
@@ -84,6 +87,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [instagram, setInstagram] = useState("");
   // Email and phone are checked once the customer has typed in them and moved on
   const [leftEmail, setLeftEmail] = useState(false);
   const [leftPhone, setLeftPhone] = useState(false);
@@ -420,6 +424,7 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
           customer_name: name.trim(),
           customer_email: email.trim(),
           customer_phone: phone.trim(),
+          ...(instagramUpdates && instagram.trim() ? { customer_instagram: instagram.trim() } : {}),
           cards: filledCards.map((c) => ({
             card_name: c.name.trim(),
             ...identityPayload(c),
@@ -546,6 +551,15 @@ export function PrepOrderForm({ standardPriceCents, preGradePriceCents, slabCrac
               <SmsOrderNotice id="prep-sms-notice" />
             </div>
           </div>
+          {instagramUpdates && (
+            <InstagramField
+              id="prep-instagram"
+              value={instagram}
+              onChange={setInstagram}
+              inputClassName={input}
+              labelClassName="text-sm font-bold text-ink"
+            />
+          )}
         </div>
 
         {/* Cards */}
